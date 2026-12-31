@@ -522,7 +522,6 @@ pub async fn recollect(
     integration: &RunIntegration,
     task: &Value,
     attempt: &Value,
-    recorded_before: &str,
 ) -> Result<(Staged, Context), String> {
     let run_id = s(run, "runId").to_string();
     let member = s(attempt, "agentId").to_string();
@@ -546,11 +545,10 @@ pub async fn recollect(
         shared_links: vec![],
         setup_notes: vec![],
     };
-    let staged =
-        integration.stage_recollect(&ctx, s(attempt, "input"), recorded_before, scope.as_deref(), blobs).await.map_err(|e| match e {
-            GitError::DeliveryChanged(_) => "成果目录在被拦下之后变过，没有重收。可以改派给别的成员重新做，或结束这一轮。".to_string(),
-            other => other.to_string(),
-        })?;
+    let staged = integration.stage(&ctx, s(attempt, "input"), scope.as_deref(), blobs).await.map_err(|e| match e {
+        GitError::DeliveryChanged(_) => "成果目录在被拦下之后变过，没有重收。可以改派给别的成员重新做，或结束这一轮。".to_string(),
+        other => other.to_string(),
+    })?;
     Ok((staged, ctx))
 }
 

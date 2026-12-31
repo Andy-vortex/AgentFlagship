@@ -228,6 +228,8 @@ pub struct Inspection {
     pub(super) unread: Option<(String, Option<&'static str>)>,
     /// Verified delivered `(task_id, member_id, files)` for re-computing `positionNotice` inside the publish claim tx.
     pub(super) delivered: Vec<(String, String, Vec<String>)>,
+    /// Verified candidate HEAD SHA when an unrecorded recollect commit was detected ahead of `run["candidateSha"]`.
+    pub(super) unrecorded_head: Option<String>,
 }
 
 /// What `inspect` reads from the database before it touches Git.
@@ -448,6 +450,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     }
     let mut actions: Vec<&str> = vec![];
     let mut integration: Option<Arc<RunIntegration>> = None;
+    let mut unrecorded_head: Option<String> = None;
     let unread = facts.crew.positions.unread_info().map(|(why, code)| (why.to_string(), code));
     let finish = |mut preview: Value,
                   rows: Vec<Value>,
@@ -456,24 +459,25 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                   resume_refused: Option<String>,
                   halted_by_task: HashMap<String, String>,
                   unread: Option<(String, Option<&'static str>)>,
-                  delivered: Vec<(String, String, Vec<String>)>| {
+                  delivered: Vec<(String, String, Vec<String>)>,
+                  unrecorded_head: Option<String>| {
         preview["tasks"] = json!(rows);
         preview["actions"] = json!(actions);
-        Ok(Inspection { preview, integration, resume_refused, halted_by_task, unread, delivered })
+        Ok(Inspection { preview, integration, resume_refused, halted_by_task, unread, delivered, unrecorded_head })
     };
     let has_refused = s(run, "phase") == "INTERRUPTED" && position_limits::has_refused(run);
     if (run["cancelled"] == true && !has_refused) || run["schemaVersion"] != 1 {
         for row in &mut rows {
             set(row, "blocked", "仅有历史记录");
         }
-        return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![]);
+        return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![], None);
     }
     if !present(run, "planId") {
         if !has_refused || active {
             for row in &mut rows {
                 set(row, "blocked", "仅有历史记录");
             }
-            return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![]);
+            return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![], None);
         }
         return inspect_planless_refused(run, &facts, answers, preview, rows, unread).await;
     }
@@ -482,7 +486,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             set(row, "blocked", "没有开始");
         }
         preview["reason"] = json!(format!("这一轮没有开始，没有交给任何成员，项目没有任何改动。原因：{}", s(run, "summary")));
-        return finish(preview, rows, vec![], None, None, HashMap::new(), None, vec![]);
+        return finish(preview, rows, vec![], None, None, HashMap::new(), None, vec![], None);
     }
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
@@ -497,7 +501,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         }
         if !active && !has_refused {
             preview["reason"] = json!("你中止了其中的任务，这一轮不会再继续，也不会合入。可以结束这一轮。");
-            return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![]);
+            return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![], None);
         }
     }
     let mut invalidated: Vec<String> = vec![];
@@ -586,6 +590,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                                 .collect();
                         match git_run::unrecorded_recollect_head(answers, &base, Path::new(path), branch, sha, &pending).await {
                             Ok(Some(actual_sha)) => {
+                                unrecorded_head = Some(actual_sha.clone());
                                 RunIntegration::reconnect_in(answers, &base, Path::new(path), branch, &actual_sha).await
                             }
                             Ok(None) => Err(first_err),
@@ -1051,7 +1056,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     match checked {
         Ok(Some(_)) => {
             preview["reason"] = json!(format!("{LANDED}，只需补记"));
-            return finish(preview, rows, vec![], integration, None, HashMap::new(), None, vec![]);
+            return finish(preview, rows, vec![], integration, None, HashMap::new(), None, vec![], None);
         }
         Ok(None) => {}
         Err(message) => {
@@ -1062,7 +1067,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             }
         }
     }
-    finish(preview, rows, actions, integration, halted.map(|(_, why)| why), halted_by_task, unread, delivered)
+    finish(preview, rows, actions, integration, halted.map(|(_, why)| why), halted_by_task, unread, delivered, unrecorded_head)
 }
 
 /// Inspects a run without a `planId` (e.g. `@member` direct dispatch or MCP `dispatch_worker`) that has
@@ -1176,7 +1181,15 @@ async fn inspect_planless_refused(
     preview["reason"] = json!(format!("{lead}{}{way}", reasons.join("；")));
     preview["tasks"] = json!(rows);
     preview["actions"] = json!(["end"]);
-    Ok(Inspection { preview, integration: None, resume_refused: None, halted_by_task: HashMap::new(), unread, delivered: vec![] })
+    Ok(Inspection {
+        preview,
+        integration: None,
+        resume_refused: None,
+        halted_by_task: HashMap::new(),
+        unread,
+        delivered: vec![],
+        unrecorded_head: None,
+    })
 }
 
 /// `recoveryAgents`: busy members show as running.

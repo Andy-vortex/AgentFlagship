@@ -1211,7 +1211,7 @@ async fn p5_recollect_direct_checks_scope() {
     let task = &run["tasks"][0];
     let attempt = run["attempts"].as_array().unwrap().iter().find(|a| a["taskId"] == "a1").unwrap();
     // Call recollect directly while codex is STILL narrowed to docs/ -> MUST refuse!
-    let err = position_limits::recollect(&e.state, &run, &integ, task, attempt, run["candidateSha"].as_str().unwrap()).await.unwrap_err();
+    let err = position_limits::recollect(&e.state, &run, &integ, task, attempt).await.unwrap_err();
     assert!(err.contains("写入范围") || err.contains("a1.txt"), "recollect must enforce scope directly: {err}");
     e.f.shutdown_current().await;
 }

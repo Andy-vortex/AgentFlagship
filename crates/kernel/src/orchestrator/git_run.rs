@@ -803,60 +803,37 @@ impl RunIntegration {
         Ok(Staged { sha: state.integrated.clone(), before: previous, files })
     }
 
-    /// Idempotent version of [`Self::stage`] for re-collecting a position-refused delivery: if a previous
-    /// recollect staged `ctx` onto `recorded_before` (advancing candidate to `state.integrated`) and was
-    /// interrupted before the database recorded it, verifies integrity & scope and returns the exact
-    /// same `Staged` without creating a second commit.
-    pub async fn stage_recollect(
-        &self,
-        ctx: &Context,
-        expected_base: &str,
-        recorded_before: &str,
-        write_scope: Option<&[String]>,
-        blobs: Option<Blobs>,
-    ) -> R<Staged> {
-        let already = {
-            let state = self.state.lock().await;
-            if state.integrated != recorded_before && is_full_sha(recorded_before) { Some(state.integrated.clone()) } else { None }
-        };
-        if let Some(candidate) = already {
-            let state = self.state.lock().await;
-            let branch = ctx.branch_name.clone().unwrap_or_default();
-            if !ctx.is_git_worktree || branch.is_empty() {
-                return fail("成员没有自己的 git 工作目录和分支");
-            }
-            if !is_full_sha(expected_base) || ctx.base_commit.as_deref() != Some(expected_base) {
-                return fail("成员工作目录的起点和派工时不一样");
-            }
-            let scope = normalize_scope(write_scope)?;
-            let scope = scope.as_deref();
-            self.assert_candidate(&state).await?;
-            let cwd = realpath(&ctx.execution_path)?;
-            let answers = anew();
-            let source = realpath(&answers.top(&ctx.workspace_path).await?)?;
-            let child_repository = match answers.common_dir(&cwd).await? {
-                Some(common) => text(&realpath(Path::new(&common))?),
-                None => String::new(),
-            };
-            if cwd == self.workspace || cwd == self.execution_path || source != self.workspace || child_repository != self.repository {
-                return fail("成员的工作目录不属于这个项目");
-            }
-            let snapshot = self.child_head(ctx, &cwd).await?;
-            assert_ancestor(&answers, &cwd, expected_base, &snapshot).await?;
-            assert_history_scope(&cwd, expected_base, &snapshot, scope).await?;
-            if !answers.status(&cwd).await?.is_clean() {
-                return Err(GitError::DeliveryChanged(vec![]));
-            }
-            if let Some(blobs) = &blobs {
-                super::readback::verify_staged(&cwd, expected_base, &snapshot, blobs).await?;
-            }
-            if is_staged_from(&answers, &self.execution_path, recorded_before, &snapshot, &candidate).await? {
-                let files = answers.changed(&self.execution_path, recorded_before, &candidate).await?;
-                assert_scope(&files, scope)?;
-                return Ok(Staged { sha: candidate, before: recorded_before.to_string(), files });
-            }
+    /// Rewinds the candidate branch back to `recorded_sha` when its HEAD is at `expected_head`
+    /// (an unrecorded recollect commit previously verified by [`unrecorded_recollect_head`]).
+    /// Verifies under the mutex that the candidate worktree is clean, registered on
+    /// `self.candidate_branch`, currently at `expected_head`, and that `original_head <= recorded_sha <= expected_head`.
+    /// Leaves the candidate untouched if any check fails.
+    pub async fn rewind_unrecorded(&self, expected_head: &str, recorded_sha: &str) -> R<()> {
+        let mut state = self.state.lock().await;
+        if state.closed || state.removed {
+            return fail("存放成果的工作目录已经收掉了");
         }
-        self.stage(ctx, expected_base, write_scope, blobs).await
+        if !is_full_sha(expected_head) || !is_full_sha(recorded_sha) {
+            return fail("提交记录对不上：仓库里没有这样一个提交");
+        }
+        if state.integrated != expected_head {
+            return fail("存放成果的工作目录、分支或提交被这一轮以外的操作改过");
+        }
+        if expected_head == recorded_sha {
+            return Ok(());
+        }
+        let answers = anew();
+        self.check_recovery_candidate(&answers, &state).await?;
+        assert_commits(&answers, &self.execution_path, &[&self.original_head, recorded_sha, expected_head]).await?;
+        assert_ancestor(&answers, &self.execution_path, &self.original_head, recorded_sha).await?;
+        assert_ancestor(&answers, &self.execution_path, recorded_sha, expected_head).await?;
+        act(&self.execution_path, &["reset", "--hard", recorded_sha]).await?;
+        let now = answers.head(&self.execution_path).await?;
+        if now != recorded_sha {
+            return fail("没能把候选分支退回库里记下的提交");
+        }
+        state.integrated = now;
+        Ok(())
     }
 
     #[cfg(test)]

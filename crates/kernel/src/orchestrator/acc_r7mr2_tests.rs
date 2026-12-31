@@ -1,6 +1,7 @@
 //! Acceptance tests from ACCR7MR2 (updated from observed-gap assertions to required invariants)
 //! plus R7MR3 regression tests for Fixes 1-5.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,62 @@ use crate::orchestrator::position_accept_tests::{Env, LIMIT, add_narrow_on_publi
 use crate::orchestrator::recovery_matrix_tests::git;
 use crate::orchestrator::recovery_ops::RecollectPoint;
 use crate::orchestrator::{approve, complexity, intent, mention, position_limits, recovery, recovery_ops, runs, shown};
+
+/// Universal R7MR4 invariant check:
+/// Every commit on the candidate branch from `originalSha` to HEAD must fall inside a contiguous
+/// chain of DB delivery intervals `[before..after]` ending at `candidateSha`, and the file diff
+/// from `originalSha` to `candidateSha` must equal the union of files recorded across those deliveries.
+fn assert_candidate_matches_db_deliveries(workspace: &Path, run: &Value) {
+    let original = run["originalSha"].as_str().expect("run.originalSha");
+    let candidate = run["candidateSha"].as_str().expect("run.candidateSha");
+    if let Some(cand_path) = run["candidatePath"].as_str().filter(|p| !p.is_empty() && Path::new(p).is_dir()) {
+        assert_eq!(
+            git(Path::new(cand_path), &["rev-parse", "HEAD"]),
+            candidate,
+            "candidate worktree HEAD must match DB candidateSha: {run}"
+        );
+    }
+    let attempts = run["attempts"].as_array().expect("run.attempts");
+    let mut remaining: Vec<(&str, &str, &Value)> = attempts
+        .iter()
+        .filter(|att| att["invalidated"] != true)
+        .filter_map(|att| Some((att["before"].as_str()?, att["after"].as_str()?, att)))
+        .filter(|(before, after, _)| before != after)
+        .collect();
+    let mut cursor = original;
+    let mut db_files = BTreeSet::new();
+    while let Some(pos) = remaining.iter().position(|(before, _, _)| *before == cursor) {
+        let (before, after, att) = remaining.remove(pos);
+        cursor = after;
+        let diff_files: BTreeSet<String> = git(workspace, &["diff", "--name-only", before, after])
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
+        let rec_files: BTreeSet<String> =
+            att["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        if att["fileCount"].as_u64().unwrap_or(0) <= 64 {
+            assert_eq!(rec_files, diff_files, "DB attempt files must match git diff {before}..{after}: {att}");
+        }
+        db_files.extend(diff_files);
+    }
+    assert!(
+        remaining.is_empty(),
+        "every DB delivery interval must be linked head-to-tail from originalSha to candidateSha; unlinked: {remaining:?}"
+    );
+    assert_eq!(cursor, candidate, "contiguous DB delivery chain must reach candidateSha={candidate}, stopped at {cursor}: {run}");
+    let cand_files: BTreeSet<String> = git(workspace, &["diff", "--name-only", original, candidate])
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        cand_files, db_files,
+        "candidate diff originalSha..candidateSha must equal union of DB delivery files: cand={cand_files:?}, db={db_files:?}"
+    );
+}
 
 async fn wait_run(e: &Env, run_id: &str, phases: &[&str]) -> Value {
     let began = Instant::now();
@@ -190,6 +247,7 @@ async fn acc_a_b_mixed_tasks_candidate_isolation_and_no_bypass() {
     let reviewed = wait_run(&e, "run_p1", &["REVIEWED", "PUBLISHED", "BLOCKED"]).await;
     assert_eq!(reviewed["phase"], "REVIEWED", "recollect must stop at REVIEWED for user publish: {reviewed}");
     assert_eq!(git(&e.f.workspace, &["rev-parse", "HEAD"]), head, "recollect must NOT auto-merge into user branch");
+    assert_candidate_matches_db_deliveries(&e.f.workspace, &reviewed);
     e.f.shutdown_current().await;
 }
 
@@ -768,6 +826,7 @@ async fn r7mr3_recollect_interrupted_after_stage_before_db_then_restart_and_resu
     assert!(!Path::new(&wt).exists(), "worktree must be cleaned up after successful DB commit");
     let diff = git(&e.f.workspace, &["diff", "--name-only", done["originalSha"].as_str().unwrap(), done["candidateSha"].as_str().unwrap()]);
     assert_eq!(diff.trim(), "a1.txt", "candidate must have exact file content: {diff}");
+    assert_candidate_matches_db_deliveries(&e.f.workspace, &done);
     e.f.shutdown_current().await;
 }
 
@@ -824,6 +883,7 @@ async fn r7mr3_recollect_interrupted_after_db_before_cleanup_then_restart_and_re
     assert_eq!(done["phase"], "REVIEWED", "{done}");
     let diff = git(&e.f.workspace, &["diff", "--name-only", done["originalSha"].as_str().unwrap(), done["candidateSha"].as_str().unwrap()]);
     assert_eq!(diff.trim(), "a1.txt");
+    assert_candidate_matches_db_deliveries(&e.f.workspace, &done);
     e.f.shutdown_current().await;
 }
 
@@ -884,6 +944,7 @@ async fn r7mr3_recollect_two_refused_tasks_first_commits_second_fails() {
     assert_eq!(done["phase"], "REVIEWED", "{done}");
     let diff = git(&e.f.workspace, &["diff", "--name-only", done["originalSha"].as_str().unwrap(), done["candidateSha"].as_str().unwrap()]);
     assert!(diff.contains("a1.txt") && diff.contains("b1.txt"), "both files must be in candidate: {diff}");
+    assert_candidate_matches_db_deliveries(&e.f.workspace, &done);
     e.f.shutdown_current().await;
 }
 
@@ -1023,5 +1084,338 @@ async fn r7mr3_claim_change_resume_asserts_approved_in_tx() {
         .await
         .unwrap();
     assert_eq!(claim_count, 0, "claim tx must roll back without persisting recovery_claim");
+    e.f.shutdown_current().await;
+}
+
+/// R7MR4 Leak 1: Candidate has unrecorded recollect commit for B while A is ahead of B in tasks;
+/// when both A and B are relaxed and `resume` runs, B's DB delivery MUST record B's real files
+/// (`before != after`, `files == ["b1.txt"]`), and narrowing B afterwards MUST show `b1.txt` in `positionNotice`.
+#[tokio::test(flavor = "multi_thread")]
+async fn r7mr4_leak1_two_refused_b_staged_unrecorded_then_both_relaxed() {
+    let mut e = Env::new().await;
+    e.organize(true, &[("codex", json!({})), ("codebuddy", json!({})), ("opencode", json!({}))]).await;
+    add_plan_as(
+        &e,
+        "p1",
+        "m1",
+        json!([
+            {"id": "a1", "title": "a1", "role": "implement", "agentId": "codex", "agentName": "codex", "executionSpec": "写 a1.txt",
+             "targetFiles": ["a1.txt"], "writeScope": ["a1.txt"], "acceptanceCriteria": ["有文件"], "dependsOn": []},
+            {"id": "b1", "title": "b1", "role": "implement", "agentId": "codebuddy", "agentName": "codebuddy", "executionSpec": "写 b1.txt",
+             "targetFiles": ["b1.txt"], "writeScope": ["b1.txt"], "acceptanceCriteria": ["有文件"], "dependsOn": []},
+        ]),
+    )
+    .await;
+    e.write_script(&[("a1", &["a1.txt"], 0), ("b1", &["b1.txt"], 0)], "PASS");
+    e.add_narrow_on_reviewing("narrow_both_l1", None, None).await;
+    approve_plan_as(&e, "p1", "m1").await;
+    let run = wait_run(&e, "run_p1", &["INTERRUPTED"]).await;
+    e.sql("DROP TRIGGER narrow_both_l1;").await;
+
+    // Step 2 check: relaxing ONLY b1 while a1 is still blocked does not offer `resume` on the card.
+    e.organize(true, &[("codex", json!({"writeScope": ["docs/"]})), ("codebuddy", json!({})), ("opencode", json!({}))]).await;
+    let p_only_b = e.preview(&run).await;
+    eprintln!("[LEAK1_ONLY_B_RELAXED] actions={}", p_only_b["actions"]);
+
+    // Reach the state where candidate has b1's unrecorded commit while a1 was skipped in recollect:
+    // reassign a1 to opencode so `resume` is offered, inject AfterStageBeforeDb on b1.
+    let reass = json!({
+        "action": "reassign", "revision": p_only_b["revision"], "expectedSha": p_only_b["expectedSha"],
+        "idempotencyKey": "k-l1-reass", "taskId": "a1", "agentId": "opencode",
+        "shown": p_only_b["suggestion"]["alternatives"].as_array().unwrap().iter().find(|a| a["id"] == "opencode").unwrap()["shown"]
+    });
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &reass).await.unwrap();
+    let run_reass = e.state.db.call(|c| runs::get_run(c, "run_p1")).await.unwrap().unwrap();
+    let p_go1 = e.preview(&run_reass).await;
+    assert!(has(&p_go1, "resume"), "{p_go1}");
+    recovery_ops::inject_recollect_fault(&e.f.session_id, "b1", Some(RecollectPoint::AfterStageBeforeDb));
+    let go1 = json!({"action": "resume", "revision": p_go1["revision"], "expectedSha": p_go1["expectedSha"],
+        "idempotencyKey": "k-l1-go1", "shown": p_go1["shown"]});
+    assert!(recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &go1).await.is_err());
+
+    // Step 3: Relax a1 too (and restore a1 lock to codex), restart kernel, click resume.
+    e.organize(true, &[("codex", json!({})), ("codebuddy", json!({})), ("opencode", json!({}))]).await;
+    e.state
+        .db
+        .call(|c| {
+            let mut r = runs::get_run(c, "run_p1")?.unwrap();
+            r["lockedAgentIds"]["a1"] = json!("codex");
+            runs::save_run(c, "run_p1", &r)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    e.restart().await;
+    let after_restart = e.state.db.call(|c| runs::get_run(c, "run_p1")).await.unwrap().unwrap();
+    let p_go2 = e.preview(&after_restart).await;
+    assert!(has(&p_go2, "resume"), "{p_go2}");
+    let go2 = json!({"action": "resume", "revision": p_go2["revision"], "expectedSha": p_go2["expectedSha"],
+        "idempotencyKey": "k-l1-go2", "shown": p_go2["shown"]});
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &go2).await.unwrap();
+    let reviewed = wait_run(&e, "run_p1", &["REVIEWED", "BLOCKED"]).await;
+    assert_eq!(reviewed["phase"], "REVIEWED", "{reviewed}");
+    assert_candidate_matches_db_deliveries(&e.f.workspace, &reviewed);
+
+    // Assertions (ought to be): B's DB attempt MUST record b1.txt and non-empty before..after == b1.txt.
+    let att_b = reviewed["attempts"].as_array().unwrap().iter().rfind(|a| a["taskId"] == "b1").unwrap();
+    assert_eq!(att_b["files"], json!(["b1.txt"]), "B's recorded files must equal [\"b1.txt\"]: {att_b}");
+    assert_ne!(att_b["before"], att_b["after"], "B's before..after must be non-empty: {att_b}");
+    let b_diff = git(&e.f.workspace, &["diff", "--name-only", att_b["before"].as_str().unwrap(), att_b["after"].as_str().unwrap()]);
+    assert_eq!(b_diff.trim(), "b1.txt", "B's before..after git diff must be b1.txt: {b_diff}");
+
+    // Narrowing B afterwards MUST show b1.txt in recovery card positionNotice!
+    e.organize(true, &[("codex", json!({})), ("codebuddy", json!({"writeScope": ["docs/"]})), ("opencode", json!({}))]).await;
+    let p_narrow = e.preview(&reviewed).await;
+    let notices = p_narrow["positionNotice"].as_array().expect("positionNotice must be present after narrowing B");
+    assert!(
+        notices.iter().any(|n| n["taskId"] == "b1" && n["files"].as_array().unwrap().contains(&json!("b1.txt"))),
+        "positionNotice must include b1.txt: {p_narrow}"
+    );
+    assert_candidate_matches_db_deliveries(&e.f.workspace, &reviewed);
+    e.f.shutdown_current().await;
+}
+
+/// R7MR4 Leak 2: B is refused -> relaxed -> recollect interrupted before DB commit -> B is narrowed again ->
+/// restart -> B is reassigned to another member who only writes an allowed file -> publish.
+/// B's out-of-scope file MUST NOT land in user's branch without user seeing it in positionNotice and approving!
+#[tokio::test(flavor = "multi_thread")]
+async fn r7mr4_leak2_unrecorded_recollect_then_narrow_and_reassign_must_not_leak() {
+    let mut e = Env::new().await;
+    e.organize(true, &[("codebuddy", json!({})), ("opencode", json!({}))]).await;
+    add_plan_as(
+        &e,
+        "p1",
+        "m1",
+        json!([
+            {"id": "b1", "title": "b1", "role": "implement", "agentId": "codebuddy", "agentName": "codebuddy", "executionSpec": "写文件",
+             "targetFiles": ["docs/ok.txt"], "writeScope": ["b1.txt", "docs"], "acceptanceCriteria": ["有文件"], "dependsOn": []},
+        ]),
+    )
+    .await;
+    e.write_script(&[("b1", &["docs/ok.txt", "b1.txt"], 0)], "PASS");
+    e.add_narrow_on_reviewing("narrow_b1_l2", Some("codebuddy"), Some("pos_0000000000000000")).await;
+    approve_plan_as(&e, "p1", "m1").await;
+    let run = wait_run(&e, "run_p1", &["INTERRUPTED"]).await;
+    e.sql("DROP TRIGGER narrow_b1_l2;").await;
+
+    // Relax B -> resume -> interrupt recollect AFTER stage and BEFORE DB commit.
+    e.organize(true, &[("codebuddy", json!({})), ("opencode", json!({}))]).await;
+    let p_rel = e.preview(&run).await;
+    assert!(has(&p_rel, "resume"), "{p_rel}");
+    recovery_ops::inject_recollect_fault(&e.f.session_id, "b1", Some(RecollectPoint::AfterStageBeforeDb));
+    let go1 = json!({"action": "resume", "revision": p_rel["revision"], "expectedSha": p_rel["expectedSha"],
+        "idempotencyKey": "k-l2-go1", "shown": p_rel["shown"]});
+    assert!(recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &go1).await.is_err());
+
+    // Narrow B again and restart kernel!
+    e.organize(true, &[("codebuddy", json!({"writeScope": ["docs/"]})), ("opencode", json!({}))]).await;
+    e.restart().await;
+    let after_restart = e.state.db.call(|c| runs::get_run(c, "run_p1")).await.unwrap().unwrap();
+    let p_narrow = e.preview(&after_restart).await;
+    assert_eq!(row(&p_narrow, "b1")["status"], "blocked", "{p_narrow}");
+    assert!(has(&p_narrow, "reassign"), "{p_narrow}");
+
+    // Reassign B to opencode (who only writes allowed docs/ok.txt), then resume to REVIEWED.
+    let reass = json!({
+        "action": "reassign", "revision": p_narrow["revision"], "expectedSha": p_narrow["expectedSha"],
+        "idempotencyKey": "k-l2-reass", "taskId": "b1", "agentId": "opencode",
+        "shown": p_narrow["suggestion"]["alternatives"].as_array().unwrap().iter().find(|a| a["id"] == "opencode").unwrap()["shown"]
+    });
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &reass).await.unwrap();
+    let script = json!({
+        "review": {"verdict": "PASS"},
+        "workers": [{"match": "[执行单] b1 ", "exit": 0, "lines": ["已写入，完成。"], "lineDelayMs": 1, "write": {"docs/ok.txt": "opencode clean\n"}}]
+    });
+    std::fs::write(e.f.root.join("script.json"), script.to_string()).unwrap();
+    let run_reass = e.state.db.call(|c| runs::get_run(c, "run_p1")).await.unwrap().unwrap();
+    let p_go2 = e.preview(&run_reass).await;
+    assert!(has(&p_go2, "resume"), "{p_go2}");
+    let go2 = json!({"action": "resume", "revision": p_go2["revision"], "expectedSha": p_go2["expectedSha"],
+        "idempotencyKey": "k-l2-go2", "shown": p_go2["shown"]});
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &go2).await.unwrap();
+    let reviewed = wait_run(&e, "run_p1", &["REVIEWED", "BLOCKED"]).await;
+    assert_eq!(reviewed["phase"], "REVIEWED", "{reviewed}");
+    assert_candidate_matches_db_deliveries(&e.f.workspace, &reviewed);
+
+    // Publish without any out-of-scope notice for b1.txt -> b1.txt MUST NOT land in user's workspace!
+    let p_pub = e.preview(&reviewed).await;
+    let notice_has_b1 = p_pub["positionNotice"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|n| n["files"].as_array().is_some_and(|f| f.contains(&json!("b1.txt")))));
+    let mut pub_req = json!({
+        "action": "publish", "revision": p_pub["revision"], "expectedSha": p_pub["expectedSha"],
+        "idempotencyKey": "k-l2-pub"
+    });
+    if let Some(sh) = p_pub.get("shown").and_then(Value::as_str) {
+        pub_req["shown"] = json!(sh);
+    }
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &pub_req).await.unwrap();
+    assert!(
+        !e.f.workspace.join("b1.txt").exists() || notice_has_b1,
+        "out-of-scope b1.txt leaked into user workspace without positionNotice! preview={p_pub}"
+    );
+    assert!(e.f.workspace.join("docs/ok.txt").is_file(), "reassigned member's allowed file must land");
+    e.f.shutdown_current().await;
+}
+
+/// R7MR4 read-only preview guarantee: opening the recovery card (without clicking any action)
+/// MUST NOT modify the candidate branch HEAD or a single byte of the candidate worktree.
+#[tokio::test(flavor = "multi_thread")]
+async fn r7mr4_preview_is_read_only_on_unrecorded_recollect() {
+    let mut e = Env::new().await;
+    e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    add_plan_as(
+        &e,
+        "p1",
+        "m1",
+        json!([
+            {"id": "a1", "title": "a1", "role": "implement", "agentId": "codex", "agentName": "codex", "executionSpec": "写 a1.txt",
+             "targetFiles": ["a1.txt"], "writeScope": ["a1.txt"], "acceptanceCriteria": ["有文件"], "dependsOn": []},
+        ]),
+    )
+    .await;
+    e.write_script(&[("a1", &["a1.txt"], 0)], "PASS");
+    e.add_narrow_on_reviewing("narrow_ro", Some("codex"), Some("pos_0000000000000000")).await;
+    approve_plan_as(&e, "p1", "m1").await;
+    let run = wait_run(&e, "run_p1", &["INTERRUPTED"]).await;
+    e.sql("DROP TRIGGER narrow_ro;").await;
+
+    // Relax and interrupt recollect AFTER stage, BEFORE DB commit -> candidate is ahead of DB candidateSha.
+    e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    let p0 = e.preview(&run).await;
+    recovery_ops::inject_recollect_fault(&e.f.session_id, "a1", Some(RecollectPoint::AfterStageBeforeDb));
+    let go1 = json!({"action": "resume", "revision": p0["revision"], "expectedSha": p0["expectedSha"],
+        "idempotencyKey": "k-ro-1", "shown": p0["shown"]});
+    assert!(recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &go1).await.is_err());
+
+    let after_fail = e.state.db.call(|c| runs::get_run(c, "run_p1")).await.unwrap().unwrap();
+    let cand_path = Path::new(after_fail["candidatePath"].as_str().unwrap());
+    let head_before = git(cand_path, &["rev-parse", "HEAD"]);
+    let status_before = git(cand_path, &["status", "--porcelain"]);
+    let bytes_before = std::fs::read(cand_path.join("a1.txt")).expect("a1.txt must be in unrecorded candidate");
+    assert_ne!(head_before, after_fail["candidateSha"].as_str().unwrap());
+
+    // Open recovery preview multiple times (including after kernel restart) without clicking any button.
+    let p1 = e.preview(&after_fail).await;
+    assert!(has(&p1, "resume"), "{p1}");
+    assert_eq!(git(cand_path, &["rev-parse", "HEAD"]), head_before, "preview MUST NOT rewind candidate HEAD!");
+    assert_eq!(git(cand_path, &["status", "--porcelain"]), status_before, "preview MUST NOT touch candidate worktree!");
+    assert_eq!(std::fs::read(cand_path.join("a1.txt")).unwrap(), bytes_before, "preview MUST NOT alter a single byte!");
+
+    e.restart().await;
+    let after_restart = e.state.db.call(|c| runs::get_run(c, "run_p1")).await.unwrap().unwrap();
+    let p2 = e.preview(&after_restart).await;
+    assert!(has(&p2, "resume"), "{p2}");
+    assert_eq!(git(cand_path, &["rev-parse", "HEAD"]), head_before, "post-restart preview MUST NOT rewind candidate HEAD!");
+    assert_eq!(std::fs::read(cand_path.join("a1.txt")).unwrap(), bytes_before, "post-restart preview MUST NOT alter candidate bytes!");
+
+    // Now click resume -> rewinds and re-stages cleanly to REVIEWED.
+    let go2 = json!({"action": "resume", "revision": p2["revision"], "expectedSha": p2["expectedSha"],
+        "idempotencyKey": "k-ro-2", "shown": p2["shown"]});
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &go2).await.unwrap();
+    let done = wait_run(&e, "run_p1", &["REVIEWED", "BLOCKED"]).await;
+    assert_eq!(done["phase"], "REVIEWED", "{done}");
+    assert_candidate_matches_db_deliveries(&e.f.workspace, &done);
+    e.f.shutdown_current().await;
+}
+
+/// R7MR4 rejection & preservation guarantee:
+/// (1) When candidate HEAD cannot be verified against DB or any pending refused snapshot, `resume` is refused,
+///     `end` remains available, and clicking `end` preserves both candidate and member worktree untouched.
+/// (2) `RunIntegration::rewind_unrecorded` MUST verify candidate HEAD equals the verified `expected_head` and
+///     worktree is clean before resetting; if HEAD moved or worktree is dirty, it refuses without modifying candidate.
+#[tokio::test(flavor = "multi_thread")]
+async fn r7mr4_unverified_candidate_head_refuses_resume_and_end_preserves_state() {
+    // Part 1: Direct unit test on RunIntegration::rewind_unrecorded head & cleanliness checks.
+    {
+        let ws = crate::util::test_dir("r7mr4-rewind-guard");
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "test@example.invalid"],
+            vec!["config", "user.name", "test"],
+            vec!["config", "commit.gpgsign", "false"],
+        ] {
+            git(&ws, &args);
+        }
+        std::fs::write(ws.join("base.txt"), "base\n").unwrap();
+        git(&ws, &["add", "."]);
+        git(&ws, &["commit", "-qm", "init"]);
+        let base_sha = git(&ws, &["rev-parse", "HEAD"]);
+        let integ = git_run::RunIntegration::open(&ws, "run_rw").await.unwrap();
+        let data = crate::util::test_dir("r7mr4-rewind-data");
+        let db = crate::db::Db::start(crate::db::open_database(&data).unwrap().conn);
+        let child = crate::worktree::Worktrees::new(&data).prepare(&db, &ws, "s1", "t1", Some(&base_sha)).await.unwrap();
+        std::fs::write(child.execution_path.join("a.txt"), "a\n").unwrap();
+        let staged = integ.stage(&child, &base_sha, None, None).await.unwrap();
+        let verified_head = staged.sha.clone();
+
+        // Tamper candidate worktree with an extra commit AFTER `verified_head` -> rewind_unrecorded MUST refuse!
+        std::fs::write(integ.execution_path.join("extra.txt"), "extra\n").unwrap();
+        git(&integ.execution_path, &["add", "extra.txt"]);
+        git(&integ.execution_path, &["commit", "-qm", "tamper"]);
+        let tampered_head = git(&integ.execution_path, &["rev-parse", "HEAD"]);
+        assert_ne!(tampered_head, verified_head);
+        let err = integ.rewind_unrecorded(&verified_head, &base_sha).await.unwrap_err();
+        assert!(err.to_string().contains("又变过了"), "must refuse tampered candidate HEAD: {err}");
+        assert_eq!(git(&integ.execution_path, &["rev-parse", "HEAD"]), tampered_head, "tampered candidate HEAD must NOT be reset!");
+
+        // Put candidate back at verified_head, make it dirty -> rewind_unrecorded MUST refuse!
+        git(&integ.execution_path, &["reset", "--hard", &verified_head]);
+        std::fs::write(integ.execution_path.join("dirty.txt"), "dirty\n").unwrap();
+        let err_dirty = integ.rewind_unrecorded(&verified_head, &base_sha).await.unwrap_err();
+        assert!(err_dirty.to_string().contains("又变过了"), "must refuse dirty candidate worktree: {err_dirty}");
+        assert_eq!(git(&integ.execution_path, &["rev-parse", "HEAD"]), verified_head, "dirty candidate HEAD must NOT be reset!");
+        std::fs::remove_file(integ.execution_path.join("dirty.txt")).unwrap();
+
+        // Clean and at verified_head -> rewind_unrecorded succeeds!
+        integ.rewind_unrecorded(&verified_head, &base_sha).await.unwrap();
+        assert_eq!(git(&integ.execution_path, &["rev-parse", "HEAD"]), base_sha);
+        assert_eq!(integ.source_ref().await, base_sha);
+
+        crate::worktree::Worktrees::new(&data).cleanup(&child).await;
+        integ.close(false).await.unwrap();
+        db.close();
+    }
+
+    // Part 2: Full run where candidate has an unverified commit -> preview refuses resume, offers end,
+    // and clicking end preserves candidate HEAD and member worktree untouched.
+    let mut e = Env::new().await;
+    e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    add_plan_as(
+        &e,
+        "p1",
+        "m1",
+        json!([
+            {"id": "a1", "title": "a1", "role": "implement", "agentId": "codex", "agentName": "codex", "executionSpec": "写 a1.txt",
+             "targetFiles": ["a1.txt"], "writeScope": ["a1.txt"], "acceptanceCriteria": ["有文件"], "dependsOn": []},
+        ]),
+    )
+    .await;
+    e.write_script(&[("a1", &["a1.txt"], 0)], "PASS");
+    e.add_narrow_on_reviewing("narrow_unv", Some("codex"), Some("pos_0000000000000000")).await;
+    approve_plan_as(&e, "p1", "m1").await;
+    let run = wait_run(&e, "run_p1", &["INTERRUPTED"]).await;
+    e.sql("DROP TRIGGER narrow_unv;").await;
+    let wt = run["attempts"][0]["path"].as_str().unwrap().to_string();
+    let cand_path = Path::new(run["candidatePath"].as_str().unwrap());
+
+    // Add an unrelated commit directly to the candidate branch so it matches neither DB nor any refused snapshot.
+    std::fs::write(cand_path.join("rogue.txt"), "rogue\n").unwrap();
+    git(cand_path, &["add", "rogue.txt"]);
+    git(cand_path, &["commit", "-qm", "rogue"]);
+    let rogue_head = git(cand_path, &["rev-parse", "HEAD"]);
+
+    e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    let seen = e.preview(&run).await;
+    assert!(!has(&seen, "resume"), "unverified candidate head must not offer resume: {seen}");
+    assert_eq!(seen["actions"], json!(["end"]), "end must remain available: {seen}");
+    assert!(seen["reason"].as_str().unwrap_or_default().contains("又变过了"), "{seen}");
+
+    let end = json!({"action": "end", "revision": seen["revision"], "expectedSha": seen["expectedSha"], "idempotencyKey": "k-unv-end"});
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &end).await.unwrap();
+    let ended = e.state.db.call(|c| runs::get_run(c, "run_p1")).await.unwrap().unwrap();
+    assert_eq!(ended["phase"], "ENDED", "{ended}");
+    assert_eq!(git(cand_path, &["rev-parse", "HEAD"]), rogue_head, "end must leave candidate untouched");
+    assert!(Path::new(&wt).join("a1.txt").is_file(), "end must leave member worktree untouched");
     e.f.shutdown_current().await;
 }
