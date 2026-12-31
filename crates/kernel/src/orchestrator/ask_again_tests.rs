@@ -1,0 +1,468 @@
+//! What the user takes back while their click on "write back" or "overwrite" stands in line for the
+//! folder, what a start pauses when grants are revoked or unreadable, and what a start ends without
+//! asking when files are already written in full (`still_allowed`). The end of a run by itself is in
+//! `review_gate_tests.rs`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+use super::local_guard_tests::candidate;
+use super::local_publish_tests::{RUN, contents, read, three};
+use super::local_run_tests::Fixture;
+use super::local_settle_tests::cut;
+use super::routing::POLICY_KEY;
+use super::still_allowed::{self, NotAllowed};
+use super::store;
+use crate::error::ApiError;
+use crate::local::conflict_view;
+use crate::local::publish::{self, BTN_END, BTN_PUBLISH, Landing};
+use crate::local::work::{self, Hold};
+use crate::local::writeback::{CrashPoint, TestHooks};
+use crate::org;
+
+/// Only against a test that hangs; it says nothing about how fast anything is.
+pub(crate) const HANG_GUARD: Duration = Duration::from_secs(60);
+
+/// Returns once somebody stands in line for the project that is `held`.
+pub(crate) async fn in_line(held: &Hold) {
+    let turn = work::turn(&held.project().mirror_path);
+    let waits = async {
+        // The table of turns, whoever has it, `turn` here, and the one who waits.
+        while Arc::strong_count(&turn) < 4 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(HANG_GUARD, waits).await.expect("nobody ever waited for the folder");
+}
+
+type Change = Box<dyn FnOnce(&mut Connection) + Send>;
+
+/// Claude, who leads and reviews, may do neither.
+fn narrowed(conn: &mut Connection) {
+    let org::store::Org { revision, mut draft, .. } = org::store::load(conn).unwrap();
+    draft.enforced = true;
+    draft.positions[0].grants.can_supervise = false;
+    draft.positions[0].grants.can_review = false;
+    let seat = json!({"agentId": "claude", "positionId": draft.positions[0].id, "departmentId": null, "reportsTo": null,
+        "personalDuty": "", "limits": {}});
+    draft.members = vec![serde_json::from_value(seat).unwrap()];
+    assert!(org::store::replace(conn, revision, draft, |_, _| Ok(())).is_ok());
+}
+
+fn damaged(conn: &mut Connection) {
+    conn.execute("UPDATE app_settings SET value_json = '{' WHERE key = ?1", [POLICY_KEY]).unwrap();
+}
+
+impl Fixture {
+    fn checks(&self, checks: Value) -> Change {
+        let key = self.user.to_string_lossy().into_owned();
+        Box::new(move |conn| {
+            store::save_policy(conn, &json!({"approvedVerificationChecksByWorkspace": {key: checks}})).unwrap();
+        })
+    }
+
+    async fn change(&self, change: Change) {
+        let done = self.state.db.call(move |conn| {
+            change(conn);
+            Ok(())
+        });
+        done.await.unwrap();
+    }
+
+    /// The click, during which `change` is made: after it was claimed, and before it has the folder.
+    async fn click_in_line(&self, action: &str, change: Change) -> Result<Value, ApiError> {
+        let held = work::hold(&self.state, &self.user.to_string_lossy()).await.unwrap().unwrap();
+        let meanwhile = async {
+            in_line(&held).await;
+            assert_eq!(self.run(RUN).await.unwrap()["phase"], "PUBLISHING", "not claimed yet");
+            self.change(change).await;
+            drop(held);
+        };
+        tokio::join!(self.click(action), meanwhile).0
+    }
+
+    /// Written to the end: everything of [`three`], and the copy has it too.
+    async fn assert_written(&self, label: &str) {
+        let run = self.run(RUN).await.unwrap();
+        assert_eq!((&run["phase"], &run["writeBack"]["state"]), (&json!("PUBLISHED"), &json!("written")), "{label}: {run}");
+        assert_eq!(run["settled"], true, "{label}: {run}");
+        assert_eq!(json!(self.head().await), run["candidateSha"], "{label}: the copy did not follow");
+        assert_eq!(
+            (read(self.user.join("说明.txt")), read(self.user.join("新/里/页.txt"))),
+            ("成员写的\r\n".into(), "新页\n".into()),
+            "{label}"
+        );
+        assert!(!self.user.join("别的.txt").exists() && self.open_journals() == 0, "{label}");
+    }
+}
+
+// The answer to `stopped` may be the leave to go on, after which a stop is not promised any more: a question
+// that can take time has to come before it, and one that is refused leaves nothing behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_is_asked_with_the_lock_in_hand_and_before_the_leave_to_go_on() {
+    let f = Fixture::new("r6b2-order").await;
+    let run = f.delivered(three).await;
+    let before = contents(&f.user);
+    let integration = candidate(&run, run["candidateSha"].as_str().unwrap()).await;
+    let order = std::sync::Mutex::new(Vec::new());
+    let allowed = async {
+        let free = work::turn(&f.mirror).try_lock().is_ok();
+        order.lock().unwrap().push(if free { "asked without the lock" } else { "asked" });
+        Some(NotAllowed { reason: "CHECK_PERMISSION", why: "不行。".into() })
+    };
+    let landing = publish::land(&f.state, &integration, &run, None, allowed, || {
+        order.lock().unwrap().push("went on");
+        false
+    });
+    let landing = landing.await;
+    assert!(matches!(&landing, Landing::NotAllowed(refused) if refused.why == "不行。"), "{landing:?}");
+    assert_eq!(*order.lock().unwrap(), ["asked"]);
+    assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "something was written");
+    f.finished().await;
+}
+
+const REVOKED: &str = "没有写回，你的文件夹保持原样。当前工作区对检查“test”的自动验证批准已经撤掉了。请先在「调度策略」的“自动验证批准”里重新勾上。请在恢复区点“写回文件夹”再试。";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_taken_back_while_the_click_waits_stops_the_write_back() {
+    let f = Fixture::new("r6b2-click").await;
+    let run = f.delivered(three).await;
+    let before = super::local_run_tests::files(&f.user);
+    let unread = "没有写回，你的文件夹保持原样。授权的记录现在读不出来，没法核对。请在恢复区点“写回文件夹”再试。";
+    let of_another = |conn: &mut Connection| {
+        conn.execute("UPDATE sessions SET supervisor_agent_id = 'codex'", []).unwrap();
+    };
+    let back = |conn: &mut Connection| {
+        conn.execute("UPDATE sessions SET supervisor_agent_id = 'claude'", []).unwrap();
+    };
+    let cases: [(Change, &str, Change); 3] = [
+        (f.checks(json!([])), REVOKED, f.checks(json!(["test"]))),
+        (Box::new(damaged), unread, f.checks(json!(["test"]))),
+        (
+            Box::new(of_another),
+            "没有写回，你的文件夹保持原样。原方案、主控或工作区无法核对，只能查看原记录。可以结束这一轮，重新派工。",
+            Box::new(back),
+        ),
+    ];
+    for (change, why, undone) in cases {
+        let refused = f.click_in_line("publish", change).await.expect_err("written");
+        assert_eq!((refused.code, refused.message.as_str()), (Some("WRITEBACK_FAILED"), why));
+        assert_eq!((super::local_run_tests::files(&f.user), f.open_journals()), (before.clone(), 0), "something was written");
+        assert_eq!(json!(f.head().await), run["originalSha"], "the copy moved");
+        let now = f.run(RUN).await.unwrap();
+        assert_eq!((&now["phase"], &now["writeBack"]["state"]), (&json!("REVIEWED"), &json!("failed")), "{now}");
+        // Until that is put right there is only the way out.
+        assert_eq!(f.preview().await["actions"], json!(["end"]));
+        f.change(undone).await;
+        assert!(f.preview().await["actions"].as_array().unwrap().contains(&json!("publish")));
+    }
+    // And the agreement of the user is still good for a click.
+    f.click("publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+    f.assert_written("granted again").await;
+    f.finished().await;
+}
+
+// Per-file overwrite also re-asks grants + approved plan (and never position) after prepare_overwrite
+// and runs::claim, under the project lock, before the first byte is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_taken_back_stops_overwrite_under_the_lock() {
+    let f = Fixture::new("r6b2-overwrite").await;
+    f.delivered(three).await;
+    // Create a conflict on 说明.txt so overwrite is offered.
+    std::fs::write(f.user.join("说明.txt"), "用户自己改的\r\n").unwrap();
+    let before = contents(&f.user);
+    let conflict = f.click("publish").await.unwrap_err();
+    assert_eq!(conflict.code, Some("WRITEBACK_CONFLICT"), "{}", conflict.message);
+
+    let view = conflict_view::conflict_content(&f.state, &f.session, RUN, "说明.txt").await.unwrap();
+    let seen = view["seen"].as_str().unwrap().to_string();
+
+    async fn send_overwrite(f: &Fixture, key: &str, seen: &str) -> Result<Value, ApiError> {
+        let preview = f.preview().await;
+        let req = json!({
+            "action": "overwrite",
+            "revision": preview["revision"],
+            "expectedSha": preview["expectedSha"],
+            "idempotencyKey": key,
+            "shown": preview["shown"],
+            "decisions": [{"path": "说明.txt", "choice": "useMember", "seen": seen}],
+        });
+        super::recovery_ops::confirm(&f.state, &f.session, RUN, &req).await
+    }
+
+    // Revoked right after the lock is held and before re-check -> nothing written.
+    let ws = f.user.to_string_lossy().into_owned();
+    let key = ws.clone();
+    still_allowed::hook::before_ask(&ws, RUN, move |conn| {
+        store::save_policy(conn, &json!({"approvedVerificationChecksByWorkspace": {key: []}})).unwrap();
+    });
+    let refused = send_overwrite(&f, "ow-revoked", &seen).await.expect_err("overwritten after revoke");
+    assert_eq!((refused.code, refused.message.as_str()), (Some("WRITEBACK_FAILED"), REVOKED));
+    assert_eq!((contents(&f.user), f.open_journals()), (before.clone(), 0), "overwrite touched folder after revoke");
+
+    // Re-grant, then damage policy right before re-check -> nothing written, told as unreadable (not revoked).
+    f.change(f.checks(json!(["test"]))).await;
+    // Re-create conflict state so overwrite is offered again.
+    let _ = f.click("publish").await.unwrap_err();
+    let view = conflict_view::conflict_content(&f.state, &f.session, RUN, "说明.txt").await.unwrap();
+    let seen = view["seen"].as_str().unwrap().to_string();
+    still_allowed::hook::before_ask(&ws, RUN, damaged);
+    let refused = send_overwrite(&f, "ow-damaged", &seen).await.expect_err("overwritten when unreadable");
+    assert!(refused.message.contains("读不出来") && !refused.message.contains("撤掉"), "{}", refused.message);
+    assert_eq!((contents(&f.user), f.open_journals()), (before.clone(), 0), "overwrite touched folder when unreadable");
+
+    // Re-grant and narrow position under the lock -> user's own overwrite ignores position and succeeds.
+    f.change(f.checks(json!(["test"]))).await;
+    let _ = f.click("publish").await.unwrap_err();
+    let view = conflict_view::conflict_content(&f.state, &f.session, RUN, "说明.txt").await.unwrap();
+    let seen = view["seen"].as_str().unwrap().to_string();
+    still_allowed::hook::before_ask(&ws, RUN, narrowed);
+    send_overwrite(&f, "ow-position-ok", &seen).await.unwrap_or_else(|e| panic!("{}", e.message));
+    f.assert_written("overwrite with narrowed position").await;
+    f.finished().await;
+}
+
+// Positions bind members. The click is the user's own act.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_does_not_stop_the_users_own_write_back() {
+    let f = Fixture::new("r6b2-position").await;
+    f.delivered(three).await;
+    f.click_in_line("publish", Box::new(narrowed)).await.unwrap_or_else(|e| panic!("{}", e.message));
+    f.assert_written("narrowed").await;
+    f.finished().await;
+}
+
+/// A click that stopped after the first file, and one more that was refused in line.
+async fn half_and_refused(label: &str) -> (Fixture, Vec<(String, Vec<u8>)>) {
+    let f = Fixture::new(label).await;
+    f.delivered(three).await;
+    let before = contents(&f.user);
+    f.faults(cut(CrashPoint::AfterOp(0)));
+    f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    let (half, id) = (contents(&f.user), f.run(RUN).await.unwrap()["writeBack"]["id"].clone());
+    assert_ne!(half, before, "nothing was written yet");
+    let refused = f.click_in_line("publish", f.checks(json!([]))).await.expect_err("written");
+    assert_eq!((contents(&f.user), f.open_journals()), (half, 1), "a file was moved");
+    let told = &refused.message;
+    assert!(told.contains("上次写回停在了半路") && told.contains("“test”的自动验证批准已经撤掉了"), "{told}");
+    assert!(told.contains(BTN_END) && told.contains(BTN_PUBLISH) && !told.contains("保持原样"), "{told}");
+    assert!(!told.contains("重启本软件时"), "must not promise restart will finish after revoke: {told}");
+    // The recovery list says the same, and offers the way out.
+    let shown = f.preview().await;
+    assert_eq!((&shown["phase"], &shown["actions"]), (&json!("REVIEWED"), &json!(["end"])), "{shown}");
+    let wb_msg = shown["writeBack"]["message"].as_str().unwrap_or_default();
+    assert_eq!(shown["writeBack"]["state"], "unfinished", "{shown}");
+    assert!(wb_msg.contains("上次写回停在了半路") && wb_msg.contains(BTN_END), "{wb_msg}");
+    assert!(!wb_msg.contains("请在恢复区点“写回文件夹”再试"), "must not tell user to click unavailable button: {wb_msg}");
+    assert!(!wb_msg.contains("重启本软件时"), "must not promise restart will finish: {wb_msg}");
+    assert_eq!(f.run(RUN).await.unwrap()["writeBack"]["id"], id, "forgot whose journal it is");
+    (f, before)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_half_written_run_that_is_refused_keeps_every_way_on() {
+    let (f, before) = half_and_refused("r6b2-half-end").await;
+    f.click("end").await.unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "not put back");
+    assert_eq!(f.run(RUN).await.unwrap()["phase"], "ENDED");
+    f.finished().await;
+
+    let (f, _) = half_and_refused("r6b2-half-on").await;
+    f.change(f.checks(json!(["test"]))).await;
+    f.click("publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+    f.assert_written("granted again").await;
+    f.finished().await;
+}
+
+/// Written, and the copy could not follow.
+async fn behind(label: &str) -> Fixture {
+    let f = Fixture::new(label).await;
+    f.delivered(three).await;
+    let stray = f.mirror.join("挡路.txt");
+    let block = stray.clone();
+    f.faults(TestHooks { before_place: Some(Arc::new(move |_, _| std::fs::write(&block, "x").unwrap())), ..Default::default() });
+    f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    std::fs::remove_file(stray).unwrap();
+    assert_eq!(f.run(RUN).await.unwrap()["writeBack"]["state"], "written");
+    f
+}
+
+// Its files are the member's already: whatever was taken back since, the run comes to its end and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_asks_nobody_about_a_write_back_already_written() {
+    let f = behind("r6b2-start-behind").await;
+    f.change(f.checks(json!([]))).await;
+    f.change(Box::new(narrowed)).await;
+    f.restart().await;
+    f.assert_written("behind").await;
+    assert!(f.said("已写回你的文件夹").await);
+    f.finished().await;
+}
+
+// "Not written" would be untrue.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_that_is_in_the_folder_is_not_refused_any_more() {
+    let f = behind("r6b2-behind").await;
+    f.click_in_line("publish", f.checks(json!([]))).await.unwrap_or_else(|e| panic!("{}", e.message));
+    f.assert_written("behind").await;
+    f.finished().await;
+}
+
+// ---- half written and taken back: invariants 乙, 丙, 丁, 戊 ----
+
+/// A write-back that stopped after its first file, whose check the user took back since; an older result of
+/// another run is in the folder in full.
+struct Scene {
+    f: Fixture,
+    before: Vec<(String, Vec<u8>)>,
+}
+
+impl Scene {
+    async fn half(label: &str) -> Scene {
+        let f = Fixture::new(label).await;
+        f.delivered_as("plan_b", |candidate| std::fs::write(candidate.join("早先.txt"), "早先的\n").unwrap()).await;
+        f.click_on("run_plan_b", "publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+        f.delivered(three).await;
+        let before = contents(&f.user);
+        f.faults(cut(CrashPoint::AfterOp(0)));
+        let _ = f.click("publish").await.unwrap_err();
+        f.faults(TestHooks::default());
+        f.change(f.checks(json!([]))).await;
+        Scene { f, before }
+    }
+
+    /// The files of the member that are in the folder, of the three there are.
+    fn written(&self) -> usize {
+        let now = contents(&self.f.user);
+        let had = |all: &[(String, Vec<u8>)], name: &str| all.iter().find(|(path, _)| path == name).map(|(_, bytes)| bytes.clone());
+        ["说明.txt", "新/里/页.txt", "别的.txt"].iter().filter(|name| had(&now, name) != had(&self.before, name)).count()
+    }
+
+    async fn run_restart_steps(&self) {
+        crate::local::settle::recover_all(&self.f.state.data_dir, &self.f.state.db).await.unwrap();
+        self.f.state.db.call(super::runs::recover).await.unwrap();
+        super::recovery_ops::reconcile(&self.f.state).await;
+    }
+}
+
+// Invariant 戊: truthful wording while kernel runs (refresh never claims "你的文件夹没有动过",
+// and recovery panel never tells the user to click unavailable BTN_PUBLISH).
+#[tokio::test(flavor = "multi_thread")]
+async fn half_written_and_taken_back_waits_for_the_user_while_the_kernel_runs() {
+    let s = Scene::half("r6b2-scene-stays").await;
+    assert_eq!((s.written(), s.f.open_journals()), (1, 1));
+    let shown = s.f.preview().await;
+    assert_eq!(shown["actions"], json!(["end"]));
+    let wb_msg = shown["writeBack"]["message"].as_str().unwrap_or_default();
+    assert!(!wb_msg.contains("请在恢复区点“写回文件夹”再试"), "false button prompt: {wb_msg}");
+    assert!(wb_msg.contains(BTN_END) && wb_msg.contains("上次写回停在了半路"), "{wb_msg}");
+
+    let _publish = s.f.click("publish").await.expect_err("written");
+    let folder = s.f.user.to_string_lossy().into_owned();
+    let project = work::find(&s.f.state, &folder).await.unwrap().unwrap();
+    let Err(refresh) = work::claim(&s.f.state, &project, false).await else { panic!("refreshed") };
+    assert!(!refresh.message.contains("你的文件夹没有动过"), "false refresh message: {}", refresh.message);
+    assert!(refresh.message.contains("这次刷新没有动你的文件夹"), "{}", refresh.message);
+
+    let older = s.f.run("run_plan_b").await.unwrap();
+    let input = json!({"revision": older["revision"], "writeBackId": older["writeBack"]["id"]});
+    let _undo = super::recovery_ops::undo_write_back(&s.f.state, &s.f.session, "run_plan_b", &input).await.unwrap_err();
+    s.f.card("plan_c", json!({})).await;
+    let _next = s.f.approve("plan_c").await.unwrap_err();
+    let run = s.f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], s.written(), s.f.open_journals()), (&json!("REVIEWED"), 1, 1), "{run}");
+    assert_eq!(s.f.preview().await["actions"], json!(["end"]));
+    s.f.click("end").await.unwrap_or_else(|e| panic!("{}", e.message));
+    let run = s.f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], contents(&s.f.user), s.f.open_journals()), (&json!("ENDED"), s.before.clone(), 0), "{run}");
+    s.f.end().await;
+}
+
+// Invariants 乙 & 丁: on restart with revoked grant, half-written write-back pauses at 1/3 (never finishes
+// to 3/3); journal stays consistent across (1) another restart, (2) end -> byte-exact restore, and
+// (3) re-grant -> continue to 3/3.
+#[tokio::test(flavor = "multi_thread")]
+async fn half_written_and_taken_back_pauses_on_restart_and_supports_all_three_ways() {
+    // Path 1 & 2: restart -> paused at 1/3 -> restart again (still paused at 1/3) -> end (byte-exact restore).
+    let s = Scene::half("r6b2-restart-pause-end").await;
+    let half_bytes = contents(&s.f.user);
+    assert_eq!((s.written(), s.f.open_journals()), (1, 1));
+
+    s.run_restart_steps().await;
+    let run = s.f.run(RUN).await.unwrap();
+    assert_eq!(
+        (&run["phase"], &run["writeBack"]["state"], s.written(), s.f.open_journals()),
+        (&json!("REVIEWED"), &json!("unfinished"), 1, 1),
+        "{run}"
+    );
+    assert_eq!(contents(&s.f.user), half_bytes, "restart moved user files while grant was revoked");
+    let msg = run["writeBack"]["message"].as_str().unwrap_or_default();
+    assert!(msg.contains("上次写回停在了半路") && msg.contains("撤掉") && msg.contains(BTN_END) && msg.contains(BTN_PUBLISH), "{msg}");
+    assert!(!msg.contains("已经接着做完") && !msg.contains("请在恢复区点“写回文件夹”再试"), "{msg}");
+    assert!(s.f.said("上次写回停在了半路").await, "session was not told of pause");
+    let shown = s.f.preview().await;
+    assert_eq!(shown["actions"], json!(["end"]), "{shown}");
+
+    // Second restart while still revoked: stays paused at 1/3, journal still open and intact.
+    s.run_restart_steps().await;
+    assert_eq!((contents(&s.f.user), s.written(), s.f.open_journals()), (half_bytes, 1, 1));
+
+    // End: restores every file byte-for-byte to before write-back, closes journal.
+    s.f.click("end").await.unwrap_or_else(|e| panic!("{}", e.message));
+    let run = s.f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], contents(&s.f.user), s.f.open_journals()), (&json!("ENDED"), s.before.clone(), 0), "{run}");
+    s.f.end().await;
+
+    // Path 3: restart -> paused at 1/3 -> re-grant -> continue via publish -> 3/3 written and settled.
+    let s = Scene::half("r6b2-restart-pause-continue").await;
+    let half_bytes = contents(&s.f.user);
+    s.run_restart_steps().await;
+    assert_eq!((contents(&s.f.user), s.written(), s.f.open_journals()), (half_bytes, 1, 1));
+
+    s.f.change(s.f.checks(json!(["test"]))).await;
+    let shown = s.f.preview().await;
+    assert!(shown["actions"].as_array().unwrap().contains(&json!("publish")), "{shown}");
+    s.f.click("publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+    s.f.assert_written("continued after re-grant").await;
+    s.f.end().await;
+}
+
+// Invariant 丙 & 丁: when policy is unreadable on restart, half-written write-back neither finishes nor
+// auto-rolls-back, states "没能核对" (never "已撤销"), and still allows ending or continuing once fixed.
+#[tokio::test(flavor = "multi_thread")]
+async fn half_written_and_unreadable_policy_pauses_without_rollback_or_false_revoked_wording() {
+    let f = Fixture::new("r6b2-restart-unreadable").await;
+    f.delivered(three).await;
+    let before = contents(&f.user);
+    f.faults(cut(CrashPoint::AfterOp(0)));
+    let _ = f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    let half_bytes = contents(&f.user);
+    assert_ne!(half_bytes, before);
+    f.change(Box::new(damaged)).await;
+
+    crate::local::settle::recover_all(&f.state.data_dir, &f.state.db).await.unwrap();
+    f.state.db.call(super::runs::recover).await.unwrap();
+    super::recovery_ops::reconcile(&f.state).await;
+
+    let run = f.run(RUN).await.unwrap();
+    assert_eq!((&run["phase"], &run["writeBack"]["state"], f.open_journals()), (&json!("REVIEWED"), &json!("unfinished"), 1), "{run}");
+    assert_eq!(contents(&f.user), half_bytes, "must neither finish nor auto-rollback when policy unreadable");
+    let msg = run["writeBack"]["message"].as_str().unwrap_or_default();
+    assert!(msg.contains("没能核对") && msg.contains("没有自动恢复") && !msg.contains("撤掉") && !msg.contains("已撤销"), "{msg}");
+    let shown = f.preview().await;
+    assert_eq!(shown["actions"], json!(["end"]), "{shown}");
+    let preview_msg = shown["writeBack"]["message"].as_str().unwrap_or_default();
+    assert!(preview_msg.contains("没能核对") && !preview_msg.contains("已撤销"), "{preview_msg}");
+
+    // Ending still restores every file byte-for-byte.
+    f.click("end").await.unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!((contents(&f.user), f.open_journals()), (before, 0));
+    assert_eq!(f.run(RUN).await.unwrap()["phase"], "ENDED");
+    f.finished().await;
+}

@@ -332,7 +332,7 @@ async fn a_run_cancelled_while_it_is_written_says_so() {
         })),
         ..Default::default()
     });
-    let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate).await;
+    let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate, &Default::default()).await;
     assert_eq!(phase, "PUBLISHED", "{told}");
     assert!(told.contains("来不及中止") && told.contains("撤销这次写回") && !told.contains("已经取消"), "{told}");
     assert!(run.snapshot(phase, None).get("cancelled").is_none() && !ctl.stops.stopped());

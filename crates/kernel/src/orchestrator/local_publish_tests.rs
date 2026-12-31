@@ -489,7 +489,7 @@ async fn only_a_plan_the_user_approved_is_written_without_a_further_click() {
         let (candidate, sha) = worked(&opened).await;
         run.candidate_sha = sha.clone();
         let before = contents(&f.user);
-        let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate).await;
+        let (phase, told) = super::batch_review::write_back(&f.state, &mut run, &candidate, &Default::default()).await;
         if approved {
             assert_eq!(phase, "PUBLISHED", "{told}");
             assert_eq!(read(f.user.join("说明.txt")), "成员写的\r\n");

@@ -16,13 +16,14 @@ use serde_json::{Value, json};
 use super::held::WHY;
 use super::over::{self, SET_ASIDE, unknown_write, unsure_write};
 use super::publish::{
-    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, settle_journals, still, tell,
-    text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
+    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, paused_half,
+    settle_journals_with, still, tell, text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
 };
 use super::registry::{self, LocalProject};
 use super::work::{self, Turn};
 use super::{lock, lost, undo};
 use crate::error::{ApiError, ApiResult};
+use crate::orchestrator::still_allowed::{self, JournalPolicy};
 use crate::orchestrator::{managed, recovery, runs, store};
 use crate::server::Shared;
 use crate::{db::Db, logging, repo};
@@ -42,9 +43,13 @@ pub(super) enum By<'a> {
     Deletion,
 }
 
+/// Journals left untouched because grants were revoked or unreadable: writeBack id -> (reason, unreadable).
+type PausedMap = HashMap<String, (String, bool)>;
+
 #[derive(Default)]
 pub(super) struct Settled {
     fates: HashMap<String, Fate>,
+    paused: PausedMap,
     messages: Vec<Value>,
 }
 
@@ -97,31 +102,46 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     let ending = if let By::Ending(id) = by { Some(id.to_string()) } else { None };
     let nothing_more = by == By::Deletion;
     let of = mirror.clone();
-    let (wanted, told, undoing): (HashSet<String>, HashSet<String>, bool) = db
+    let (wanted, paused, told, undoing): (HashSet<String>, PausedMap, HashSet<String>, bool) = db
         .call(move |conn| {
             let runs = repo::list_managed_runs(conn, None)?;
-            // As in `work::undecided`: a run that no longer matches its approval can never be merged.
-            let wants = |run: &&Value| {
-                !nothing_more
-                    && run["cancelled"] != true
-                    && Some(text(run, "runId")) != ending.as_deref()
-                    && recovery::assert_approved(conn, run).is_ok()
-            };
             let runs: Vec<&Value> = runs.iter().filter(|run| is_of(run, &of)).collect();
             // Only stored once the end of its journal was sure.
             let written = runs.iter().map(|run| &run["writeBack"]).filter(|record| record["state"] == "written");
             let undone = runs.iter().map(|run| &run["writeBack"]["undo"]).filter(|undo| undo["state"] == "undone");
-            let told = written.chain(undone).map(|record| text(record, "id").to_string()).collect();
+            let told: HashSet<String> = written.chain(undone).map(|record| text(record, "id").to_string()).collect();
             let undoing = runs.iter().any(|run| run["writeBack"]["undo"]["state"] == "writing");
-            let wanted = runs.into_iter().filter(wants).map(|run| text(&run["writeBack"], "id").to_string()).collect();
-            Ok((wanted, told, undoing))
+            let mut wanted = HashSet::new();
+            let mut paused = HashMap::new();
+            for run in runs {
+                let wb = &run["writeBack"];
+                let id = text(wb, "id").to_string();
+                if nothing_more || run["cancelled"] == true || Some(text(run, "runId")) == ending.as_deref() {
+                    continue;
+                }
+                if ["writing", "unfinished"].contains(&text(wb, "state")) && !id.is_empty() && !told.contains(&id) {
+                    match still_allowed::check_journal_policy(conn, run) {
+                        JournalPolicy::Forward => {
+                            wanted.insert(id);
+                        }
+                        JournalPolicy::Rollback => {}
+                        JournalPolicy::Pause { why, unreadable } => {
+                            paused.insert(id, (why, unreadable));
+                        }
+                    }
+                } else if recovery::assert_approved(conn, run).is_ok() {
+                    wanted.insert(id);
+                }
+            }
+            Ok((wanted, paused, told, undoing))
         })
         .await
         .map_err(|e| e.message)?;
-    let (p, still) = (place.clone(), wanted.clone());
+    let (p, still, hold_paused): (Place, HashSet<String>, HashSet<String>) =
+        (place.clone(), wanted.clone(), paused.keys().cloned().collect());
     let settled = move || {
         p.close_what_was_told(&told)?;
-        let mut fates = settle_journals(&p, &still)?;
+        let mut fates = settle_journals_with(&p, &still, &hold_paused)?;
         for (id, fate) in &mut fates {
             // It was sure before that was stored.
             if told.contains(id)
@@ -134,15 +154,15 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     };
     let fates = blocking(settled).await??;
     // The journal of an undo may be gone altogether: what is said of it is looked at all the same.
-    if by != By::Start && fates.is_empty() && !undoing {
+    if by != By::Start && fates.is_empty() && paused.is_empty() && !undoing {
         return Ok(Settled::default());
     }
     if !fates.is_empty() {
         logging::info("LOCAL", "处理了没做完的写回", json!({ "project": place.project.id, "journals": fates.len() }));
     }
     let own = if let By::Run(id) | By::Ending(id) = by { id.to_string() } else { String::new() };
-    let (start, place, found) = (by == By::Start, place.clone(), fates.clone());
-    let only_lost = !start && fates.is_empty();
+    let (start, place, found, paused_info) = (by == By::Start, place.clone(), fates.clone(), paused.clone());
+    let only_lost = !start && fates.is_empty() && paused.is_empty();
     let messages = db
         .call(move |conn| {
             // The runs to store, each with what its session is told. Only reads.
@@ -165,12 +185,21 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                     let mut record = refiled.clone();
                     let (told, silent) = if ["writing", "unfinished"].contains(&text(before, "state")) {
                         let id = text(before, "id");
-                        let given_up = !wanted.contains(id);
-                        let came = fate(id);
-                        record = after(place.beside(refiled.clone(), came.as_ref()), came.as_ref(), given_up);
-                        // At a start, `runs::recover` or the reconciliation says it, but for a run that is over.
-                        let recovered = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&text(&run, "phase"));
-                        (text(&record, "message").to_string(), start && (!given_up || recovered))
+                        if let Some((why, unreadable)) = paused_info.get(id) {
+                            record = super::publish::still(
+                                &Theirs::of(&refiled),
+                                EARLIER,
+                                onto(refiled.clone(), waiting("unfinished", paused_half(why, *unreadable))),
+                            );
+                            (text(&record, "message").to_string(), false)
+                        } else {
+                            let given_up = !wanted.contains(id);
+                            let came = fate(id);
+                            record = after(place.beside(refiled.clone(), came.as_ref()), came.as_ref(), given_up);
+                            // At a start, `runs::recover` or the reconciliation says it, but for a run that is over.
+                            let recovered = ["PREPARING", "RUNNING", "REVIEWING", "PUBLISHING"].contains(&text(&run, "phase"));
+                            (text(&record, "message").to_string(), start && (!given_up || recovered))
+                        }
                     } else if before["undo"]["state"] == "writing" {
                         let found = lost::known(&place, before, fate(text(&before["undo"], "id")));
                         // The reconciliation leaves out the run of a cancelled batch.
@@ -215,7 +244,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
         })
         .await
         .map_err(|e| e.message)?;
-    Ok(Settled { fates, messages })
+    Ok(Settled { fates, paused, messages })
 }
 
 impl Place {
@@ -357,8 +386,13 @@ pub async fn recover_all(data_dir: &Path, db: &Db) -> Result<(), String> {
 /// edit. Only for the holder of the project's lock; the error is for the user.
 pub(super) async fn before_sync(state: &Shared, project: &LocalProject) -> Result<(), String> {
     let Ok(place) = Place::new(&state.data_dir, project) else { return Ok(()) };
-    let fates = settle(&place, &state.db, By::Sync).await?.told(state);
+    let settled = settle(&place, &state.db, By::Sync).await?;
+    let paused_msg = settled.paused.values().next().map(|(why, unreadable)| paused_half(why, *unreadable));
+    let fates = settled.told(state);
     stuck(&fates).map_or(Ok(()), Err)?;
+    if let Some(why) = paused_msg {
+        return Err(why);
+    }
     lost::nothing_unknown(state, project, &fates).await
 }
 

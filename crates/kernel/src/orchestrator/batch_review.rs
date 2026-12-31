@@ -13,6 +13,7 @@ use super::managed::{Run, get_thread, persist_logged};
 use super::position_limits;
 use super::preflight::Unprepared;
 use super::review::{self, ReviewInput};
+use super::still_allowed::{Leave, NotAllowed};
 use super::stopping::{self, Late};
 use super::text::js_head;
 use crate::local::publish::{self, Landing};
@@ -36,30 +37,13 @@ fn is_local(run: &Run) -> bool {
 /// The end of a passed run on a local folder: its phase and what the user is told. Only a plan the user
 /// approved themself is written into their folder here. One that started by itself (a session without
 /// plan approval) waits for their click in the recovery list, whatever the session is set to.
-pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunIntegration) -> (&'static str, String) {
+/// `leave` is asked for once more when the project's lock is there.
+pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunIntegration, leave: &Leave) -> (&'static str, String) {
     if run.evidence.get("userApproved") != Some(&json!(true)) {
         let told = "主控验收通过，还没有写回你的文件夹：这个方案没有经过你批准，写回要你点头。请在恢复区点“写回文件夹”确认。";
         return ("REVIEWED", told.into());
     }
     persist_logged(state, run, "PUBLISHING").await;
-    // Same pre-landing position scope gate as Git auto-merge (`merge`): never write out-of-scope
-    // files into the user's folder automatically; stop at INTERRUPTED and let the user decide in recovery.
-    if let Err(why) = position_limits::before_merge(
-        state,
-        run,
-        integration.execution_path.clone(),
-        super::git_run::Answers::of_one_check(super::git_run::GIT_TIME_LIMIT),
-    )
-    .await
-    {
-        run.evidence.insert("publishIntent".into(), json!(""));
-        run.evidence.insert("blockReason".into(), json!(position_limits::SCOPE_REFUSED));
-        if run.aborted() || run.stops.stopped() {
-            run.cancelled = true;
-            return ("INTERRUPTED", format!("本轮已取消，未写回你的文件夹。{why}"));
-        }
-        return ("INTERRUPTED", format!("写回前又核对了一次职位写入范围，候选已保留，未写回你的文件夹。{why}"));
-    }
     let mut stored = run.snapshot("PUBLISHING", None);
     stored["runId"] = json!(run.run_id);
     // Taken with the project's lock in hand, as the last thing before the folder is touched: from there a
@@ -74,7 +58,9 @@ pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunI
         *begun.lock().unwrap_or_else(|p| p.into_inner()) = landing;
         refused
     };
-    let landing = publish::land(state, integration, &stored, None, stopped).await;
+    let candidate_path = integration.execution_path.clone();
+    let allowed = leave.refused_local(state, run, candidate_path);
+    let landing = publish::land(state, integration, &stored, None, allowed, stopped).await;
     // Files are in the folder, even when the copy did not follow.
     let landed = matches!(&landing, Landing::Done(r) | Landing::Waiting(r) if r["state"] == "written");
     let cancelled = match begun.into_inner().unwrap_or_else(|p| p.into_inner()) {
@@ -82,6 +68,23 @@ pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunI
         None => run.stops.stopped(),
     };
     let (mut phase, mut record) = match landing {
+        // Same pre-landing position scope gate as Git auto-merge (`merge`): stop at INTERRUPTED and let the user decide in recovery.
+        Landing::NotAllowed(refused) if refused.reason == position_limits::SCOPE_REFUSED => {
+            blocked(run, refused.reason);
+            if cancelled {
+                run.cancelled = true;
+                return ("INTERRUPTED", format!("本轮已取消，未写回你的文件夹。{}", refused.why));
+            }
+            return ("INTERRUPTED", format!("写回前又核对了一次职位写入范围，候选已保留，未写回你的文件夹。{}", refused.why));
+        }
+        // Such a run began just now and has no write-back of its own yet: nothing of it is in the folder, and
+        // there is no record to keep.
+        Landing::NotAllowed(refused) if !cancelled => {
+            let told = publish::not_allowed(&stored, &refused.why);
+            blocked(run, refused.reason);
+            return ("BLOCKED", format!("主控验收通过，候选已保留。{}", s(&told, "message")));
+        }
+        Landing::NotAllowed(refused) => ("BLOCKED", publish::not_allowed(&stored, refused.why)),
         Landing::Done(record) => ("PUBLISHED", record),
         Landing::Waiting(record) if record["state"] == "stopped" => ("INTERRUPTED", record),
         Landing::Waiting(record) => ("REVIEWED", record),
@@ -98,6 +101,12 @@ pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunI
     (phase, told)
 }
 
+/// Ends a run whose merge or write-back was recorded, and then not allowed any more.
+fn blocked(run: &mut Run, reason: &'static str) {
+    run.evidence.insert("blockReason".into(), json!(reason));
+    run.evidence.insert("publishIntent".into(), json!(""));
+}
+
 /// Whether the user's stop came after the result had begun to land. (A kernel that shuts down aborts too.)
 fn stop_missed(state: &Shared, run: &Run) -> bool {
     run.aborted() && !state.orchestrator.shutting_down()
@@ -105,7 +114,14 @@ fn stop_missed(state: &Shared, run: &Run) -> bool {
 
 /// The end of a passed run on a Git project that may merge by itself: phase, whether the candidate is
 /// kept, and what the user is told.
-pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegration, sha: &str) -> (&'static str, bool, String) {
+/// `leave` is asked for once more after each wait there may be.
+pub(super) async fn merge(
+    state: &Shared,
+    run: &mut Run,
+    integration: &RunIntegration,
+    sha: &str,
+    leave: &Leave,
+) -> (&'static str, bool, String) {
     // From here a stop waits for the outcome instead of being promised.
     let Some(landing) = run.stops.begin_recording() else { return ("INTERRUPTED", true, "本轮已取消，未合入。".into()) };
     run.evidence.insert("publishIntent".into(), json!(sha));
@@ -120,6 +136,10 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
         }
         return ("REVIEWED", true, format!("主控验收通过，尚未合入。{note}"));
     }
+    // The record may have waited for the database, and the user may have taken a grant back meanwhile.
+    if let Some(refused) = leave.refused(state, run).await {
+        return not_allowed(run, landing, refused);
+    }
     // The last look. The record may have waited seconds for the database, and a stop that came meanwhile
     // came before the merge.
     if !landing.begin() {
@@ -127,8 +147,20 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
         run.cancelled = true;
         return ("INTERRUPTED", true, "本轮已取消，未合入。".into());
     }
-    let merge =
-        integration.merge_checked(sha, |candidate_path, answers| position_limits::before_merge(state, run, candidate_path, answers)).await;
+    let steps = integration.steps().await;
+    #[cfg(test)]
+    let hooked = super::still_allowed::hook::fire(state, &run.workspace_key, &run.run_id).await;
+    #[cfg(not(test))]
+    let hooked = false;
+    if (steps.waited || hooked)
+        && let Some(refused) = leave.refused(state, run).await
+    {
+        return not_allowed(run, landing, refused);
+    }
+    let merge = integration
+        .merge_in_checked(&steps, sha, |candidate_path, answers| position_limits::before_merge(state, run, candidate_path, answers))
+        .await;
+    drop(steps);
     match merge.leaves() {
         Some(true) => drop(run.evidence.insert(MERGE_LEFT.into(), json!(true))),
         Some(false) => drop(run.evidence.insert(MERGE_LEFT.into(), Value::Null)),
@@ -186,6 +218,15 @@ pub(super) fn forget_silence(evidence: &mut serde_json::Map<String, Value>, stor
 /// A merge Git gave no answer about.
 pub(super) fn unconfirmed(why: &str) -> String {
     format!("没能确认有没有合入，请看一下项目里的文件，或者稍后再核对一次。{why}")
+}
+
+fn not_allowed(run: &mut Run, landing: stopping::Landing, refused: NotAllowed) -> (&'static str, bool, String) {
+    if landing.done(false) {
+        run.cancelled = true;
+        return ("INTERRUPTED", true, "本轮已取消，未合入。".into());
+    }
+    blocked(run, refused.reason);
+    ("BLOCKED", true, format!("主控验收通过，但合入之前又核对了一次，没有合入，候选已保留。{}", refused.why))
 }
 
 fn not_merged(run: &mut Run, landing: stopping::Landing, why: &str) -> (&'static str, bool, String) {
@@ -308,7 +349,7 @@ pub(super) async fn current_checks(state: &Shared, key: &str) -> Vec<String> {
 /// each time, and what cannot be read is a refusal.
 ///
 /// Only ever one more reason to stop: `delivery::independent` and the consents are asked as before.
-async fn org_refusal(state: &Shared, run: &Run, reviewer_name: &str) -> Option<(&'static str, String)> {
+pub(super) async fn org_refusal(state: &Shared, run: &Run, reviewer_name: &str) -> Option<(&'static str, String)> {
     let (run_id, reviewer, attempts) = (run.run_id.clone(), run.supervisor_id.clone(), run.attempts());
     let (st, name) = (state.clone(), reviewer_name.to_string());
     let asked = state
@@ -550,24 +591,17 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
             return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
         }
     }
-    let still_approved = |state: &Shared| {
-        let (state, key, set, approved) = (state.clone(), key.clone(), set.clone(), approved.clone());
-        async move {
-            let current = current_checks(&state, &key).await;
-            let commands_ok = match set {
-                Some(set) => state
-                    .db
-                    .call(move |conn| consent::is_approved(conn, &set.workspace_key, &set.source, &set.commands))
-                    .await
-                    .unwrap_or(false),
-                None => true,
-            };
-            approved.iter().all(|n| current.contains(n)) && commands_ok
-        }
+    // What the merge or the write-back rests on: asked again after everything that takes time.
+    let leave = Leave {
+        workspace_key: key.clone(),
+        checks: approved.clone(),
+        commands: set.clone(),
+        claude: (run.supervisor_id == "claude").then(|| run.policy["cliReviewByWorkspace"][&run.workspace_key] == true),
+        reviewer: reviewer_name.clone(),
     };
-    if !still_approved(state).await {
-        run.evidence.insert("blockReason".into(), json!("CHECK_PERMISSION"));
-        return Err("验证授权已变更".into());
+    if let Some(refused) = leave.to_check().grant_refused(state).await {
+        run.evidence.insert("blockReason".into(), json!(refused.reason));
+        return Err(if refused.reason == "CHECK_PERMISSION" { "验证授权已变更".into() } else { refused.why });
     }
     if truncated {
         run.evidence.insert("blockReason".into(), json!("INCOMPLETE_DIFF"));
@@ -674,7 +708,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         && prepare_lock.is_none()
         && !run.aborted()
         && checks.iter().any(|c| c.exit_code.is_some_and(|e| e != 0))
-        && still_approved(state).await
+        && leave.to_check().grant_refused(state).await.is_none()
     {
         let repair = super::repair::reasons(&checks, sha, &run.attempts(), &run.tasks, &cwd.to_string_lossy());
         if !repair.is_empty() {
@@ -751,11 +785,15 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     if run.aborted() {
         phase = "INTERRUPTED";
         result = "本轮已取消，未合入。".into();
-    } else if reviewed && (!still_approved(state).await || (run.supervisor_id == "claude" && !cli_review_allowed(state, run).await)) {
-        run.evidence.insert("blockReason".into(), json!("CHECK_PERMISSION"));
-        result = "主控验收后验证授权已变更，未合入。".into();
+    } else if reviewed && let Some(refused) = leave.grant_refused(state).await {
+        run.evidence.insert("blockReason".into(), json!(refused.reason));
+        result = if refused.reason == "CHECK_PERMISSION" {
+            "主控验收后验证授权已变更，未合入。".into()
+        } else {
+            format!("主控验收后又核对了一次授权，候选已保留，未合入。{}", refused.why)
+        };
     } else if reviewed && let Some((reason, why)) = org_refusal(state, run, &reviewer_name).await {
-        // Asked last before the merge, of the record and the organization as they are now.
+        // Of the record and the organization as they are now. Both ways on from here ask once more (`leave`).
         run.evidence.insert("blockReason".into(), json!(reason));
         result = format!("主控验收后又核对了一次组织架构，候选已保留，未合入。{why}");
     } else if reviewed && run.allow_auto_publish && delivery::unfinished(&run.tasks, &run.attempts()).is_some() {
@@ -769,10 +807,10 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         .into();
     } else if reviewed && run.allow_auto_publish && is_local(run) {
         run.evidence.insert("publishIntent".into(), json!(sha));
-        (phase, result) = write_back(state, run, &integration).await;
+        (phase, result) = write_back(state, run, &integration, &leave).await;
         keep = phase != "PUBLISHED";
     } else if reviewed && run.allow_auto_publish {
-        (phase, keep, result) = merge(state, run, &integration, sha).await;
+        (phase, keep, result) = merge(state, run, &integration, sha, &leave).await;
     } else if reviewed {
         phase = "REVIEWED";
         result = if is_local(run) && run.evidence.get("resumed") == Some(&json!(true)) {

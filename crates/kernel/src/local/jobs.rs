@@ -545,7 +545,7 @@ pub fn in_use() -> ApiError {
 pub fn undecided(goals: &[String]) -> ApiError {
     ApiError::conflict(
         format!(
-            "这个文件夹还有一轮任务在等你决定（{}）：成果还没写回，或者中断后还没继续。请先在恢复区写回、继续或结束它，你的文件夹没有动过",
+            "这个文件夹还有一轮任务在等你决定（{}）：成果还没写回，或者中断后还没继续。请先在恢复区写回、继续或结束它，这次刷新没有动你的文件夹",
             goals.join("、")
         ),
         Some("LOCAL_PROJECT_IN_USE"),

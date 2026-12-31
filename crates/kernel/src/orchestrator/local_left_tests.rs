@@ -139,7 +139,9 @@ async fn every_further_try_still_names_them() {
     };
     let (path, branch, sha) = (text("candidatePath"), text("candidateBranch"), text("candidateSha"));
     let candidate = RunIntegration::reconnect(&base, Path::new(&path), &branch, &sha).await.unwrap();
-    let Landing::Waiting(stopped) = publish::land(&f.state, &candidate, &run, None, || true).await else { panic!("written") };
+    let Landing::Waiting(stopped) = publish::land(&f.state, &candidate, &run, None, async { None }, || true).await else {
+        panic!("written")
+    };
     names(&stopped, "stopped", &[FIRST], &at);
     // Cut off in the middle, and not to be ended at the next click either.
     f.cut_off(cut(CrashPoint::BeforeFinish)).await;

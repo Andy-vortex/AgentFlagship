@@ -862,7 +862,22 @@ async fn a_position_neither_stops_nor_replaces_the_users_own_merge() {
     // Granted again, and the reviewer may no longer review.
     f.save_policy_checks(json!(["test"])).await;
     limit(false).await.unwrap();
+    // The check is taken back once more, in the statement that records the click: nothing is merged.
+    let gone = format!(
+        "CREATE TRIGGER gone AFTER UPDATE ON app_settings WHEN json_extract(NEW.value_json, '$.phase') = 'PUBLISHING' BEGIN UPDATE
+         app_settings SET value_json = json_set(value_json, '$.approvedVerificationChecksByWorkspace', json('{{}}')) WHERE key = '{}'; END",
+        super::routing::POLICY_KEY
+    );
+    let claims = gone.replace("AFTER UPDATE", "AFTER INSERT").replace("gone", "gone_too");
+    state.db.call(move |conn| Ok(conn.execute_batch(&format!("{gone};{claims}"))?)).await.unwrap();
     let publish = recovery_request(&f.preview(&state).await, "publish");
+    let refused = recovery_ops::confirm(&state, &f.session_id, RUN_ID, &publish).await.unwrap_err();
+    assert!(refused.message.contains("没有合入。当前工作区对检查“test”的自动验证批准已经撤掉了。"), "{}", refused.message);
+    assert_eq!((f.head() == f.baseline, &f.snapshot().await["phase"]), (true, &json!("REVIEWED")));
+    state.db.call(|conn| Ok(conn.execute_batch("DROP TRIGGER gone; DROP TRIGGER gone_too")?)).await.unwrap();
+    f.save_policy_checks(json!(["test"])).await;
+    let mut publish = recovery_request(&f.preview(&state).await, "publish");
+    publish["idempotencyKey"] = json!("matrix-publish-again");
     recovery_ops::confirm(&state, &f.session_id, RUN_ID, &publish).await.unwrap();
     assert_eq!((json!(f.head()), &f.snapshot().await["phase"]), (reviewed, &json!("PUBLISHED")));
     f.shutdown_current().await;

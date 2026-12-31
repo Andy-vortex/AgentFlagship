@@ -129,17 +129,23 @@ pub fn undecided(run: &Value) -> bool {
     }
 }
 
+/// The tasks and the attachments of an approved plan.
+type Approved = (Vec<Value>, Vec<Value>);
+
 /// `assertApproved`: the approved tasks and attachments, refused when the stored card, supervisor
 /// or workspace no longer match the run.
-pub fn assert_approved(conn: &Connection, run: &Value) -> Result<(Vec<Value>, Vec<Value>), String> {
+pub fn assert_approved(conn: &Connection, run: &Value) -> Result<Approved, String> {
+    approved(conn, run).map_err(|e| e.message)?
+}
+
+/// [`assert_approved`]; the outer error: it could not be read, which says nothing about the approval.
+pub fn approved(conn: &Connection, run: &Value) -> ApiResult<Result<Approved, String>> {
     let refused = || "原方案、主控或工作区无法核对，只能查看原记录".to_string();
     let sid = s(run, "sessionId");
-    let session = repo::get_session(conn, sid).map_err(|e| e.message)?;
-    let card = repo::list_messages(conn, sid)
-        .map_err(|e| e.message)?
-        .into_iter()
-        .find(|m| !s(run, "planId").is_empty() && m["planPayload"]["planId"] == run["planId"]);
-    let (Some(session), Some(card)) = (session, card) else { return Err(refused()) };
+    let session = repo::get_session(conn, sid)?;
+    let card =
+        repo::list_messages(conn, sid)?.into_iter().find(|m| !s(run, "planId").is_empty() && m["planPayload"]["planId"] == run["planId"]);
+    let (Some(session), Some(card)) = (session, card) else { return Ok(Err(refused())) };
     let plan = &card["planPayload"];
     let none = |v: &Value| if v.is_null() { json!([]) } else { v.clone() };
     let goal = if plan["originalGoal"].is_string() { &plan["originalGoal"] } else { &plan["planMarkdown"] };
@@ -159,21 +165,33 @@ pub fn assert_approved(conn: &Connection, run: &Value) -> Result<(Vec<Value>, Ve
         || none(&plan["attachmentIds"]) != none(&run["attachmentIds"])
         || plan["disablePrerequisites"] != run["disablePrerequisites"]
     {
-        return Err(refused());
+        return Ok(Err(refused()));
     }
     let ids: Vec<String> = arr(&run["attachmentIds"]).iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
-    let attachments = repo::attachments_by_ids(conn, &ids).map_err(|e| e.message)?;
+    let attachments = repo::attachments_by_ids(conn, &ids)?;
     if attachments.len() != ids.len() || attachments.iter().any(|a| a["sessionId"] != run["sessionId"]) {
-        return Err("原始附件缺失或所属会话已变化".into());
+        return Ok(Err("原始附件缺失或所属会话已变化".into()));
     }
-    let tasks = graph::validate(&arr(&plan["proposedTasks"]), GraphOptions { strict: plan["graphVersion"] == 1, full_plan: false })?;
-    Ok((tasks, attachments))
+    let tasks = graph::validate(&arr(&plan["proposedTasks"]), GraphOptions { strict: plan["graphVersion"] == 1, full_plan: false });
+    Ok(tasks.map(|tasks| (tasks, attachments)).map_err(String::from))
 }
 
 /// `assertPolicy`: grants the approval relied on must still stand, and the routing must be the same.
 pub fn assert_policy(conn: &Connection, run: &Value) -> Result<(), String> {
+    let current = super::store::read_policy_whole(conn).map_err(|e| e.message)?;
+    policy_stands(run, &current)
+}
+
+/// [`assert_policy`] for the recording of a result that is there. One that is in the user's own folder is not
+/// asked about: they had agreed to it when it was begun, and a grant taken back since takes no file back. Asked,
+/// it could never be told as written.
+pub fn assert_policy_of_landed(conn: &Connection, run: &Value) -> Result<(), String> {
+    if run["targetKind"] == LOCAL_FOLDER && run["writeBack"]["state"] == "written" { Ok(()) } else { assert_policy(conn, run) }
+}
+
+/// [`assert_policy`] against `current`.
+pub fn policy_stands(run: &Value, current: &Value) -> Result<(), String> {
     let policy = &run["policy"];
-    let current = super::store::read_policy(conn).map_err(|e| e.message)?;
     let key = s(run, "workspaceKey");
     let granted = arr(&current["approvedVerificationChecksByWorkspace"][key]);
     if !policy.is_object()
@@ -1063,6 +1081,17 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         Err(message) => {
             preview["reason"] = json!(format!("现场需核对，已暂停操作。{message}"));
             actions.retain(|a| *a == "end");
+            // When a half-written local write-back cannot proceed because grants are revoked or unreadable,
+            // replace the stale writeBack.message so it never tells the user to click an unavailable button.
+            if local
+                && publish::is_half(run)
+                && facts.policy.is_err()
+                && let Some(wb) = preview.get_mut("writeBack").and_then(Value::as_object_mut)
+            {
+                let unreadable = message.contains("读不出来");
+                let why = if unreadable { message.clone() } else { format!("{message}。") };
+                wb.insert("message".into(), json!(publish::paused_half(&why, unreadable)));
+            }
             for row in rows.iter_mut().filter(|r| r["status"] != "reuse") {
                 set(row, "blocked", "等待核对");
             }
@@ -1277,7 +1306,7 @@ pub async fn verify_landed(state: &Shared, run: &Value) -> Result<Held, String> 
         .call(move |conn| {
             let check = || -> Result<Vec<Value>, String> {
                 let (tasks, _) = assert_approved(conn, &r)?;
-                assert_policy(conn, &r)?;
+                assert_policy_of_landed(conn, &r)?;
                 let mapped: HashSet<String> = r["taskThreads"]
                     .as_object()
                     .map(|m| m.values().filter_map(|v| v.as_str().map(str::to_string)).collect())

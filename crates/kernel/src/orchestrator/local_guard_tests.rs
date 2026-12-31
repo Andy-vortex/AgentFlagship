@@ -16,7 +16,7 @@ use crate::local::work;
 use crate::local::writeback::{CrashPoint, TestHooks};
 
 /// The candidate of the stored run, taken up again at its commit `sha`.
-async fn candidate(run: &Value, sha: &str) -> RunIntegration {
+pub(crate) async fn candidate(run: &Value, sha: &str) -> RunIntegration {
     let text = |key: &str| run[key].as_str().unwrap().to_string();
     let base = Base {
         workspace: text("workspace"),
@@ -30,7 +30,7 @@ async fn candidate(run: &Value, sha: &str) -> RunIntegration {
 fn waiting(landing: Landing) -> Value {
     match landing {
         Landing::Waiting(record) => record,
-        Landing::Done(record) => panic!("written: {record}"),
+        landing => panic!("{landing:?}"),
     }
 }
 
@@ -48,7 +48,7 @@ async fn only_the_reviewed_commit_is_written() {
     let later = git(&path, &["rev-parse", "HEAD"]).await;
     // The candidate went on, and the run still names the reviewed commit.
     let gone_on = candidate(&run, &later).await;
-    let told = waiting(publish::land(&f.state, &gone_on, &run, None, || false).await);
+    let told = waiting(publish::land(&f.state, &gone_on, &run, None, async { None }, || false).await);
     assert!(told["message"].as_str().unwrap().contains("和复核过的对不上"), "{told}");
     assert_eq!(contents(&f.user), before, "something was written");
     // The run names another commit than the candidate has.
@@ -56,12 +56,12 @@ async fn only_the_reviewed_commit_is_written() {
     let back = candidate(&run, &reviewed).await;
     let mut other = run.clone();
     other["candidateSha"] = json!(later);
-    let told = waiting(publish::land(&f.state, &back, &other, None, || false).await);
+    let told = waiting(publish::land(&f.state, &back, &other, None, async { None }, || false).await);
     assert!(told["message"].as_str().unwrap().contains("和复核过的对不上"), "{told}");
     // And one that began somewhere else.
     other = run.clone();
     other["originalSha"] = json!(reviewed);
-    let told = waiting(publish::land(&f.state, &back, &other, None, || false).await);
+    let told = waiting(publish::land(&f.state, &back, &other, None, async { None }, || false).await);
     assert!(told["message"].as_str().unwrap().contains("和复核过的对不上"), "{told}");
     assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "something was written");
     f.finished().await;
@@ -74,7 +74,7 @@ async fn nothing_is_written_once_the_copy_has_moved() {
     let before = contents(&f.user);
     let integration = candidate(&run, run["candidateSha"].as_str().unwrap()).await;
     git(&f.mirror, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "动过"]).await;
-    let told = waiting(publish::land(&f.state, &integration, &run, None, || false).await);
+    let told = waiting(publish::land(&f.state, &integration, &run, None, async { None }, || false).await);
     assert!(told["message"].as_str().unwrap().contains("和派工时不一样了"), "{told}");
     assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "something was written");
     git(&f.mirror, &["reset", "-q", "--hard", run["originalSha"].as_str().unwrap()]).await;
@@ -91,10 +91,9 @@ async fn a_run_cancelled_while_it_waits_for_the_project_is_not_written() {
     let held = work::hold(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (asked, state, of) = (stop.clone(), f.state.clone(), run.clone());
-    let landing =
-        tokio::spawn(
-            async move { publish::land(&state, &integration, &of, None, || asked.load(std::sync::atomic::Ordering::SeqCst)).await },
-        );
+    let landing = tokio::spawn(async move {
+        publish::land(&state, &integration, &of, None, async { None }, || asked.load(std::sync::atomic::Ordering::SeqCst)).await
+    });
     tokio::task::yield_now().await;
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(held);

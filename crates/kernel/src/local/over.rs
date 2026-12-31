@@ -15,7 +15,9 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::journal::{self, Journal, JournalState};
-use super::publish::{AGAIN, EARLIER, Fate, HISTORY, Place, Theirs, UNDO, every, forward, half, text, waiting};
+use super::publish::{
+    AGAIN, BTN_END, BTN_PUBLISH, EARLIER, Fate, HISTORY, Place, Theirs, UNDO, every, failed, forward, half, onto, still, text, waiting,
+};
 use super::said;
 use super::writeback::{is_leftover_journal_dir, is_sound};
 use crate::logging;
@@ -274,4 +276,62 @@ pub(super) fn given_up(record: &Value) -> Option<Value> {
     let mut record = record.clone();
     record["message"] = json!(format!("这一轮已经取消。{}{more}", text(&now, "message")));
     Some(record)
+}
+
+/// Why nothing could be begun for `run`. A write-back that is in the folder stays there, and undoable. One
+/// that stopped in the middle earlier stays what its record says: nobody may say then that the folder is as
+/// it was, or forget whose journal it is.
+pub fn not_begun(run: &Value, why: impl std::fmt::Display) -> Value {
+    let earlier = &run["writeBack"];
+    if earlier["state"] == "written" && earlier["undo"].is_null() {
+        let mut record = earlier.clone();
+        record["message"] = json!(format!("{}但程序里保存的那一份没有跟上：{why}", text(earlier, "done")));
+        return record;
+    }
+    if !is_half(run) {
+        return still(&Theirs::of(earlier), EARLIER, failed(why));
+    }
+    let half = if text(earlier, ENDED).is_empty() {
+        "上次写回停在了半路，现在还没法接着收拾"
+    } else {
+        "上次写回还没有确认收尾，现在也没法接着确认"
+    };
+    let now = waiting("unfinished", format!("{half}：{why}{AGAIN}"));
+    still(&Theirs::of(earlier), EARLIER, onto(earlier.clone(), now))
+}
+
+/// Truthful message for a write-back paused halfway because grants were revoked or could not be read.
+/// Never promises that a restart will finish it or tells the user to click `BTN_PUBLISH` while it is unavailable.
+pub(crate) fn paused_half(why: &str, unreadable: bool) -> String {
+    if unreadable {
+        format!(
+            "上次写回停在了半路，现在没能核对授权（{why}），程序没有继续写回，也没有自动恢复。可以稍后重试，或点“{BTN_END}”把已经写进去的恢复成写回之前的内容。"
+        )
+    } else {
+        format!(
+            "上次写回停在了半路，{why}程序没有继续写回。可以点“{BTN_END}”把已经写进去的恢复成写回之前的内容，或重新授权后再点“{BTN_PUBLISH}”继续。"
+        )
+    }
+}
+
+/// The record of a click that was refused when the project's lock was there. What an earlier try left half
+/// written stays as it is, and the ways out are told honestly: this one moves no file of the user's.
+pub fn not_allowed(run: &Value, why: impl std::fmt::Display) -> Value {
+    if !is_half(run) {
+        return not_begun(run, why);
+    }
+    let earlier = &run["writeBack"];
+    let now = waiting(
+        "unfinished",
+        format!(
+            "上次写回停在了半路，当前没有继续写回：{why}不想要这次的成果，请点“{BTN_END}”，程序会先把已经写进去的恢复成写回之前的内容；或者恢复授权后再点“{BTN_PUBLISH}”继续。"
+        ),
+    );
+    still(&Theirs::of(earlier), EARLIER, onto(earlier.clone(), now))
+}
+
+/// Whether an earlier try of `run` stopped in the middle, as far as its record says.
+pub fn is_half(run: &Value) -> bool {
+    let earlier = &run["writeBack"];
+    ["writing", "unfinished"].contains(&text(earlier, "state")) && !text(earlier, "id").is_empty()
 }

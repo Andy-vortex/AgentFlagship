@@ -27,7 +27,7 @@ const workflow = withoutScope(readFileSync(path.join(root, '.github', 'workflows
 const NAMES = [...SHARDS.flatMap(s => s.owns.map(p => p + (p.endsWith('_') ? 'x_tests::' : 'tests::') + 'works')), 'full_cycle'];
 const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `local::writeback::tests::${m}::`);
 // Written out here too: a module that is taken off the list goes back to core, whose job has no time for it.
-const RUNS = ['batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'position_accept_tests::', 'position_planless_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
+const RUNS = ['ask_again_tests::', 'batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'position_accept_tests::', 'position_planless_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
 const GIT = ['worktree::', 'worktree_quarantine::', 'orchestrator::git_', 'orchestrator::take_back'];
 const UNDO = ['early_undo', 'lost', 'reasons', 'settle'].map(m => `orchestrator::local_${m}_tests::`);
 /** A copy of SHARDS in which the shard `name` is changed. */

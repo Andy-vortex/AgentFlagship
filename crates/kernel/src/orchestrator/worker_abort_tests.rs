@@ -248,7 +248,7 @@ async fn merging(b: &Bench, sha: &str) -> tokio::task::JoinHandle<(&'static str,
     let (state, run, candidate, sha) = (b.state.clone(), b.run.clone(), b.candidate().await, sha.to_string());
     let work = tokio::spawn(async move {
         let mut run = run.lock_owned().await;
-        merge(&state, &mut run, &candidate, &sha).await
+        merge(&state, &mut run, &candidate, &sha, &Default::default()).await
     });
     soon("the merge", b_phase(b, Phase::Landing { wanted: false })).await;
     work
@@ -259,7 +259,7 @@ async fn recording(b: &Bench, sha: &str) -> tokio::task::JoinHandle<(&'static st
     let (state, run, candidate, sha) = (b.state.clone(), b.run.clone(), b.candidate().await, sha.to_string());
     let work = tokio::spawn(async move {
         let mut run = run.lock_owned().await;
-        merge(&state, &mut run, &candidate, &sha).await
+        merge(&state, &mut run, &candidate, &sha, &Default::default()).await
     });
     soon("the record of the merge", b_phase(b, Phase::Recording { wanted: false })).await;
     work
@@ -558,7 +558,7 @@ async fn nothing_is_merged_after_a_stop_was_answered() {
     let candidate = b.candidate().await;
     let (phase, _, _) = {
         let mut run = b.run.lock().await;
-        merge(&b.state, &mut run, &candidate, &sha).await
+        merge(&b.state, &mut run, &candidate, &sha, &Default::default()).await
     };
     assert_eq!(phase, "INTERRUPTED");
     assert!(!b.merged() && b.stored().await["phase"] != "PUBLISHING");
@@ -738,7 +738,7 @@ async fn a_stop_right_after_the_merge_says_that_it_came_too_late() {
     let sha = b.deliver().await;
     let candidate = b.candidate().await;
     let mut run = b.run.lock().await;
-    assert_eq!(merge(&b.state, &mut run, &candidate, &sha).await.0, "PUBLISHED");
+    assert_eq!(merge(&b.state, &mut run, &candidate, &sha, &Default::default()).await.0, "PUBLISHED");
     // As its finish does: stored first, then no longer at work.
     super::super::managed::persist(&b.state, &run, "PUBLISHED", None).await.unwrap();
     b.ctl.reported();
@@ -765,7 +765,7 @@ async fn a_stop_while_the_scheduler_holds_a_merged_run_says_that_it_came_too_lat
     let sha = b.deliver().await;
     let candidate = b.candidate().await;
     let mut run = b.run.lock().await;
-    assert_eq!(merge(&b.state, &mut run, &candidate, &sha).await.0, "PUBLISHED");
+    assert_eq!(merge(&b.state, &mut run, &candidate, &sha, &Default::default()).await.0, "PUBLISHED");
     super::super::managed::persist(&b.state, &run, "PUBLISHED", None).await.unwrap();
     b.ctl.reported();
     super::super::dispatch::schedule(&b.state);
@@ -896,7 +896,7 @@ async fn a_result_the_user_only_looks_at_is_not_called_merged() {
     let candidate = b.candidate().await;
     let (phase, keep, told) = {
         let mut run = b.run.lock().await;
-        merge(&b.state, &mut run, &candidate, &sha).await
+        merge(&b.state, &mut run, &candidate, &sha, &Default::default()).await
     };
     assert_eq!((phase, keep, candidate.target_is_at(&sha).await), ("REVIEWED", true, Some(false)), "{told}");
     assert!(told.contains("尚未合入"), "{told}");

@@ -318,7 +318,7 @@ async fn item7_e_look_failure_user_messages_truthfulness() {
         )
         .await
         .unwrap();
-        let landing = publish::land(&f.state, &integration, &run, None, || true).await;
+        let landing = publish::land(&f.state, &integration, &run, None, async { None }, || true).await;
         let Landing::Waiting(record) = landing else { panic!("expected Waiting on cancelled") };
         eprintln!("ITEM7_CANCELLED: state={} msg={}", record["state"], record["message"]);
         assert_eq!(record["state"], "stopped");

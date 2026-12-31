@@ -17,7 +17,8 @@ use super::git_run::{self, Base, Merge};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{TaskState, emit};
 use super::position_limits;
-use super::recovery::{agents, assert_approved, assert_policy, inspect, stopped_removal, verify_landed, visible};
+use super::recovery::{agents, assert_approved, assert_policy, assert_policy_of_landed, inspect, stopped_removal, verify_landed, visible};
+use super::still_allowed::refused_click;
 use super::stopping::{self, Asked};
 use super::{runs, shown, take_back};
 use crate::error::ApiError;
@@ -452,7 +453,15 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     } else if publishing {
         let Some(integration) = integration else { return Err(conflict("未合入，请重新核对目标工作区")) };
         let expected = s(&request, "expectedSha").to_string();
-        let merge = integration.merge(&expected).await;
+        // The claim has asked for the grants, but what came after it may have waited.
+        let steps = integration.steps().await;
+        #[cfg(test)]
+        let _ = super::still_allowed::hook::fire(state, s(&run, "workspaceKey"), run_id).await;
+        let merge = match refused_click(state, &run, "请在恢复区再确认一次合入。").await {
+            Some(refused) => Merge::Refused { why: refused.why, looked: false },
+            None => integration.merge_in(&steps, &expected).await,
+        };
+        drop(steps);
         let left = merge.leaves();
         let (refused, note) = match merge {
             Merge::Merged { cut, aside } => {
@@ -505,12 +514,18 @@ async fn write_back(
     overwrite: Option<PreparedOverwrite>,
 ) -> Result<(), ApiError> {
     let landing = match integration {
-        Some(integration) => publish::land(state, integration, run, overwrite, || false).await,
+        Some(integration) => {
+            // The click has asked for the grants when it was claimed, and has waited for the project since. No
+            // position is asked: those bind members, and this is the user's own act.
+            let again = if publish::is_half(run) { "" } else { publish::AGAIN };
+            publish::land(state, integration, run, overwrite, refused_click(state, run, again), || false).await
+        }
         None => Landing::Waiting(publish::not_begun(run, "成员交回的版本已经不在了，请结束这一轮，重新派工。")),
     };
     let (record, done) = match landing {
         Landing::Done(record) => (record, true),
         Landing::Waiting(record) => (record, false),
+        Landing::NotAllowed(refused) => (publish::not_allowed(run, refused.why), false),
     };
     // From the next lines on the user may click on the undo: it waits until the end is recorded.
     let turn = state.orchestrator.registry().wrap_ups.turn(run_id).await;
@@ -581,8 +596,12 @@ async fn reconcile_local(state: &Shared, run: &Value) -> Result<(), String> {
         let (path, branch, sha) = (Path::new(s(run, "candidatePath")), s(run, "candidateBranch"), s(run, "candidateSha"));
         let integration = git_run::RunIntegration::reconnect(&base, path, branch, sha).await.map_err(|e| e.to_string())?;
         // `land` finds the filed journal and only moves the copy.
-        if let Landing::Waiting(record) = publish::land(state, &integration, run, None, || false).await {
-            return Err(s(&record, "message").into());
+        // Nobody is asked: this ends what the user had agreed to and what is in their folder by now. Whatever was
+        // taken back since, the run would else never come to its end.
+        match publish::land(state, &integration, run, None, async { None }, || false).await {
+            Landing::Done(_) => {}
+            Landing::Waiting(record) => return Err(s(&record, "message").into()),
+            Landing::NotAllowed(refused) => return Err(refused.why),
         }
         let rid = s(run, "runId").to_string();
         let now = state.db.call(move |conn| runs::get_run(conn, &rid)).await.map_err(|e| e.message)?.unwrap_or(Value::Null);
@@ -973,7 +992,7 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
                 || (current["settled"] == true && current["phase"] != "REVIEWED")
                 || current["revision"] != expected
                 || assert_approved(&tx, &current).is_err()
-                || assert_policy(&tx, &current).is_err()
+                || assert_policy_of_landed(&tx, &current).is_err()
             {
                 return Ok(None);
             }

@@ -55,7 +55,7 @@ impl Fixture {
             run.evidence.insert("review".into(), json!({"sha": sha, "passed": passed, "checks": [], "reasons": ["说明"]}));
             let (phase, result) = if passed {
                 run.evidence.insert("publishIntent".into(), json!(sha));
-                batch_review::write_back(&state, &mut run, &integration).await
+                batch_review::write_back(&state, &mut run, &integration, &Default::default()).await
             } else {
                 ("NEEDS_REWORK", "没有通过".into())
             };

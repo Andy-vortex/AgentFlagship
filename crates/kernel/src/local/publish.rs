@@ -38,6 +38,7 @@ use super::writeback::{WritebackError, Writer, half_written, is_unsafe_path, pru
 use super::{drift, files, jobs};
 use crate::orchestrator::git_run::{GitError, RunIntegration, is_full_sha};
 use crate::orchestrator::runs;
+use crate::orchestrator::still_allowed::NotAllowed;
 use crate::server::Shared;
 use crate::{db::Db, logging, util};
 
@@ -58,11 +59,14 @@ pub const COPY_BEHIND: &str = "copyBehind";
 pub const UNTOLD: &str = "untold";
 
 /// How a write-back ended, with what is stored on the run (`writeBack`).
+#[derive(Debug)]
 pub enum Landing {
     /// In the user's folder and in the copy.
     Done(Value),
     /// The user has to decide or try again; the record says what is where.
     Waiting(Value),
+    /// Not allowed any more when the project's lock was there: this try touched nothing.
+    NotAllowed(NotAllowed),
 }
 
 /// The folders of one project a write-back works in, all inside `<data>/local/<id>`.
@@ -386,6 +390,16 @@ pub(super) enum Fate {
 /// write-back goes on only when it is `wanted`; any other is taken back, and an undo is always carried
 /// through. Only for `settle.rs`, which knows what the runs say, under the project's lock.
 pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result<HashMap<String, Fate>, String> {
+    settle_journals_with(place, wanted, &HashSet::new())
+}
+
+/// [`settle_journals`], leaving every open journal in `paused` untouched (neither carried forward
+/// nor rolled back).
+pub(super) fn settle_journals_with(
+    place: &Place,
+    wanted: &HashSet<String>,
+    paused: &HashSet<String>,
+) -> Result<HashMap<String, Fate>, String> {
     let root = place.journal();
     let (mut fates, mut sure) = (HashMap::new(), HashSet::new());
     let goes_on = |id: &str| id.starts_with(UNDO) || wanted.contains(id);
@@ -393,43 +407,64 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
         logging::error("LOCAL", "没法查看写回日志", json!({ "project": place.project.id, "error": why }));
         "没法查看上一次写回的记录，请重试。".to_string()
     };
-    let each = writer(&place.project.root_path).recover_each(&root, goes_on).map_err(|e| unseen(format!("{e:?}")))?;
-    for (id, result) in each {
-        let fate = match result {
-            Ok(done) if !done.not_restored.is_empty() => {
-                let left = place.held(&id, done.not_restored);
-                match done.error {
-                    Some(error) => Fate::Broken(left.broken(Some(&error))),
-                    None => Fate::Stuck(Held { code: done.refused, ..left }),
-                }
+    let mut run_recover = true;
+    if !paused.is_empty() {
+        let items = journal::list_unfinished(&root).map_err(|e| unseen(e.to_string()))?;
+        let mut any_other = false;
+        for (jdir, loaded) in items {
+            let id = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if !(loaded.is_ok() && paused.contains(&id)) {
+                any_other = true;
             }
-            // Over: what it came to is in its journal, see below. This is for one that cannot be read there.
-            Ok(_) => {
-                sure.insert(id.clone());
-                Fate::Unreadable
+        }
+        run_recover = any_other;
+    }
+    if run_recover {
+        let each = writer(&place.project.root_path).recover_each(&root, goes_on).map_err(|e| unseen(format!("{e:?}")))?;
+        for (id, result) in each {
+            if paused.contains(&id) {
+                continue;
             }
-            Err(WritebackError::Elsewhere(half)) => {
-                logging::warn("LOCAL", "用户的文件夹不在原来的位置，没做完的写回没有动", json!({ "project": place.project.id, "id": id }));
-                Fate::Away(half)
-            }
-            Err(error) => {
-                logging::error(
-                    "LOCAL",
-                    "写回日志没有处理完",
-                    json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }),
-                );
-                let unreadable = matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE);
-                match journal::read(&root.join(&id)) {
-                    Ok(journal) if journal.is_open() && !unreadable => {
-                        let error = if let WritebackError::Io { error, .. } = &error { Some(error) } else { None };
-                        Fate::Broken(place.half_done(&id).broken(error))
+            let fate = match result {
+                Ok(done) if !done.not_restored.is_empty() => {
+                    let left = place.held(&id, done.not_restored);
+                    match done.error {
+                        Some(error) => Fate::Broken(left.broken(Some(&error))),
+                        None => Fate::Stuck(Held { code: done.refused, ..left }),
                     }
-                    // Its end was on the disk before that went wrong: it is over like the others. Or nobody knows.
-                    _ => Fate::Unreadable,
                 }
-            }
-        };
-        fates.insert(id, fate);
+                // Over: what it came to is in its journal, see below. This is for one that cannot be read there.
+                Ok(_) => {
+                    sure.insert(id.clone());
+                    Fate::Unreadable
+                }
+                Err(WritebackError::Elsewhere(half)) => {
+                    logging::warn(
+                        "LOCAL",
+                        "用户的文件夹不在原来的位置，没做完的写回没有动",
+                        json!({ "project": place.project.id, "id": id }),
+                    );
+                    Fate::Away(half)
+                }
+                Err(error) => {
+                    logging::error(
+                        "LOCAL",
+                        "写回日志没有处理完",
+                        json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }),
+                    );
+                    let unreadable = matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE);
+                    match journal::read(&root.join(&id)) {
+                        Ok(journal) if journal.is_open() && !unreadable => {
+                            let error = if let WritebackError::Io { error, .. } = &error { Some(error) } else { None };
+                            Fate::Broken(place.half_done(&id).broken(error))
+                        }
+                        // Its end was on the disk before that went wrong: it is over like the others. Or nobody knows.
+                        _ => Fate::Unreadable,
+                    }
+                }
+            };
+            fates.insert(id, fate);
+        }
     }
     let entries = match fs::read_dir(&root) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(fates),
@@ -437,6 +472,9 @@ pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result
     };
     for entry in entries {
         let id = entry.file_name().to_string_lossy().into_owned();
+        if paused.contains(&id) {
+            continue;
+        }
         match journal::read(&entry.path()) {
             Ok(journal) if !super::writeback::is_sound(&journal) => {
                 fates.entry(id).or_insert(Fate::Unreadable);
@@ -581,7 +619,7 @@ fn elsewhere_text(elsewhere: Option<&[String]>) -> String {
 /// The user's folder is not where it was imported from.
 pub(super) const AWAY: &str = "你的文件夹不在原来的位置了：可能被移动、改名，磁盘没有接上，或者原来的位置换成了指向别处的链接";
 pub(super) const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
-pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
+pub const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
 
 /// Nothing was written because of these files, which could not be read or moved.
 fn held_up(root: &Path, busy: Vec<String>, code: Option<i32>) -> Value {
@@ -873,9 +911,9 @@ fn listed(changes: &[Recorded]) -> Value {
 /// Recovery-panel button labels and per-file conflict option labels for local-folder conflict
 /// actions, kept in sync with `packages/ui/src/components/RecoveryPanel.tsx` (`actionLabels` &
 /// `actionText`) and `packages/ui/src/components/ConflictDecide.tsx` (`CHOICE_BADGE`).
-pub(super) const BTN_PUBLISH: &str = "写回文件夹";
-pub(super) const BTN_OVERWRITE: &str = "处理冲突的文件";
-pub(super) const BTN_END: &str = "保留现场并结束";
+pub(crate) const BTN_PUBLISH: &str = "写回文件夹";
+pub(crate) const BTN_OVERWRITE: &str = "处理冲突的文件";
+pub(crate) const BTN_END: &str = "保留现场并结束";
 pub(super) const OPT_USE_MEMBER: &str = "用成员的";
 pub(super) const OPT_KEEP_MINE: &str = "留我的";
 
@@ -1020,26 +1058,13 @@ pub(super) fn unfinished_away(id: &str, left: &[String], given_up: bool) -> Valu
     record
 }
 
-/// Why nothing could be begun for `run`. A write-back that is in the folder stays there, and undoable. One
-/// that stopped in the middle earlier stays what its record says: nobody may say then that the folder is as
-/// it was, or forget whose journal it is.
-pub fn not_begun(run: &Value, why: impl std::fmt::Display) -> Value {
+pub(crate) use super::over::paused_half;
+pub use super::over::{is_half, not_allowed, not_begun};
+
+/// Whether the result of `run` is in the user's folder already, and only the copy has to follow.
+fn in_the_folder(place: &Place, run: &Value) -> bool {
     let earlier = &run["writeBack"];
-    if earlier["state"] == "written" && earlier["undo"].is_null() {
-        let mut record = earlier.clone();
-        record["message"] = json!(format!("{}但程序里保存的那一份没有跟上：{why}", text(earlier, "done")));
-        return record;
-    }
-    if !["writing", "unfinished"].contains(&text(earlier, "state")) || text(earlier, "id").is_empty() {
-        return still(&Theirs::of(earlier), EARLIER, failed(why));
-    }
-    let half = if text(earlier, ENDED).is_empty() {
-        "上次写回停在了半路，现在还没法接着收拾"
-    } else {
-        "上次写回还没有确认收尾，现在也没法接着确认"
-    };
-    let now = waiting("unfinished", format!("{half}：{why}{AGAIN}"));
-    still(&Theirs::of(earlier), EARLIER, onto(earlier.clone(), now))
+    earlier["undo"].is_null() && (earlier["state"] == "written" || place.carried_out(text(earlier, "id")).is_some())
 }
 
 /// Adds what the user did meanwhile to what is said of a write-back that is in the folder, and what
@@ -1164,12 +1189,18 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
 /// Writes the result of `run` into the user's folder and moves the copy to it. `run` is the stored run
 /// (or a snapshot of it) with its candidate; with `overwrite` the verified per-file decisions (already
 /// checked under `overwrite.hold`) control which conflicts are replaced and which are kept as the user's.
-/// `stopped` is asked once the project's lock is there, and only that once: its answer may be the leave to go on.
+///
+/// Both questions are asked once the project's lock is there, for which this may have waited for any time, and
+/// only that once. `allowed`, a future that asks when it is awaited: whether the user and the organization still
+/// let the result into the folder (`orchestrator::still_allowed`). Not asked of a result that is there already:
+/// no file is written any more, and "not written" would be untrue. Then `stopped`: its answer may be the leave
+/// to go on, after which a stop waits for the outcome, so nothing slow may come behind it.
 pub async fn land(
     state: &Shared,
     integration: &RunIntegration,
     run: &Value,
     overwrite: Option<PreparedOverwrite>,
+    allowed: impl std::future::Future<Output = Option<NotAllowed>>,
     stopped: impl FnOnce() -> bool,
 ) -> Landing {
     let (hold, mine, keep_mine) = match overwrite {
@@ -1181,6 +1212,12 @@ pub async fn land(
             Err(why) => return Landing::Waiting(not_begun(run, why)),
         },
     };
+    #[cfg(test)]
+    crate::orchestrator::still_allowed::hook::fire(state, text(run, "workspaceKey"), text(run, "runId")).await;
+    let there = Place::new(&state.data_dir, hold.project()).is_ok_and(|place| in_the_folder(&place, run));
+    if !there && let Some(refused) = allowed.await {
+        return Landing::NotAllowed(refused);
+    }
     let earlier = &run["writeBack"];
     if stopped() {
         // Whatever an earlier try left in the folder is still to be ended, or to be taken back by the user.
