@@ -764,11 +764,21 @@ fn still_to_write(root: &Path, mut changes: Vec<Recorded>, mut stays: BTreeSet<S
 
 struct Plan {
     changes: Vec<Recorded>,
+    all_changes: Vec<Recorded>,
     contents: BTreeMap<String, PathBuf>,
     folders_before: BTreeSet<String>,
     folders_after: BTreeSet<String>,
     mine: Mine,
     keep_mine: Vec<String>,
+}
+
+#[path = "publish_look.rs"]
+mod publish_look;
+
+/// When an `overwrite` attempt is aborted for conflicts, recompute the full conflict list as if
+/// no decisions (`mine` / `keep_mine`) had been supplied, via [`Writer::look_only`].
+fn full_conflicts(id: &str, place: &Place, plan: &Plan, found: &[Conflict]) -> Result<Vec<Conflict>, Stopped> {
+    publish_look::full_conflicts(id, place, plan, found, &writer(&place.project.root_path))
 }
 
 impl Plan {
@@ -1082,7 +1092,10 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
     let writer = writer(root);
     match writer.apply(&place.journal(), &request) {
         Ok(Outcome::Applied(_)) => Ok(()),
-        Ok(Outcome::Conflicts(found)) => Err(given_way(place, id, conflicts(root, id, &found))),
+        Ok(Outcome::Conflicts(found)) => {
+            let all = full_conflicts(id, place, plan, &found)?;
+            Err(given_way(place, id, conflicts(root, id, &all)))
+        }
         Ok(Outcome::Refused(found)) if found.iter().any(|r| r.reason == RefusalReason::Elsewhere) => {
             Err(Stopped::at(failed(format!("{AWAY}。放回去以后，{AGAIN}"))))
         }
@@ -1102,7 +1115,8 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
                 }
                 (Disk::Over(Fate::Unsure { forward, theirs }), _) => Err(Stopped::at(unsure_write(id, forward, &theirs, false))),
                 (Disk::Over(_), WritebackError::Unfinished { conflicts: found, .. }) if !found.is_empty() => {
-                    Err(given_way(place, id, conflicts(root, id, &found)))
+                    let all = full_conflicts(id, place, plan, &found)?;
+                    Err(given_way(place, id, conflicts(root, id, &all)))
                 }
                 (Disk::Unreadable, _) => {
                     let files: Vec<String> = request.changes.iter().map(|c| c.path.clone()).collect();
@@ -1358,18 +1372,21 @@ async fn write(state: &Shared, place: &Place, run: &Value, mine: Mine, keep_mine
     let root = place.project.root_path.clone();
     let stays = out::files(&mirror, to).await.map_err(git)?;
     let mut changes = blocking(move || still_to_write(&root, changes, stays)).await.map_err(failed)?.map_err(|found| refusals(&found))?;
+    let all_changes = if overwrite { changes.clone() } else { Vec::new() };
     if !keep_mine.is_empty() {
         let keep_set: HashSet<&str> = keep_mine.iter().map(String::as_str).collect();
         changes.retain(|c| !keep_set.contains(c.rel.as_str()));
     }
 
     let area = place.area().map_err(failed)?;
-    let blobs: BTreeSet<String> = changes.iter().filter_map(|c| c.after.as_ref()).map(|(_, blob)| blob.clone()).collect();
+    let blob_changes = if overwrite { &all_changes } else { &changes };
+    let blobs: BTreeSet<String> = blob_changes.iter().filter_map(|c| c.after.as_ref()).map(|(_, blob)| blob.clone()).collect();
     let plan = Plan {
         contents: out::export(&area, &blobs).await.map_err(git)?,
         folders_before: out::folders(&mirror, from).await.map_err(git)?,
         folders_after: out::folders(&mirror, to).await.map_err(git)?,
         changes,
+        all_changes,
         mine,
         keep_mine,
     };

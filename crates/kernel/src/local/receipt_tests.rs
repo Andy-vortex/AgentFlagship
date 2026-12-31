@@ -236,6 +236,7 @@ impl Scene {
         let folders = |all: &[&str]| all.iter().map(|dir| dir.to_string()).collect::<BTreeSet<_>>();
         let plan = Plan {
             changes,
+            all_changes: Vec::new(),
             contents: self.blobs.clone(),
             folders_before: folders(&["d1", "d2"]),
             folders_after: folders(&["d1", "d2", "d3"]),

@@ -7,15 +7,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::local_publish_tests::{RUN, contents, read};
 use super::local_run_tests::Fixture;
-use super::recovery_ops;
+use super::{recovery_ops, runs};
 use crate::error::ApiError;
-use crate::local::conflict_view::{SideDigest, compute_seen, conflict_content, read_user_digest};
+use crate::local::conflict_view::{
+    OverwriteChoice, OverwriteDecision, SideDigest, compute_seen, conflict_content, prepare_overwrite, read_user_digest,
+};
 use crate::local::journal;
 use crate::local::scan::Native;
 use crate::local::work;
@@ -819,3 +822,372 @@ async fn user_edits_after_initial_conflict_then_views_and_overwrites_with_fresh_
     assert_eq!(contents(&replaced_dir), vec![("A.txt".to_string(), b"user-A-v2\n".to_vec())]);
     f.finished().await;
 }
+
+// 12. L9CK2R invariant (absorbed #10): when an overwrite is aborted for a new conflict outside the
+//     initial list, `writeBack.conflicts` reports ALL current conflicts (both prior `useMember` /
+//     `keepMine` files that still differ and the newly conflicted file), so acting on the new list
+//     completes in one shot without ping-ponging.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_conflict_during_overwrite_reports_full_conflict_list_and_finishes_next_try() {
+    // Case A: prior decision was `useMember` on A.txt, then B.txt also conflicts.
+    {
+        let f = Fixture::new("l9ck2r-inv-use").await;
+        fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
+        fs::write(f.user.join("B.txt"), "base-B\n").unwrap();
+        fs::write(f.user.join("C.txt"), "base-C\n").unwrap();
+        f.delivered(|cand| {
+            fs::write(cand.join("A.txt"), "member-A\n").unwrap();
+            fs::write(cand.join("B.txt"), "member-B\n").unwrap();
+            fs::write(cand.join("C.txt"), "member-C\n").unwrap();
+        })
+        .await;
+
+        fs::write(f.user.join("A.txt"), "user-A\n").unwrap();
+        assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+        let seen_a = f.seen_of("A.txt").await;
+
+        // User edits B.txt outside the initial conflict list before submitting.
+        fs::write(f.user.join("B.txt"), "user-B-new\n").unwrap();
+
+        let err = f.click_overwrite(json!([{"path": "A.txt", "choice": "useMember", "seen": seen_a}])).await.unwrap_err();
+        assert_eq!(err.code, Some("WRITEBACK_CONFLICT"), "{}", err.message);
+        assert_eq!(read(f.user.join("A.txt")), "user-A\n");
+        assert_eq!(read(f.user.join("B.txt")), "user-B-new\n");
+        assert_eq!(read(f.user.join("C.txt")), "base-C\n");
+
+        let run = f.run(RUN).await.unwrap();
+        let rows = run["writeBack"]["conflicts"].as_array().unwrap();
+        let mut new_paths: Vec<&str> = rows.iter().map(|r| r["path"].as_str().unwrap()).collect();
+        new_paths.sort();
+        assert_eq!(new_paths, vec!["A.txt", "B.txt"], "new list must include both A and B: {rows:?}");
+        assert!(rows.iter().all(|r| r["canUseMember"] == true), "{rows:?}");
+        let msg = run["writeBack"]["message"].as_str().unwrap();
+        assert!(msg.contains("A.txt") && msg.contains("B.txt"), "{msg}");
+
+        // Acting on the new list finishes in one shot.
+        let seen_a2 = f.seen_of("A.txt").await;
+        let seen_b2 = f.seen_of("B.txt").await;
+        f.click_overwrite(json!([
+            {"path": "A.txt", "choice": "useMember", "seen": seen_a2},
+            {"path": "B.txt", "choice": "useMember", "seen": seen_b2},
+        ]))
+        .await
+        .unwrap();
+        assert_eq!(read(f.user.join("A.txt")), "member-A\n");
+        assert_eq!(read(f.user.join("B.txt")), "member-B\n");
+        assert_eq!(read(f.user.join("C.txt")), "member-C\n");
+        f.finished().await;
+    }
+
+    // Case B: prior decision was `keepMine` on A.txt, then B.txt also conflicts.
+    {
+        let f = Fixture::new("l9ck2r-inv-keep").await;
+        fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
+        fs::write(f.user.join("B.txt"), "base-B\n").unwrap();
+        fs::write(f.user.join("C.txt"), "base-C\n").unwrap();
+        f.delivered(|cand| {
+            fs::write(cand.join("A.txt"), "member-A\n").unwrap();
+            fs::write(cand.join("B.txt"), "member-B\n").unwrap();
+            fs::write(cand.join("C.txt"), "member-C\n").unwrap();
+        })
+        .await;
+
+        fs::write(f.user.join("A.txt"), "user-A\n").unwrap();
+        assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+
+        fs::write(f.user.join("B.txt"), "user-B-new\n").unwrap();
+
+        let err = f.click_overwrite(json!([{"path": "A.txt", "choice": "keepMine"}])).await.unwrap_err();
+        assert_eq!(err.code, Some("WRITEBACK_CONFLICT"), "{}", err.message);
+        assert_eq!(read(f.user.join("C.txt")), "base-C\n");
+
+        let run = f.run(RUN).await.unwrap();
+        let rows = run["writeBack"]["conflicts"].as_array().unwrap();
+        let mut new_paths: Vec<&str> = rows.iter().map(|r| r["path"].as_str().unwrap()).collect();
+        new_paths.sort();
+        assert_eq!(new_paths, vec!["A.txt", "B.txt"], "keepMine file must stay in new conflict list: {rows:?}");
+
+        let seen_b2 = f.seen_of("B.txt").await;
+        f.click_overwrite(json!([
+            {"path": "A.txt", "choice": "keepMine"},
+            {"path": "B.txt", "choice": "useMember", "seen": seen_b2},
+        ]))
+        .await
+        .unwrap();
+        assert_eq!(read(f.user.join("A.txt")), "user-A\n");
+        assert_eq!(read(f.user.join("B.txt")), "member-B\n");
+        assert_eq!(read(f.user.join("C.txt")), "member-C\n");
+        let done = f.run(RUN).await.unwrap();
+        assert_eq!(done["writeBack"]["keptByUser"], json!(["A.txt"]));
+        f.finished().await;
+    }
+}
+
+// 13. L9CK2R (M1): `prepare_overwrite` itself rejects when `writeBack.state != "conflict"`,
+//     even if stale `conflicts` rows are still present on the run record.
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_overwrite_rejects_non_conflict_state_directly() {
+    let f = Fixture::new("l9ck2r-m1").await;
+    fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
+    f.delivered(|cand| fs::write(cand.join("A.txt"), "member-A\n").unwrap()).await;
+    fs::write(f.user.join("A.txt"), "user-A\n").unwrap();
+    assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+
+    f.state
+        .db
+        .call(|conn| {
+            let mut run = runs::get_run(conn, RUN)?.unwrap();
+            run["writeBack"]["state"] = json!("failed");
+            runs::save_run(conn, RUN, &run)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let decisions = [OverwriteDecision { path: "A.txt".into(), choice: OverwriteChoice::KeepMine }];
+    let err = prepare_overwrite(&f.state, &f.session, RUN, &f.user.to_string_lossy(), &decisions)
+        .await
+        .err()
+        .expect("prepare_overwrite must reject non-conflict state");
+    assert_eq!((err.status, err.code), (StatusCode::CONFLICT, Some("RECOVERY_CONFLICT")), "{}", err.message);
+    f.finished().await;
+}
+
+// 14. L9CK2R (M5): `prepare_overwrite` rejects via `hold.is_of(&run)` when the project at
+//     `workspace_key` was swapped out before the lock was acquired.
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_overwrite_rejects_swapped_project_via_hold_is_of() {
+    let f = Fixture::new("l9ck2r-m5").await;
+    fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
+    f.delivered(|cand| fs::write(cand.join("A.txt"), "member-A\n").unwrap()).await;
+    fs::write(f.user.join("A.txt"), "user-A\n").unwrap();
+    assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+
+    let other_mirror = f.data.join("other-project-mirror");
+    f.state
+        .db
+        .call(move |conn| {
+            let mut run = runs::get_run(conn, RUN)?.unwrap();
+            run["workspace"] = json!(other_mirror.to_string_lossy().into_owned());
+            runs::save_run(conn, RUN, &run)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let decisions = [OverwriteDecision { path: "A.txt".into(), choice: OverwriteChoice::KeepMine }];
+    let err = prepare_overwrite(&f.state, &f.session, RUN, &f.user.to_string_lossy(), &decisions)
+        .await
+        .err()
+        .expect("prepare_overwrite must reject swapped project via hold.is_of");
+    assert_eq!((err.status, err.code), (StatusCode::CONFLICT, Some("RECOVERY_CONFLICT")), "{}", err.message);
+    assert!(err.message.contains("它已经不是本地文件夹项目了"), "{}", err.message);
+    f.finished().await;
+}
+
+// 15. L9CK2R (M6 + absorbed #5): multi-level `keepMine` preserves readonly/mtime AND keeps EVERY
+//     ancestor directory even when the deepest directory was removed and intermediate dirs become empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn keep_mine_preserves_all_ancestor_dirs_and_attrs() {
+    // Part A: deep file stays intact with readonly + mtime when member deletes `d1/`.
+    {
+        let f = Fixture::new("l9ck2r-deep-attrs").await;
+        fs::create_dir_all(f.user.join("d1/d2/d3")).unwrap();
+        fs::write(f.user.join("d1/d2/d3/keep.txt"), "base-keep\n").unwrap();
+        fs::write(f.user.join("d1/d2/drop.txt"), "base-drop\n").unwrap();
+
+        f.delivered(|cand| fs::remove_dir_all(cand.join("d1")).unwrap()).await;
+
+        let keep_path = f.user.join("d1/d2/d3/keep.txt");
+        fs::write(&keep_path, "user-keep\n").unwrap();
+        let mut perms = fs::metadata(&keep_path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&keep_path, perms).unwrap();
+        let mtime_before = fs::metadata(&keep_path).unwrap().modified().unwrap();
+
+        assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+        f.click_overwrite(json!([{"path": "d1/d2/d3/keep.txt", "choice": "keepMine"}])).await.unwrap();
+
+        assert!(f.user.join("d1/d2/d3").is_dir());
+        assert!(!f.user.join("d1/d2/drop.txt").exists());
+        assert_eq!(read(keep_path.clone()), "user-keep\n");
+        let meta_after = fs::metadata(&keep_path).unwrap();
+        assert!(meta_after.permissions().readonly());
+        assert_eq!(meta_after.modified().unwrap(), mtime_before);
+
+        make_writable(&keep_path);
+        f.finished().await;
+    }
+
+    // Part B (kills M6): user removed `d1/d2/d3/` (ParentMissing); member deletes `d1/d2/drop.txt`
+    // so `d1/d2` and `d1` become empty. Every ancestor of `d1/d2/d3/keep.txt` (`d1/d2` and `d1`)
+    // must still remain after `keepMine`!
+    {
+        let f = Fixture::new("l9ck2r-m6-ancestors").await;
+        fs::create_dir_all(f.user.join("d1/d2/d3")).unwrap();
+        fs::write(f.user.join("d1/d2/d3/keep.txt"), "base-keep\n").unwrap();
+        fs::write(f.user.join("d1/d2/drop.txt"), "base-drop\n").unwrap();
+
+        f.delivered(|cand| fs::remove_dir_all(cand.join("d1")).unwrap()).await;
+
+        fs::write(f.user.join("d1/d2/d3/keep.txt"), "user-keep\n").unwrap();
+        assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+
+        fs::remove_dir_all(f.user.join("d1/d2/d3")).unwrap();
+        f.click_overwrite(json!([{"path": "d1/d2/d3/keep.txt", "choice": "keepMine"}])).await.unwrap();
+
+        assert!(!f.user.join("d1/d2/drop.txt").exists());
+        assert!(f.user.join("d1/d2").is_dir(), "intermediate ancestor d1/d2 must not be pruned");
+        assert!(f.user.join("d1").is_dir(), "top ancestor d1 must not be pruned");
+        f.finished().await;
+    }
+}
+
+// 16. L9CK2R (M10): malformed `decisions` returns 400 `OVERWRITE_SELECTION_INVALID` BEFORE
+//     touching the DB (nonexistent run) or waiting on a held project lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn malformed_decisions_rejected_before_db_or_lock() {
+    let f = Fixture::new("l9ck2r-m10").await;
+    fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
+    f.delivered(|cand| fs::write(cand.join("A.txt"), "member-A\n").unwrap()).await;
+    fs::write(f.user.join("A.txt"), "user-A\n").unwrap();
+    assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+
+    let bad_req = json!({
+        "action": "overwrite",
+        "revision": 1,
+        "expectedSha": "0".repeat(40),
+        "idempotencyKey": "m10-bad-shape-1",
+        "decisions": [],
+    });
+
+    // Nonexistent session & run -> still 400 INVALID (never reaches DB lookup's 409).
+    let err = recovery_ops::confirm(&f.state, "no-such-session", "no-such-run", &bad_req).await.unwrap_err();
+    assert_eq!((err.status, err.code), (StatusCode::BAD_REQUEST, Some("OVERWRITE_SELECTION_INVALID")), "{}", err.message);
+
+    // Held project lock -> still 400 INVALID immediately without waiting for lock.
+    let _hold = work::hold(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(5), recovery_ops::confirm(&f.state, &f.session, RUN, &bad_req))
+        .await
+        .expect("malformed decisions must not wait on project lock")
+        .unwrap_err();
+    assert_eq!((err.status, err.code), (StatusCode::BAD_REQUEST, Some("OVERWRITE_SELECTION_INVALID")), "{}", err.message);
+    drop(_hold);
+    f.finished().await;
+}
+
+// 17. Absorbed #8: `Plan::will_replace` matches whether `replaced/<id>` actually has files
+//     (user-absent, member-delete backing up user version, and identical content).
+#[tokio::test(flavor = "multi_thread")]
+async fn will_replace_matches_actual_replaced_dir() {
+    // Case 1: user deleted file (absent) -> useMember restores member version, no replaced dir.
+    {
+        let f = Fixture::new("l9ck2r-wr-absent").await;
+        fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
+        f.delivered(|cand| fs::write(cand.join("A.txt"), "member-A\n").unwrap()).await;
+        fs::remove_file(f.user.join("A.txt")).unwrap();
+        assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+
+        let seen = f.seen_of("A.txt").await;
+        f.click_overwrite(json!([{"path": "A.txt", "choice": "useMember", "seen": seen}])).await.unwrap();
+        let run = f.run(RUN).await.unwrap();
+        let wb = &run["writeBack"];
+        assert!(wb["replaced"].is_null(), "absent user file should not set replaced: {wb}");
+        assert!(!wb["message"].as_str().unwrap().contains("被换下来的你的版本存在"), "{wb}");
+        let base = PathBuf::from(run["workspace"].as_str().unwrap()).parent().unwrap().to_path_buf();
+        assert!(list_dir_entries(&base.join("replaced")).is_empty());
+        f.finished().await;
+    }
+
+    // Case 2: member deletes file, user modified it -> useMember deletes it AND backs up user version.
+    {
+        let f = Fixture::new("l9ck2r-wr-del").await;
+        fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
+        f.delivered(|cand| fs::remove_file(cand.join("A.txt")).unwrap()).await;
+        fs::write(f.user.join("A.txt"), "user-A-keep-backup\n").unwrap();
+        assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+
+        let seen = f.seen_of("A.txt").await;
+        f.click_overwrite(json!([{"path": "A.txt", "choice": "useMember", "seen": seen}])).await.unwrap();
+        assert!(!f.user.join("A.txt").exists());
+        let run = f.run(RUN).await.unwrap();
+        let wb = &run["writeBack"];
+        let rep = wb["replaced"].as_str().expect("member-delete must back up user version");
+        assert!(wb["message"].as_str().unwrap().contains("被换下来的你的版本存在"), "{wb}");
+        assert_eq!(contents(Path::new(rep)), vec![("A.txt".to_string(), b"user-A-keep-backup\n".to_vec())]);
+        f.finished().await;
+    }
+
+    // Case 3: user edits file to match member's exact content -> no replaced dir.
+    {
+        let f = Fixture::new("l9ck2r-wr-same").await;
+        fs::write(f.user.join("A.txt"), "base-A\n").unwrap();
+        f.delivered(|cand| fs::write(cand.join("A.txt"), "member-A\n").unwrap()).await;
+        fs::write(f.user.join("A.txt"), "user-diff\n").unwrap();
+        assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+
+        fs::write(f.user.join("A.txt"), "member-A\n").unwrap();
+        let seen = f.seen_of("A.txt").await;
+        f.click_overwrite(json!([{"path": "A.txt", "choice": "useMember", "seen": seen}])).await.unwrap();
+        let run = f.run(RUN).await.unwrap();
+        let wb = &run["writeBack"];
+        assert!(wb["replaced"].is_null(), "identical content should not set replaced: {wb}");
+        assert!(!wb["message"].as_str().unwrap().contains("被换下来的你的版本存在"), "{wb}");
+        let base = PathBuf::from(run["workspace"].as_str().unwrap()).parent().unwrap().to_path_buf();
+        assert!(list_dir_entries(&base.join("replaced")).is_empty());
+        f.finished().await;
+    }
+}
+
+// 18. Absorbed #9: 60 conflicting files -> `conflicts` array is not truncated, message reports 60
+//     total (first 20 listed), and submitting all 60 decisions finishes in one shot.
+#[tokio::test(flavor = "multi_thread")]
+async fn sixty_conflicts_not_truncated_and_completes_in_one_shot() {
+    let f = Fixture::new("l9ck2r-sixty").await;
+    for i in 0..60 {
+        fs::write(f.user.join(format!("f{i:02}.txt")), format!("base-{i}\n")).unwrap();
+    }
+    f.delivered(|cand| {
+        for i in 0..60 {
+            fs::write(cand.join(format!("f{i:02}.txt")), format!("member-{i}\n")).unwrap();
+        }
+    })
+    .await;
+    for i in 0..60 {
+        fs::write(f.user.join(format!("f{i:02}.txt")), format!("user-{i}\n")).unwrap();
+    }
+
+    assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+    let run = f.run(RUN).await.unwrap();
+    let conflicts = run["writeBack"]["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 60, "conflicts array must not be truncated");
+    let msg = run["writeBack"]["message"].as_str().unwrap();
+    assert!(msg.contains("一共 60 个文件，这里只列了前 20 个"), "{msg}");
+
+    let mut decisions = Vec::with_capacity(60);
+    for i in 0..60 {
+        let name = format!("f{i:02}.txt");
+        if i < 30 {
+            let seen = f.seen_of(&name).await;
+            decisions.push(json!({"path": name, "choice": "useMember", "seen": seen}));
+        } else {
+            decisions.push(json!({"path": name, "choice": "keepMine"}));
+        }
+    }
+
+    f.click_overwrite(Value::Array(decisions)).await.unwrap();
+    for i in 0..30 {
+        assert_eq!(read(f.user.join(format!("f{i:02}.txt"))), format!("member-{i}\n"));
+    }
+    for i in 30..60 {
+        assert_eq!(read(f.user.join(format!("f{i:02}.txt"))), format!("user-{i}\n"));
+    }
+    let done = f.run(RUN).await.unwrap();
+    assert_eq!(done["writeBack"]["state"], "written");
+    assert_eq!(done["writeBack"]["keptByUser"].as_array().unwrap().len(), 30);
+    assert_eq!(done["writeBack"]["keptByUserCount"], json!(30));
+    f.finished().await;
+}
+
+#[path = "local_overwrite_look_tests.rs"]
+mod look_tests;

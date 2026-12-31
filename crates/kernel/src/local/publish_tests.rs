@@ -324,6 +324,7 @@ fn a_program_stays_one_when_the_member_only_wrote_in_it() {
     for (change, becomes) in [(&written, now), (&made, MODE_EXEC)] {
         let plan = Plan {
             changes: vec![change.clone()],
+            all_changes: Vec::new(),
             contents: BTreeMap::new(),
             folders_before: BTreeSet::new(),
             folders_after: BTreeSet::new(),
@@ -592,4 +593,121 @@ fn refusals_message_reports_total_when_truncated_and_matches_exact_at_or_below_l
     let msg = text_of(&twenty_one);
     assert!(msg.contains("一共 21 个") && msg.contains("只列了前 20 个"), "missing truncation note: {msg}");
     assert!(!msg.contains("r21.txt"), "21st filename must not appear in message: {msg}");
+}
+
+// L9CK2R (M7): written() must strip stale conflicts, canOverwrite, busy, and denied keys.
+#[test]
+fn written_clears_stale_conflicts_and_can_overwrite() {
+    let record = json!({
+        "state": "conflict",
+        "id": "wb-1",
+        "done": "已写回。",
+        "conflicts": [{"path": "A.txt", "text": "你也改了它", "canUseMember": true}],
+        "canOverwrite": true,
+        "busy": ["B.txt"],
+        "denied": ["C.txt"],
+    });
+    let out = written(record, false);
+    assert_eq!(out["state"], "written");
+    assert!(out.get("conflicts").is_none(), "stale conflicts must be removed: {out}");
+    assert!(out.get("canOverwrite").is_none(), "stale canOverwrite must be removed: {out}");
+    assert!(out.get("busy").is_none(), "stale busy must be removed: {out}");
+    assert!(out.get("denied").is_none(), "stale denied must be removed: {out}");
+}
+
+// L9CK2R3 source guard: `look_id` may only appear where the look request is built, passed to
+// `look_only`, or logged; it must never be written into any record or `Held` / `unfinished_*`.
+#[test]
+fn look_id_never_escapes_to_records() {
+    let mut saw_look_id = false;
+    for (rel, text) in sources() {
+        if rel != "local/publish.rs" && rel != "local/publish_look.rs" {
+            continue;
+        }
+        for (idx, raw_line) in text.lines().enumerate() {
+            let line = raw_line.split("//").next().unwrap_or("");
+            if line.contains("\"-look\"") {
+                assert!(
+                    line.contains("let look_id = format!(\"{id}-look\");"),
+                    "{rel}:{}: unexpected `-look` literal: {raw_line}",
+                    idx + 1
+                );
+            }
+            if !line.contains("look_id") {
+                continue;
+            }
+            saw_look_id = true;
+            let allowed = line.contains("let look_id =")
+                || line.contains("request(&look_id,")
+                || line.contains("look_only(")
+                || line.contains("logging::");
+            assert!(allowed, "{rel}:{}: look_id may only appear in request/look_only/logging: {raw_line}", idx + 1);
+        }
+    }
+    assert!(saw_look_id, "expected to find look_id in publish.rs or publish_look.rs");
+}
+
+// L9CK2R3 #1 + #4: `settle_journals` cleans a marked `<id>-look` dir without producing any `Fate`;
+// if a leftover `<id>-look` dir could not be removed and still collides on the next `full_conflicts`,
+// it returns a retryable `failed` record (never `refused` / `BadRequest`) with no `-look`.
+#[test]
+fn leftover_look_dir_collision_is_retryable_failure_not_bad_request_refusal() {
+    let root = util::test_dir("l9ck2r3-collision-root");
+    let base = util::test_dir("l9ck2r3-collision-base");
+    let src_dir = util::test_dir("l9ck2r3-collision-src");
+    fs::write(root.join("A.txt"), "user-A\n").unwrap();
+    fs::write(root.join("B.txt"), "user-B\n").unwrap();
+    let new_a = src_dir.join("new_a");
+    let new_b = src_dir.join("new_b");
+    fs::write(&new_a, "member-A\n").unwrap();
+    fs::write(&new_b, "member-B\n").unwrap();
+
+    let mut place = place_of(root.clone());
+    place.base = base.clone();
+
+    // Part A: `settle_journals` cleans up a marked `<id>-look/pre/0` dir with no `Fate`.
+    let look_dir = place.journal().join("wb-fixed-look");
+    fs::create_dir_all(look_dir.join("pre")).unwrap();
+    fs::write(look_dir.join("pre/0"), b"old").unwrap();
+    fs::write(look_dir.join("journal.discarded"), b"").unwrap();
+    let fates = settle_journals(&place, &HashSet::new()).unwrap();
+    assert!(fates.is_empty(), "marked look dir must produce no Fate: {fates:?}");
+    assert!(!look_dir.exists(), "settle_journals must delete marked look dir");
+
+    // Part B: leftover `<id>-look` dir still on disk collides during `full_conflicts` ->
+    // must be retryable `failed`, NOT `refused` (`BadRequest`), and must not mention `-look`.
+    fs::create_dir_all(look_dir.join("pre")).unwrap();
+    fs::write(look_dir.join("pre/0"), b"old").unwrap();
+    fs::write(look_dir.join("journal.discarded"), b"").unwrap();
+
+    let blob = |s: &[u8]| journal::blob_id_bytes(s);
+    let rec_a =
+        Recorded { rel: "A.txt".into(), before: Some((MODE_FILE, blob(b"base-A\n"))), after: Some((MODE_FILE, blob(b"member-A\n"))) };
+    let rec_b =
+        Recorded { rel: "B.txt".into(), before: Some((MODE_FILE, blob(b"base-B\n"))), after: Some((MODE_FILE, blob(b"member-B\n"))) };
+    let mut contents = BTreeMap::new();
+    contents.insert(blob(b"member-A\n"), new_a);
+    contents.insert(blob(b"member-B\n"), new_b);
+    let mut mine = Mine::new();
+    mine.insert("A.txt".into(), Some(blob(b"user-A\n")));
+    let plan = Plan {
+        changes: vec![rec_a.clone(), rec_b.clone()],
+        all_changes: vec![rec_a, rec_b],
+        contents,
+        folders_before: BTreeSet::new(),
+        folders_after: BTreeSet::new(),
+        mine,
+        keep_mine: Vec::new(),
+    };
+    let found = vec![Conflict { path: "B.txt".into(), reason: ConflictReason::Changed }];
+
+    let stopped = match full_conflicts("wb-fixed", &place, &plan, &found) {
+        Ok(list) => panic!("expected Err(Stopped) on look dir collision, got Ok({list:?})"),
+        Err(stopped) => stopped,
+    };
+    assert_eq!(stopped.record["state"], "failed", "collision must be failed, not refused: {}", stopped.record);
+    let msg = text_of(&stopped.record);
+    assert!(msg.contains("没有写回") && msg.contains("再试"), "unexpected message: {msg}");
+    assert!(!msg.contains("不能写回的内容") && !msg.contains("写回前的核对没有通过"), "must not look like BadRequest refusal: {msg}");
+    assert!(!stopped.record.to_string().contains("-look"), "record must not contain look_id: {}", stopped.record);
 }
