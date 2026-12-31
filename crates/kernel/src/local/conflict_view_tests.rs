@@ -701,7 +701,7 @@ async fn overwrite_not_allowed_button_name_matches_conflict_decide_ui() {
         btn_re.captures(&ui_src).expect("ConflictDecide.tsx conflict-keep-mine-btn label pattern changed").get(1).unwrap().as_str();
 
     assert_eq!(ui_badge_label, ui_btn_label, "ConflictDecide.tsx keepMine badge and button labels drifted");
-    assert_eq!(BTN_KEEP_MINE, ui_btn_label, "BTN_KEEP_MINE drifted from ConflictDecide.tsx");
+    assert_eq!(OPT_KEEP_MINE, ui_btn_label, "OPT_KEEP_MINE drifted from ConflictDecide.tsx");
 
     // Exercise prepare_overwrite on a ReadOnly row (canUseMember == false) and verify the actual error message.
     let f = conflict_fixture(
