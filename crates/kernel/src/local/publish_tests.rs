@@ -1183,6 +1183,43 @@ fn conflict_guidance_button_names_match_recovery_panel_ui() {
     assert_eq!(BTN_PUBLISH, ui_publish, "BTN_PUBLISH drifted from RecoveryPanel.tsx actionText localFolder publish");
 }
 
+// L9CK4: keep kernel conflict-guidance option names in lockstep with `ConflictDecide.tsx`.
+// If either option label changes in the UI or `CHOICE_BADGE` changes shape, this test turns red.
+#[test]
+fn conflict_guidance_option_names_match_conflict_decide_ui() {
+    let ui_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/ui/src/components/ConflictDecide.tsx");
+    let ui_src = fs::read_to_string(&ui_path).unwrap_or_else(|e| panic!("cannot read {}: {e}", ui_path.display()));
+
+    let badge_start = regex::Regex::new(r"\bconst\s+CHOICE_BADGE\b")
+        .unwrap()
+        .find(&ui_src)
+        .expect("界面文件的写法变了：ConflictDecide.tsx 缺少 `const CHOICE_BADGE ... };`")
+        .end();
+    let badge_block =
+        ui_src[badge_start..].split("};").next().expect("界面文件的写法变了：ConflictDecide.tsx 的 `const CHOICE_BADGE` 缺少结束 `};`");
+
+    let extract_choice_label = |key: &str| -> String {
+        let re = regex::Regex::new(&format!(r#"\b{key}\s*:\s*\{{[^}}]*\blabel\s*:\s*'([^']+)'"#)).unwrap();
+        re.captures(badge_block)
+            .unwrap_or_else(|| panic!("界面文件的写法变了：ConflictDecide.tsx 的 CHOICE_BADGE 缺少 `{key}.label`"))
+            .get(1)
+            .unwrap()
+            .as_str()
+            .to_string()
+    };
+
+    assert_eq!(
+        OPT_USE_MEMBER,
+        extract_choice_label("useMember"),
+        "OPT_USE_MEMBER drifted from ConflictDecide.tsx CHOICE_BADGE.useMember.label"
+    );
+    assert_eq!(
+        OPT_KEEP_MINE,
+        extract_choice_label("keepMine"),
+        "OPT_KEEP_MINE drifted from ConflictDecide.tsx CHOICE_BADGE.keepMine.label"
+    );
+}
+
 // L9CK3 / L9CK3R: conflict receipt guidance names every action recovery actually offers (using
 // exact UI button & per-file option names from the single source of truth), names no unoffered
 // action, distinguishes `all_can` true vs false (clearly stating non-overwritable files can only
