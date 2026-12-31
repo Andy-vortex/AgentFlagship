@@ -212,9 +212,18 @@ pub(crate) async fn hold_direct_cli(cwd: &Path) -> Result<Option<DirectCliGuard>
     Ok(None)
 }
 
+/// Unified key for [`DIRECT_CLI_STATE`]: normalizes `data_dir` via [`registry::normalize`]
+/// (matching `local_projects` and `lock::data_dir_key`) and computes `path_key(&norm/local/<id>)`.
+/// Registration ([`hold_direct_cli_for_owner`]), lookup ([`exclusive_control_gen`]), and test
+/// helpers ([`direct_cli_epoch_for_test`], [`direct_cli_state_for_test`]) MUST all use this
+/// single function so junction / symlink / 8.3 short-name spellings always hit the same entry.
+fn direct_cli_key(data_dir: &Path, id: &str) -> String {
+    let norm = registry::normalize(data_dir);
+    path_key(&norm.join("local").join(id))
+}
+
 async fn hold_direct_cli_for_owner(data_dir: PathBuf, id_owned: String) -> Result<DirectCliGuard, DirectCliLockError> {
-    let base = data_dir.join("local").join(&id_owned);
-    let base_key = path_key(&base);
+    let base_key = direct_cli_key(&data_dir, &id_owned);
     {
         let mut table = DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner());
         let entry = table.entry(base_key.clone()).or_insert((0, 0));
@@ -252,16 +261,20 @@ async fn hold_direct_cli_for_owner(data_dir: PathBuf, id_owned: String) -> Resul
 #[cfg(test)]
 pub(crate) fn direct_cli_epoch_for_test(repo: &Path) -> u64 {
     let Some(base) = mirror_base(repo) else { return 0 };
-    let base_key = path_key(&base);
+    let Some((data_dir, id)) = copy_owner_parts(&base) else { return 0 };
+    let base_key = direct_cli_key(data_dir, id);
     DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner()).get(&base_key).map_or(0, |&(_, epoch)| epoch)
 }
 
 #[cfg(test)]
 pub(crate) fn direct_cli_state_for_test(data_dir: &Path, id: &str) -> (usize, u64) {
-    let resolved = resolve_for_protection(data_dir);
-    let base = resolved.join("local").join(id);
-    let base_key = path_key(&base);
+    let base_key = direct_cli_key(data_dir, id);
     DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner()).get(&base_key).copied().unwrap_or((0, 0))
+}
+
+#[cfg(test)]
+pub(crate) fn has_exclusive_control_for_test(repo: &Path) -> bool {
+    mirror_base(repo).and_then(|base| exclusive_control_gen(&base)).is_some()
 }
 
 fn copy_owner_parts(base: &Path) -> Option<(&Path, &str)> {
@@ -282,7 +295,7 @@ fn copy_owner_parts(base: &Path) -> Option<(&Path, &str)> {
 fn exclusive_control_gen(base: &Path) -> Option<(u64, u64)> {
     let (data_dir, id) = copy_owner_parts(base)?;
     let token = lock::held_project_exclusive(data_dir, id)?;
-    let base_key = path_key(base);
+    let base_key = direct_cli_key(data_dir, id);
     let epoch = {
         let table = DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner());
         match table.get(&base_key) {

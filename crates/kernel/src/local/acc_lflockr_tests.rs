@@ -384,8 +384,8 @@ fn acc_lflockr4_shared_lock_holder_subprocess() {
 /// git in `<mirror>` times out with confirmed empty tree, `index.lock` is NEVER recorded or cleared.
 #[tokio::test(flavor = "multi_thread")]
 async fn acc_lflockr4_external_shared_lock_blocks_recognition() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
     let mut w = world("acc-lflockr4-shared").await;
     let user = util::test_dir("acc-lflockr4-shared-user");
@@ -398,20 +398,42 @@ async fn acc_lflockr4_external_shared_lock_blocks_recognition() {
 
     // 1. Spawn real external process holding `<project>.lock` SHARED and creating `index.lock`.
     let env_val = format!("{}|{}|{}", w.data.display(), id, index_lock.display());
-    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", "local::killed_locks_tests::acc_lflockr_tests::acc_lflockr4_shared_lock_holder_subprocess", "--nocapture"])
         .env(SHARED_LOCK_HOLDER_ENV, env_val)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().unwrap();
-    let ready = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).any(|l| l == "SHARED_READY");
-    assert!(ready, "external shared-lock holder did not become ready");
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    // Only there so that a stuck helper ends the test here instead of hanging it.
+    let ready = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            if line.trim() == "SHARED_READY" {
+                return true;
+            }
+            line.clear();
+        }
+        false
+    })
+    .await;
+    match ready {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = child.kill().await;
+            panic!("LFLOCKR4-1 [wait-shared-ready]: external shared-lock holder exited before printing SHARED_READY");
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            panic!("LFLOCKR4-1 [wait-shared-ready]: external shared-lock holder did not print SHARED_READY within 30s");
+        }
+    }
 
     // Exclusive project lock must fail while external process holds shared lock.
     assert!(lock::project(&w.data, &id).unwrap().is_none(), "exclusive lock must be blocked by external shared lock");
@@ -440,8 +462,7 @@ async fn acc_lflockr4_external_shared_lock_blocks_recognition() {
     assert!(index_lock.is_file(), "cleanup without exclusive lock must NOT delete index.lock");
     assert!(base.join(LOCK_RECORD_FILE).is_file(), "cleanup without exclusive lock must keep record for later write turn");
 
-    let _ = child.kill();
-    let _ = child.wait();
+    let _ = tokio::time::timeout(Duration::from_secs(10), child.kill()).await;
     let _ = fs::remove_file(&index_lock);
     let _ = fs::remove_file(base.join(LOCK_RECORD_FILE));
 }
@@ -726,11 +747,16 @@ async fn acc_lflockr5_hold_direct_cli_waits_for_exclusive_probe_without_giving_u
         drop(guard);
     });
 
-    entered_rx.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), entered_rx)
+        .await
+        .expect("LFLOCKR5 [wait-entered]: background task did not enter within 10s")
+        .unwrap();
     // Wait until `hold_direct_cli` has bumped the in-process epoch and entered `spawn_blocking`,
     // then perform deterministic probe checks + yields (no sleep, no wall-clock assertion): while
     // `probe` is held, `hold_direct_cli` must NOT have returned.
+    let epoch_deadline = std::time::Instant::now() + Duration::from_secs(10);
     while killed_locks::direct_cli_epoch_for_test(&mirror) == epoch_before {
+        assert!(std::time::Instant::now() < epoch_deadline, "LFLOCKR5 [wait-epoch-bump]: hold_direct_cli did not bump epoch within 10s");
         tokio::task::yield_now().await;
     }
     for _ in 0..20 {
@@ -741,7 +767,10 @@ async fn acc_lflockr5_hold_direct_cli_waits_for_exclusive_probe_without_giving_u
 
     // Release the exclusive probe; `hold_direct_cli` must now acquire the shared lock and return.
     drop(probe);
-    got_rx.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), got_rx)
+        .await
+        .expect("LFLOCKR5 [wait-acquired-after-probe-drop]: hold_direct_cli did not unblock within 10s after probe drop")
+        .unwrap();
     assert!(acquired.load(Ordering::SeqCst), "hold_direct_cli must return once probe is released");
 
     let epoch_during = killed_locks::direct_cli_epoch_for_test(&mirror);
@@ -751,7 +780,10 @@ async fn acc_lflockr5_hold_direct_cli_waits_for_exclusive_probe_without_giving_u
     assert!(lock::try_no_cli(&w.data, &id).unwrap().is_none(), "try_no_cli must be blocked while DirectCliGuard holds shared .cli.lock");
 
     let _ = release_tx.send(());
-    task.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("LFLOCKR5 [wait-task-join]: background task did not exit within 10s")
+        .unwrap();
 
     let epoch_after = killed_locks::direct_cli_epoch_for_test(&mirror);
     assert!(epoch_after > epoch_during, "DirectCliGuard::drop must bump epoch");

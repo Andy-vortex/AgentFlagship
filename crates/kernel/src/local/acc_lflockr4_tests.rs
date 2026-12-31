@@ -4,11 +4,13 @@
 //! repo scan & stale-index byte-for-byte parity, 30+30 Windows stress runs, and truthful messages).
 
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+#[cfg(windows)]
+use std::process::Command;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 use serde_json::{Value, json};
 
@@ -44,23 +46,74 @@ fn identity_of(path: &Path) -> LockIdentity {
     }
 }
 
-fn spawn_self_helper(test_name: &str, env_key: &str, env_val: &str) -> Child {
-    let mut cmd = Command::new(std::env::current_exe().unwrap());
+/// How long a helper process may take to say it is ready, or to exit once told to. Only there so that
+/// a stuck helper ends the test with the name of the step instead of hanging it: far above what a
+/// start takes on a busy machine, and nothing waits this long when all is well.
+const HELPER_BOUND: Duration = Duration::from_secs(30);
+
+fn spawn_self_helper(test_name: &str, env_key: &str, env_val: &str) -> tokio::process::Child {
+    let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", &format!("local::killed_locks_tests::acc_lflockr4_tests::{test_name}"), "--nocapture"])
         .env(env_key, env_val)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
     cmd.spawn().unwrap()
 }
 
-struct ChildGuard(Vec<Child>);
+async fn wait_for_ready_line_bounded(
+    child: &mut tokio::process::Child,
+    marker: &str,
+    step: &str,
+) -> BufReader<tokio::process::ChildStdout> {
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let found = tokio::time::timeout(HELPER_BOUND, async {
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            if line.trim() == marker {
+                return true;
+            }
+            line.clear();
+        }
+        false
+    })
+    .await;
+    match found {
+        Ok(true) => reader,
+        Ok(false) => {
+            let _ = child.kill().await;
+            panic!("{step}: helper process exited before printing {marker}");
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            panic!("{step}: helper process did not print {marker} within {HELPER_BOUND:?}");
+        }
+    }
+}
 
+async fn wait_child_exit_bounded(child: &mut tokio::process::Child, step: &str) -> std::process::ExitStatus {
+    match tokio::time::timeout(HELPER_BOUND, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(err)) => {
+            let _ = child.kill().await;
+            panic!("{step}: failed waiting for helper process: {err}");
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            panic!("{step}: helper process did not exit within {HELPER_BOUND:?}");
+        }
+    }
+}
+
+#[cfg(windows)]
+struct ChildGuard(Vec<std::process::Child>);
+
+#[cfg(windows)]
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         for child in &mut self.0 {
@@ -111,18 +164,7 @@ async fn acc_r4_q1_external_exclusive_lock_and_preexisting() {
 
     let env_val = format!("{}|{}|{}|{}", w.data.display(), id, index_lock.display(), stop_flag.display());
     let mut child = spawn_self_helper("acc_r4_q1_exclusive_holder_subprocess", Q1_EXCL_ENV, &env_val);
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    let mut ready = false;
-    let mut line = String::new();
-    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-        if line.trim() == "Q1_EXCL_READY" {
-            ready = true;
-            break;
-        }
-        line.clear();
-    }
-    assert!(ready, "Q1: external exclusive holder never became ready");
-    let mut guard = ChildGuard(vec![child]);
+    let reader = wait_for_ready_line_bounded(&mut child, "Q1_EXCL_READY", "Q1 [wait-excl-ready]").await;
 
     // While external process holds exclusive lock:
     assert!(lock::project(&w.data, &id).unwrap().is_none(), "Q1: our exclusive lock must fail while external holds it");
@@ -135,10 +177,9 @@ async fn acc_r4_q1_external_exclusive_lock_and_preexisting() {
 
     // Signal external process to release lock and exit cleanly (leaving index.lock on disk).
     fs::write(&stop_flag, b"stop").unwrap();
-    let status = guard.0[0].wait().unwrap();
+    let status = wait_child_exit_bounded(&mut child, "Q1 [wait-child-exit]").await;
     drop(reader);
     assert!(status.success(), "Q1: external exclusive holder should exit cleanly");
-    guard.0.clear();
 
     // Now our process acquires exclusive lock and runs a killed git; `index.lock` pre-existed!
     {
@@ -201,7 +242,7 @@ async fn acc_r4_q2_lock_handoff_generation_and_drop_token_guard() {
     // Second process takes exclusive lock, creates index.lock, releases lock and exits.
     let env_val = format!("{}|{}|{}", w.data.display(), id, index_lock.display());
     let mut child = spawn_self_helper("acc_r4_q2_handoff_subprocess", Q2_HANDOFF_ENV, &env_val);
-    let status = child.wait().unwrap();
+    let status = wait_child_exit_bounded(&mut child, "Q2 [wait-handoff-exit]").await;
     assert!(status.success(), "Q2: handoff subprocess failed");
     assert!(index_lock.is_file());
 
@@ -438,18 +479,7 @@ async fn acc_r4_q4_cross_process_cli_lock_and_epoch_gap() {
     let stop_flag = base.join("q4-stop.flag");
     let env_val = format!("{}|{}|{}|{}|{}", w.data.display(), id, index_lock.display(), write_flag.display(), stop_flag.display());
     let mut child = spawn_self_helper("acc_r4_q4_cli_holder_subprocess", Q4_CLI_ENV, &env_val);
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    let mut ready = false;
-    let mut line = String::new();
-    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-        if line.trim() == "Q4_CLI_READY" {
-            ready = true;
-            break;
-        }
-        line.clear();
-    }
-    assert!(ready, "Q4: external cli holder never became ready");
-    let mut guard = ChildGuard(vec![child]);
+    let reader = wait_for_ready_line_bounded(&mut child, "Q4_CLI_READY", "Q4 [wait-cli-ready]").await;
 
     // While second process holds `.cli.lock`:
     {
@@ -509,10 +539,9 @@ async fn acc_r4_q4_cross_process_cli_lock_and_epoch_gap() {
 
     // Stop second process and wait for clean exit.
     fs::write(&stop_flag, b"stop").unwrap();
-    let status = guard.0[0].wait().unwrap();
+    let status = wait_child_exit_bounded(&mut child, "Q4 [wait-child-exit]").await;
     drop(reader);
     assert!(status.success(), "Q4: external cli holder should exit cleanly");
-    guard.0.clear();
 
     // (d) After second process exits:
     // 1) Second process's lock (not matching any record) must NOT be cleared.
@@ -553,24 +582,14 @@ async fn acc_r4_q4_cross_process_cli_lock_and_epoch_gap() {
 
         let env_val2 = format!("{}|{}|{}|{}|{}", w.data.display(), id, index_lock.display(), write_flag2.display(), stop_flag2.display());
         let mut child2 = spawn_self_helper("acc_r4_q4_cli_holder_subprocess", Q4_CLI_ENV, &env_val2);
-        let mut reader2 = BufReader::new(child2.stdout.take().unwrap());
-        let mut ready2 = false;
-        let mut line2 = String::new();
-        while reader2.read_line(&mut line2).unwrap_or(0) > 0 {
-            if line2.trim() == "Q4_CLI_READY" {
-                ready2 = true;
-                break;
-            }
-            line2.clear();
-        }
-        assert!(ready2);
+        let reader2 = wait_for_ready_line_bounded(&mut child2, "Q4_CLI_READY", "Q4 [wait-second-cli-ready]").await;
         fs::write(&write_flag2, b"go").unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !index_lock.is_file() && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         fs::write(&stop_flag2, b"stop").unwrap();
-        let status2 = child2.wait().unwrap();
+        let status2 = wait_child_exit_bounded(&mut child2, "Q4 [wait-second-child-exit]").await;
         drop(reader2);
         assert!(status2.success());
 
@@ -654,7 +673,7 @@ async fn acc_r4_q6_in_process_concurrent_writer_and_reader() {
 /// Q7:
 /// Part A: Scan all non-test `.rs` files under `crates/kernel/src` for every git invocation site
 /// (`worktree::git`, `git_limited`, `git_with_env`, `run_git`, `Command::new`, `process::git`) and
-/// write the full list to `D:/Agent-Office/logs/agy/acclflockr4/git_calls_scan.txt`.
+/// print the full list (`--nocapture` shows it; nothing is written outside the test's own folders).
 /// Part B: Verify byte-for-byte identical output of `git status` and `git diff` with vs without
 /// `--no-optional-locks` when the index is stale (mtime changed, content unchanged) as well as with
 /// modified and untracked files.
@@ -707,12 +726,10 @@ async fn acc_r4_q7_scan_git_calls_and_stale_index_parity() {
             }
         }
     }
-    let scan_out = Path::new("D:/Agent-Office/logs/agy/acclflockr5/git_calls_scan.txt");
-    if let Some(parent) = scan_out.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(scan_out, hits.join("\n") + "\n");
     println!("Q7_SCAN_HITS={}", hits.len());
+    for hit in &hits {
+        println!("Q7_SCAN: {hit}");
+    }
 
     // Part B: Byte-for-byte parity when index is stale (mtime bumped, content unchanged).
     let dir = util::test_dir("acc-r4-q7-stale");

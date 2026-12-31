@@ -1094,7 +1094,8 @@ mod tests {
     /// Scans `(rel_path, source_text)` pairs for any violation of the single-HTTP-kernel-entry
     /// premise for `direct::run_cli` / `direct::reply`.
     /// Catches: alias imports (`use ...::direct::{reply as r}`), whitespace/newline before `(`,
-    /// re-exports (`pub use direct::reply as d_reply`), and production code after `#[cfg(test)]`.
+    /// re-exports (`pub use direct::reply as d_reply`), the module under another name (`direct as d`,
+    /// `direct::{self as d}`), and production code after `#[cfg(test)]`.
     fn scan_direct_cli_reachability(files: &[(&str, &str)]) -> Vec<String> {
         let mut violations = Vec::new();
         let allowed_direct_callers = ["orchestrator/chat.rs", "orchestrator/compact.rs", "orchestrator/direct.rs"];
@@ -1114,6 +1115,14 @@ mod tests {
                     if matches!(tok, Tok::Ident(name) if name == "run_cli") {
                         violations.push(format!("{rel}: forbidden `run_cli` reference"));
                     }
+                    // Any module alias import/re-export of `direct` (`use ...::direct as d`,
+                    // `use ...::orchestrator::{direct as d}`, `use super::direct as d`,
+                    // `pub use direct as d`) outside the allowlist is forbidden.
+                    if matches!(tok, Tok::Ident(name) if name == "direct")
+                        && matches!(tokens.get(idx + 1), Some(Tok::Ident(kw)) if kw == "as")
+                    {
+                        violations.push(format!("{rel}: forbidden `direct as` module alias import/re-export"));
+                    }
                     // Any `direct :: reply`, `direct :: *`, or `direct :: { ... reply / run_cli ... }`
                     // outside the allowlist (including re-exports in `orchestrator/mod.rs`).
                     if matches!(tok, Tok::Ident(name) if name == "direct") && matches!(tokens.get(idx + 1), Some(Tok::ColonColon)) {
@@ -1126,7 +1135,7 @@ mod tests {
                             }
                             Some(Tok::Punct('{')) => {
                                 let mut depth = 0usize;
-                                for t in &tokens[idx + 2..] {
+                                for (at, t) in tokens.iter().enumerate().skip(idx + 2) {
                                     match t {
                                         Tok::Punct('{') => depth += 1,
                                         Tok::Punct('}') => {
@@ -1134,6 +1143,11 @@ mod tests {
                                             if depth == 0 {
                                                 break;
                                             }
+                                        }
+                                        Tok::Ident(name)
+                                            if name == "self" && matches!(tokens.get(at + 1), Some(Tok::Ident(kw)) if kw == "as") =>
+                                        {
+                                            violations.push(format!("{rel}: forbidden `direct::{{self as ...}}` module alias"));
                                         }
                                         Tok::Ident(name) if name == "reply" || name == "run_cli" => {
                                             violations.push(format!("{rel}: forbidden `direct::{{...{name}...}}` import/re-export"));
@@ -1264,6 +1278,28 @@ mod tests {
             "#[cfg(test)]\nfn test_helper() { let _ = 1; }\npub async fn prod_after_cfg_test() { crate::orchestrator::direct::reply(state, ask).await; }\n",
         )]);
         assert!(!v4.is_empty(), "bypass 4 (production code after #[cfg(test)]) must be flagged");
+
+        // Bypass 5: the module under another name; every spelling has to be caught by itself.
+        let aliased = [
+            ("routes.rs", "use crate::orchestrator::direct as d;"),
+            ("routes.rs", "use crate::orchestrator::{direct as d};"),
+            ("routes.rs", "use crate::{db, orchestrator::{chat, direct as d}};"),
+            ("orchestrator/other.rs", "use super::direct as d;"),
+            ("orchestrator/other.rs", "use super::{direct\n  as d};"),
+            ("orchestrator/mod.rs", "pub mod direct;\npub use direct as d;"),
+            ("routes.rs", "use crate::orchestrator::r#direct as d;"),
+            ("routes.rs", "use crate::orchestrator::direct::{self as d};"),
+            ("routes.rs", "use crate::orchestrator::direct::{Ask, self as d};"),
+            ("mcp/tools.rs", "use crate::orchestrator::direct as d;"),
+        ];
+        let missed: Vec<_> = aliased
+            .iter()
+            .filter(|(rel, import)| {
+                let source = format!("{import}\npub async fn sneaky() {{ d::reply(state, ask).await; }}\n");
+                scan_direct_cli_reachability(&[(rel, &source)]).is_empty()
+            })
+            .collect();
+        assert!(missed.is_empty(), "bypass 5 (module alias) must be flagged: {missed:?}");
 
         // Non-false-positive 1: allowlisted `orchestrator/chat.rs` calling `direct::reply`, plus
         // another file calling `direct::run_cli` strictly inside `#[cfg(test)] mod tests { ... }`.

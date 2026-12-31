@@ -213,6 +213,29 @@ async fn acc_r9_wide_protection_rules_non_hex_non_mirror_nonexistent_and_case() 
     assert_eq!(killed_locks::copy_to_protect(&w.data, &missing_dotdot).map(|(_, i)| i), Some(id.clone()));
     assert_eq!(killed_locks::copy_to_protect(&w.data, &existing_dotdot).map(|(_, i)| i), Some(id.clone()));
 
+    // 3b. Blind-spot M7 guard: a directory junction/symlink pointing into the copy, followed by a
+    //     NON-EXISTENT subdirectory (`<link>/does-not-exist/deep`), MUST still resolve through the
+    //     longest existing ancestor in `resolve_for_protection` and acquire `.cli.lock`.
+    let link_parent = util::test_dir("acc-r9-wide-m7-link");
+    let link_to_mirror = link_parent.join("to-mirror");
+    make_dir_link(&link_to_mirror, &base.join("mirror"));
+    let link_missing_sub = link_to_mirror.join("does-not-exist").join("deep");
+    assert_eq!(
+        killed_locks::copy_to_protect(&w.data, &link_missing_sub).map(|(_, i)| i),
+        Some(id.clone()),
+        "M7: non-existent subdir through directory link must resolve longest existing ancestor and match"
+    );
+    let g_m7 = killed_locks::hold_direct_cli_in(&w.data, &link_missing_sub)
+        .await
+        .unwrap()
+        .expect("M7: hold_direct_cli_in must acquire .cli.lock for <link>/does-not-exist/deep");
+    assert!(lock::try_no_cli(&w.data, &id).unwrap().is_none(), "M7: OS .cli.lock must be held for <link>/does-not-exist/deep");
+    drop(g_m7);
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&link_to_mirror);
+    #[cfg(not(windows))]
+    let _ = fs::remove_file(&link_to_mirror);
+
     // 4. Case-insensitive volume check on a non-existent copy id (whose `LOCAL/<UPPER_ID>` does not
     //    exist on disk so `realpath` cannot lowercase it for us):
     //    `LOCAL` + uppercase hex ID must match when `volume_ignores_case(&w.data)` is true.

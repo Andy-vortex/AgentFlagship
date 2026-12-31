@@ -291,6 +291,51 @@ fn acc_r5_q12_other_process_probe_subprocess() {
     killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
 }
 
+/// Runs [`acc_r5_q12_other_process_probe_subprocess`] in a second real process and waits for it to
+/// finish well. Every wait has an end that names the step and shows what the process wrote to its
+/// error output, and no way out of here leaves the process running (`kill_on_drop`).
+async fn q12_other_process_probes(label: &str, data: &std::path::Path, id: &str) {
+    use std::process::Stdio;
+
+    let dir = util::test_dir("acc-r5-q12-other-process");
+    let (ready_flag, go_flag, stderr_path) = (dir.join("ready.flag"), dir.join("go.flag"), dir.join("stderr.txt"));
+    let env_val = format!("{}|{}|{}|{}", data.display(), id, ready_flag.display(), go_flag.display());
+    let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "local::killed_locks_tests::acc_lflockr5_tests::acc_r5_q12_other_process_probe_subprocess", "--nocapture"])
+        .env(Q12_OTHER_PROC_ENV, &env_val)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(fs::File::create(&stderr_path).unwrap()))
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let mut child = cmd.spawn().unwrap();
+    let said = || fs::read_to_string(&stderr_path).unwrap_or_default();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ready_flag.is_file() {
+        // It cannot end well before `go_flag` is there, so an exit seen here is always a failure.
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("{label} [wait-ready]: child process ended with {status:?} before it was ready; stderr: {}", said());
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill().await;
+            panic!("{label} [wait-ready]: child process never became ready; stderr: {}", said());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    fs::write(&go_flag, b"go").unwrap();
+    // Only there so that a stuck child ends the test here instead of hanging it.
+    let Ok(ended) = tokio::time::timeout(Duration::from_secs(30), child.wait()).await else {
+        let _ = child.kill().await;
+        panic!("{label} [wait-exit]: child process did not end within 30s after go; stderr: {}", said());
+    };
+    let status = ended.unwrap();
+    assert!(status.success(), "{label} [exit]: child process exited with {status:?}; stderr: {}", said());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Q12 (Windows): When `<project>.cli.lock` is held with `share_mode(0)` past all retries,
 /// `hold_direct_cli` returns `Err` and `direct::run_cli` REFUSES to start the supervisor CLI
 /// (the stand-in CLI never executes and never creates `index.lock`). Even after the `share_mode(0)`
@@ -300,8 +345,6 @@ fn acc_r5_q12_other_process_probe_subprocess() {
 #[tokio::test(flavor = "multi_thread")]
 async fn acc_r5_q12_transient_share_mode_0_this_proc_fails_other_proc_succeeds() {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
 
     let mut w = world("acc-r5-q12").await;
     let user = util::test_dir("acc-r5-q12-user");
@@ -351,35 +394,12 @@ async fn acc_r5_q12_transient_share_mode_0_this_proc_fails_other_proc_succeeds()
     // Blocker closes; second real process (like `--mcp-stdio`) probes on the same data_dir.
     drop(blocker);
 
-    let ready_flag = base.join("q12-ready.flag");
-    let go_flag = base.join("q12-go.flag");
-    let env_val = format!("{}|{}|{}|{}", w.data.display(), id, ready_flag.display(), go_flag.display());
-    let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", "local::killed_locks_tests::acc_lflockr5_tests::acc_r5_q12_other_process_probe_subprocess", "--nocapture"])
-        .env(Q12_OTHER_PROC_ENV, &env_val)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000);
-    let mut child = cmd.spawn().unwrap();
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !ready_flag.is_file() {
-        assert!(std::time::Instant::now() < deadline, "Q12: child process never became ready");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    fs::write(&go_flag, b"go").unwrap();
-    let status = child.wait().unwrap();
-    assert!(status.success(), "Q12: child process exited with {status:?}");
+    q12_other_process_probes("Q12", &w.data, &id).await;
 
     assert!(
         !rec_path.is_file(),
         "Q12: another process must NEVER misrecognize a supervisor CLI lock as orphan because the CLI never started"
     );
-
-    let _ = fs::remove_file(&ready_flag);
-    let _ = fs::remove_file(&go_flag);
 }
 
 /// Q12 (Unix counterpart): Replace `<data>/local-locks` with a regular file so `hold_direct_cli`
@@ -388,8 +408,6 @@ async fn acc_r5_q12_transient_share_mode_0_this_proc_fails_other_proc_succeeds()
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn acc_r9_q12_unix_lock_dir_blocked_this_proc_fails_other_proc_succeeds() {
-    use std::process::{Command, Stdio};
-
     let mut w = world("acc-r9-q12-unix").await;
     let user = util::test_dir("acc-r9-q12-unix-user");
     put(&user, "a.txt", b"v1");
@@ -438,30 +456,8 @@ async fn acc_r9_q12_unix_lock_dir_blocked_this_proc_fails_other_proc_succeeds() 
     // Unblock `local-locks` and spawn second real process probe.
     fs::remove_file(&locks_dir).unwrap();
 
-    let ready_flag = base.join("q12-unix-ready.flag");
-    let go_flag = base.join("q12-unix-go.flag");
-    let env_val = format!("{}|{}|{}|{}", w.data.display(), id, ready_flag.display(), go_flag.display());
-    let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", "local::killed_locks_tests::acc_lflockr5_tests::acc_r5_q12_other_process_probe_subprocess", "--nocapture"])
-        .env(Q12_OTHER_PROC_ENV, &env_val)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = cmd.spawn().unwrap();
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !ready_flag.is_file() {
-        assert!(std::time::Instant::now() < deadline, "Q12 (Unix): child process never became ready");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    fs::write(&go_flag, b"go").unwrap();
-    let status = child.wait().unwrap();
-    assert!(status.success(), "Q12 (Unix): child process exited with {status:?}");
+    q12_other_process_probes("Q12 (Unix)", &w.data, &id).await;
     assert!(!rec_path.is_file(), "Q12 (Unix): second process must NEVER record an orphan lock");
-
-    let _ = fs::remove_file(&ready_flag);
-    let _ = fs::remove_file(&go_flag);
 }
 
 /// LFLOCKR7: A transient I/O blocker on `<project>.cli.lock` (e.g. antivirus `share_mode(0)` scan
@@ -627,15 +623,22 @@ async fn acc_r7_am6_second_recheck_rejects_gen_and_epoch_change() {
         fs::write(&index_lock, b"am6-epoch-change").unwrap();
         let mirror_cb = mirror.clone();
         let _hook = killed_locks::test_between_active_checks::arm(&mirror, move || {
-            std::thread::spawn(move || {
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            let handle = std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                 rt.block_on(async {
-                    let guard = killed_locks::hold_direct_cli(&mirror_cb).await.unwrap();
+                    let guard = tokio::time::timeout(Duration::from_secs(5), killed_locks::hold_direct_cli(&mirror_cb))
+                        .await
+                        .expect("AM6-B [hold-direct-cli]: timed out within 5s")
+                        .unwrap();
                     drop(guard);
                 });
-            })
-            .join()
-            .unwrap();
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("AM6-B [wait-hold-direct-cli-thread]: helper thread did not finish within 10s");
+            handle.join().unwrap();
         });
         killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
         assert!(!rec_path.exists(), "AM6-B: direct_cli_epoch change at second recheck must reject recognition");

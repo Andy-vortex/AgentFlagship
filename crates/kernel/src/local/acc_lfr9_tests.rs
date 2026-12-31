@@ -18,9 +18,9 @@ use crate::{repo, util};
 /// 1) Cross-process lock file parity: `lock::cli_shared(&resolved_data_dir, id)` vs
 ///    `lock::try_no_cli(&junc_data_dir, id)` open the exact same OS file and mutually exclude.
 /// 2) In-process `DIRECT_CLI_STATE` key parity in the AM8 window (`active == 1`, OS `.cli.lock`
-///    free): `hold_direct_cli_for_owner` keys by `path_key(resolved_data_dir/local/<id>)`, while
-///    `exclusive_control_gen` / `direct_cli_epoch_for_test` key by un-resolved `path_key(base)`.
-///    Verifies whether `clear_orphan_locks` / `record_orphan_after_kill` stay safe on both paths.
+///    free): registration and lookup both go through `direct_cli_key`, so the running CLI is seen
+///    whichever way the data directory is spelled (they used to differ here, hence the name).
+///    Verifies that `clear_orphan_locks` / `record_orphan_after_kill` stay safe on both paths.
 #[tokio::test(flavor = "multi_thread")]
 async fn acc_lfr9_q1_junction_data_dir_key_mismatch_and_lock_file_parity() {
     let mut w = world("acc-lfr9-q1").await;
@@ -92,15 +92,30 @@ async fn acc_lfr9_q1_junction_data_dir_key_mismatch_and_lock_file_parity() {
         "Q1_EPOCH_REAL_BEFORE={epoch_real_before} Q1_EPOCH_REAL_DURING={epoch_real_during} \
          Q1_EPOCH_JUNC_BEFORE={epoch_junc_before} Q1_EPOCH_JUNC_DURING={epoch_junc_during}"
     );
+    assert_eq!(epoch_junc_before, epoch_real_before, "Q1: unified direct_cli_key must give identical epoch before start");
     assert_eq!(epoch_real_during, epoch_real_before + 1, "Q1: resolved mirror_real sees active CLI epoch");
-    // Observe the key mismatch: `direct_cli_epoch_for_test(&mirror_junc)` (and `exclusive_control_gen`)
-    // looks up un-resolved `path_key(junc/local/id)` instead of `path_key(real/local/id)`.
-    assert_eq!(epoch_junc_during, 0, "Q1: confirms key mismatch between resolved hold_direct_cli_for_owner and un-resolved path_key(base)");
+    assert_eq!(
+        epoch_junc_during, epoch_real_during,
+        "Q1: unified direct_cli_key must give identical epoch for junction data_dir during active CLI"
+    );
+    assert_eq!(
+        killed_locks::direct_cli_state_for_test(&junc_data, &id),
+        (1, epoch_real_during),
+        "Q1: junction data_dir must observe active == 1 in DIRECT_CLI_STATE"
+    );
+    assert!(
+        !killed_locks::has_exclusive_control_for_test(&mirror_real),
+        "Q1: exclusive_control_gen must return None on mirror_real while active == 1"
+    );
+    assert!(
+        !killed_locks::has_exclusive_control_for_test(&mirror_junc),
+        "Q1: exclusive_control_gen must return None on mirror_junc while active == 1 (even before stands_copy)"
+    );
 
     // Check whether cleanup or recognition actually fires on EITHER `mirror_real` or `mirror_junc`:
     // - `mirror_real` is blocked by `active > 0` in `exclusive_control_gen`.
-    // - `mirror_junc` misses `active > 0` in `exclusive_control_gen`, but is stopped by `stands_copy`
-    //   (`files::stands` rejects non-canonical base).
+    // - `mirror_junc` is blocked by the same count, and by `stands_copy` as well (`files::stands`
+    //   rejects a base that is not its own real path).
     let corrupt = b"{q1-must-stay-untouched}";
     fs::write(&rec_path, corrupt).unwrap();
     killed_locks::clear_orphan_locks(&mirror_real);
@@ -119,6 +134,36 @@ async fn acc_lfr9_q1_junction_data_dir_key_mismatch_and_lock_file_parity() {
     let _ = release_tx.send(());
     let guard = task.await.unwrap().unwrap().expect("Q1: hold_direct_cli_in must succeed after release");
     drop(guard);
+
+    assert_eq!(
+        killed_locks::direct_cli_epoch_for_test(&mirror_junc),
+        killed_locks::direct_cli_epoch_for_test(&mirror_real),
+        "Q1: epoch must stay identical after guard drop"
+    );
+    assert!(
+        killed_locks::has_exclusive_control_for_test(&mirror_junc),
+        "Q1: exclusive_control_gen must succeed once active returns to 0 (stands_copy still rejects cleanup)"
+    );
+
+    // Now nothing but `stands_copy` stands between the junction and the copy: the narrow side must
+    // still refuse it, while the real path does its work.
+    let pre_real = killed_locks::prepare_before_git(&mirror_real).unwrap();
+    fs::write(&index_lock, b"q1-lock").unwrap();
+    killed_locks::record_orphan_after_kill(&mirror_junc, true, true, &pre_real);
+    assert!(!rec_path.exists(), "Q1: mirror_junc must not record even with no CLI running");
+    #[cfg(windows)]
+    {
+        // The same call on the real path does record (Windows only: elsewhere nothing is recorded in
+        // earnest), so the refusal above is about the junction.
+        killed_locks::record_orphan_after_kill(&mirror_real, true, true, &pre_real);
+        assert!(rec_path.is_file(), "Q1: mirror_real must record once no CLI is running");
+    }
+    fs::remove_file(&index_lock).unwrap();
+    fs::write(&rec_path, corrupt).unwrap();
+    killed_locks::clear_orphan_locks(&mirror_junc);
+    assert_eq!(fs::read(&rec_path).unwrap(), corrupt, "Q1: mirror_junc must not clean even with no CLI running");
+    killed_locks::clear_orphan_locks(&mirror_real);
+    assert!(!rec_path.exists(), "Q1: mirror_real drops the unusable record once no CLI is running");
 
     #[cfg(windows)]
     let _ = fs::remove_dir(&junc_data);
@@ -304,7 +349,7 @@ async fn acc_lfr9_q4_known_data_dirs_multi_dir_and_empty_isolation() {
 
 /// Q5:
 /// a) Two additional recordings beyond the implementer's single happy-path recording:
-///    1. Multi-chunk streaming output (`第一段` + `第二段`) — verify exact event order & quota.
+///    1. Streaming output in two writes (`第一段` + `第二段`) — verify event order, whole text & quota.
 ///    2. Lock acquired, quota metered, then CLI spawn fails (missing exe) — verify identical to
 ///       pre-fix `a851c625` (prompt quota metered once, falls back to `Outcome::Plan`).
 /// c) Non-copy cwd (`hold_direct_cli_in` returns `Ok(None)`) — prompt quota metered exactly once.
@@ -380,6 +425,7 @@ async fn acc_lfr9_q5_recording_multichunk_spawn_fail_and_non_copy_cwd() {
     assert!(matches!(out1, Outcome::Answered));
 
     let mut trace1 = Vec::new();
+    let mut streamed = String::new();
     while let Ok(ev) = events1.try_recv() {
         let kind = ev["type"].as_str().unwrap_or_default();
         match kind {
@@ -391,22 +437,26 @@ async fn acc_lfr9_q5_recording_multichunk_spawn_fail_and_non_copy_cwd() {
                 trace1.push(format!("AGENTS:{}:used={used}:prompt={prompt}", sup["status"]));
             }
             "MESSAGE_ADDED" => trace1.push(format!("MSG_ADD:streaming={}", ev["message"]["streaming"])),
-            "MESSAGE_STREAM_DELTA" => trace1.push(format!("DELTA:{}", ev["delta"])),
+            "MESSAGE_STREAM_DELTA" => {
+                streamed.push_str(ev["delta"].as_str().unwrap());
+                trace1.push(format!("DELTA:{}", ev["delta"]));
+            }
             "MESSAGE_UPDATED" => trace1.push(format!("MSG_UPD:streaming={}:{}", ev["message"]["streaming"], ev["message"]["content"])),
             "PTY_DATA" => trace1.push(format!("PTY:reset={}", ev["reset"].as_bool().unwrap_or(false))),
             other => trace1.push(format!("OTHER:{other}")),
         }
     }
     // Prompt metering (`AGENTS:"PLANNING":used=640:prompt=640`) must appear right after `PTY:reset=true`
-    // and BEFORE the first streamed chunk (`DELTA:"第一段"`), followed by `"第二段"`, then final `AGENTS_UPDATED`.
+    // and BEFORE the first streamed text. How many deltas the two writes arrive in is up to the
+    // system's pipe (macOS often hands over both in one read), so only the text put together counts.
     let idx_pty_reset = trace1.iter().position(|t| t == "PTY:reset=true").expect("must have PTY reset");
     let idx_meter = trace1
         .iter()
         .position(|t| t.starts_with("AGENTS:\"PLANNING\":used=") && !t.contains("used=0:"))
         .expect("must have metered AGENTS_UPDATED");
-    let idx_delta1 = trace1.iter().position(|t| t == "DELTA:\"第一段\"").expect("must have delta 1");
-    let idx_delta2 = trace1.iter().position(|t| t == "DELTA:\"第二段\"").expect("must have delta 2");
-    assert!(idx_pty_reset < idx_meter && idx_meter < idx_delta1 && idx_delta1 < idx_delta2, "Q5 multi-chunk order: {trace1:?}");
+    let idx_first_delta = trace1.iter().position(|t| t.starts_with("DELTA:")).expect("must have a delta");
+    assert_eq!(streamed, "第一段第二段", "Q5 multi-chunk text: {trace1:?}");
+    assert!(idx_pty_reset < idx_meter && idx_meter < idx_first_delta, "Q5 multi-chunk order: {trace1:?}");
     let used_after_stream = w.state.quotas.quota("claude").unwrap()["promptTokens"].as_u64().unwrap();
     assert!(used_after_stream > 0, "prompt tokens must be metered once");
 
