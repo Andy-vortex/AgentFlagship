@@ -717,7 +717,7 @@ async fn acc_lflockr5_hold_direct_cli_waits_for_exclusive_probe_without_giving_u
     let acquired_bg = Arc::clone(&acquired);
     let task = tokio::spawn(async move {
         let _ = entered_tx.send(());
-        let guard = killed_locks::hold_direct_cli(&mirror_bg).await;
+        let guard = killed_locks::hold_direct_cli(&mirror_bg).await.expect("hold_direct_cli must succeed after probe drops");
         assert!(guard.is_some(), "registered mirror must return DirectCliGuard");
         acquired_bg.store(true, Ordering::SeqCst);
         let _ = got_tx.send(());
@@ -757,13 +757,14 @@ async fn acc_lflockr5_hold_direct_cli_waits_for_exclusive_probe_without_giving_u
     assert!(lock::try_no_cli(&w.data, &id).unwrap().is_some(), "try_no_cli must succeed again after DirectCliGuard is dropped");
 }
 
-/// LFLOCKR5-2: When `hold_direct_cli` encounters a real I/O error (here `<data>/local-locks`
-/// replaced by a regular file so the lock dir/file cannot be opened), it permanently records this
-/// copy in the monotonic in-process set so this process can neither recognize nor clear orphan
-/// locks on it even after the guard drops, the directory is restored, and the exclusive project
-/// lock is held; existing orphan records remain untouched.
+/// LFLOCKR7 (replaces old LFLOCKR5-2 taint expectation): When `hold_direct_cli` encounters a
+/// persistent I/O error (here `<data>/local-locks` replaced by a regular file so the lock dir/file
+/// cannot be opened across all retries), it MUST return `Err` with the plain-language user message
+/// (so callers refuse to start the supervisor CLI), leave `DIRECT_CLI_STATE` active count back at
+/// 0, and NOT permanently poison the copy once `<data>/local-locks` is restored (because no
+/// lockless CLI ever ran).
 #[tokio::test(flavor = "multi_thread")]
-async fn acc_lflockr5_hold_direct_cli_io_error_taints_copy_against_recognition_and_cleanup() {
+async fn acc_lflockr5_hold_direct_cli_io_error_refuses_start_without_poisoning_copy() {
     let mut w = world("acc-lflockr5-ioerr").await;
     let user = util::test_dir("acc-lflockr5-ioerr-user");
     put(&user, "a.txt", b"v1");
@@ -790,33 +791,29 @@ async fn acc_lflockr5_hold_direct_cli_io_error_taints_copy_against_recognition_a
     }
     fs::write(&locks_dir, b"file-blocking-local-locks-dir").unwrap();
 
-    // 3. `hold_direct_cli` hits IO error, taints this copy monotonically, and returns the guard.
-    let guard = killed_locks::hold_direct_cli(&mirror).await;
-    assert!(guard.is_some(), "hold_direct_cli still returns in-process guard on IO error");
-    drop(guard);
+    // 3. `hold_direct_cli` retries and returns `Err` (never returns a lockless guard).
+    let epoch_before = killed_locks::direct_cli_epoch_for_test(&mirror);
+    let err = killed_locks::hold_direct_cli(&mirror).await.expect_err("hold_direct_cli must return Err on persistent IO error");
+    assert_eq!(err.user_message(), killed_locks::DIRECT_CLI_LOCK_FAILED_MESSAGE);
+    assert_eq!(
+        killed_locks::direct_cli_epoch_for_test(&mirror),
+        epoch_before + 2,
+        "failed hold_direct_cli must release pending in-process state"
+    );
 
-    // 4. Restore `<data>/local-locks` so this process CAN acquire `<project>.lock` exclusively.
+    // 4. Restore `<data>/local-locks`: since no lockless CLI ever started, normal cleanup and
+    // subsequent `hold_direct_cli` work again.
     fs::remove_file(&locks_dir).unwrap();
     {
         let _proj_lock = lock::project(&w.data, &id).unwrap().expect("exclusive project lock after restoring local-locks");
-
-        // Cleanup MUST be refused; existing orphan lock and record remain untouched.
         killed_locks::clear_orphan_locks(&mirror);
-        assert!(index_lock.is_file(), "cleanup must be blocked after cli_shared IO error");
-        assert!(rec_path.is_file(), "existing orphan record must remain untouched after cli_shared IO error");
-
-        // Recognition MUST also be refused for this copy for the rest of this process's lifetime.
-        fs::remove_file(&rec_path).unwrap();
-        fs::remove_file(&index_lock).unwrap();
-        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
-        fs::write(&index_lock, b"new-lock-after-io-err").unwrap();
-        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
-        assert!(!rec_path.exists(), "recognition must be blocked after cli_shared IO error");
-        assert!(index_lock.is_file(), "new lock must remain untouched after cli_shared IO error");
+        assert!(!index_lock.exists(), "genuine orphan lock must still be clearable after refused CLI start");
+        assert!(!rec_path.exists(), "record must be cleared after cleanup");
     }
 
-    let _ = fs::remove_file(&index_lock);
-    let _ = fs::remove_file(&rec_path);
+    let recovered = killed_locks::hold_direct_cli(&mirror).await.expect("hold_direct_cli must succeed after restoring local-locks");
+    assert!(recovered.is_some());
+    drop(recovered);
 }
 
 #[path = "acc_lflockr_identity_tests.rs"]

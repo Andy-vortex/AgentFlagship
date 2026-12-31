@@ -75,3 +75,34 @@ fn a_killed_process_leaves_nothing_locked() {
     assert!(!others_work(&data, "p1", &HashSet::new()).unwrap());
     assert_eq!(files(&data), ["p1.lock"]);
 }
+
+/// AM8: `FileLock::drop` must remove the `HELD_PROJECT_EXCLUSIVE` entry BEFORE unlocking the OS
+/// file handle, so no concurrent thread/process can acquire the OS lock while this process still
+/// appears to hold it.
+#[test]
+fn file_lock_drop_removes_exclusive_registration_before_unlock() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let data = test_dir("lock-drop-order");
+    let held = project(&data, "p_am8").unwrap().expect("initial project lock");
+    assert!(held_project_exclusive(&data, "p_am8").is_some(), "exclusive token must be registered while held");
+
+    let hook_ran = Arc::new(AtomicBool::new(false));
+    let hook_ran_cb = Arc::clone(&hook_ran);
+    let data_cb = data.to_path_buf();
+    let _hook = test_before_unlock::arm(move || {
+        hook_ran_cb.store(true, Ordering::SeqCst);
+        assert!(held_project_exclusive(&data_cb, "p_am8").is_none(), "AM8: HELD_PROJECT_EXCLUSIVE must be removed BEFORE File::unlock()");
+        let lock_path = dir(&data_cb).join(project_file("p_am8"));
+        assert!(
+            try_file(&lock_path, false).unwrap().is_none(),
+            "AM8: OS file lock must still be held at the hook right before File::unlock()"
+        );
+    });
+
+    drop(held);
+    assert!(hook_ran.load(Ordering::SeqCst), "AM8: drop hook must have executed");
+    assert!(held_project_exclusive(&data, "p_am8").is_none());
+    assert!(project(&data, "p_am8").unwrap().is_some(), "project lock must be re-acquirable after drop");
+}

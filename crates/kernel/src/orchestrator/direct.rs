@@ -62,11 +62,13 @@ pub(crate) struct Live<'a> {
     saved: Option<Instant>,
     /// The CLI's account had nothing left: there is no answer, and asking it again gets none.
     quota: Option<QuotaStop>,
+    /// The cross-process `.cli.lock` could not be acquired, so the supervisor CLI was never started.
+    lock_error: Option<String>,
 }
 
 impl<'a> Live<'a> {
     pub(crate) fn quiet(state: &'a Shared, session: &'a str) -> Self {
-        Live { state, session, message: String::new(), text: String::new(), saved: None, quota: None }
+        Live { state, session, message: String::new(), text: String::new(), saved: None, quota: None, lock_error: None }
     }
 
     fn shows(&self) -> bool {
@@ -115,10 +117,20 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
         state.db.call(move |conn| store::add_message(conn, &sid, (&sup, &sup_name), "EXECUTION_FEEDBACK", "")).await.map_err(msg)?;
     emit(state, "MESSAGE_ADDED", "message", streaming(&placeholder, true));
     terminal(state, ask.session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在直接响应...\r\n\r\n"), true);
-    let mut live =
-        Live { state, session: ask.session_id, message: str_of(&placeholder, "id"), text: String::new(), saved: None, quota: None };
+    let mut live = Live {
+        state,
+        session: ask.session_id,
+        message: str_of(&placeholder, "id"),
+        text: String::new(),
+        saved: None,
+        quota: None,
+        lock_error: None,
+    };
 
     let mut answer = generate(state, &ask, &mut live).await.unwrap_or_default();
+    if let Some(reason) = live.lock_error.take() {
+        return Err(super::plan_gate::close_placeholder(state, ask.session_id, ask.supervisor, Some(&live.message), reason).await);
+    }
     let quota = live.quota.take();
     if let Some(stop) = &quota
         && !ask.status_inquiry
@@ -429,7 +441,15 @@ pub(crate) async fn run_cli(
         spec.stdin = stdin;
         async move { process::spawn_async(spec).await.map(|running| (running, stdout_rx, stderr_rx)) }
     };
-    let _direct_cli_guard = crate::local::killed_locks::hold_direct_cli(std::path::Path::new(cwd)).await;
+    let _direct_cli_guard = match crate::local::killed_locks::hold_direct_cli(std::path::Path::new(cwd)).await {
+        Ok(guard) => guard,
+        Err(err) => {
+            let reason = err.user_message();
+            live.terminal(&format!("\x1b[31m[主控没有启动]\x1b[0m {reason}\r\n"));
+            live.lock_error = Some(reason.to_string());
+            return None;
+        }
+    };
     let mut started = start(args, false).await;
     let mut input = None;
     if let (Err(err), Some(long)) = (&started, &usage.by_stdin)
@@ -627,7 +647,8 @@ mod tests {
         let runs =
             [("console.log('好')", 60, true), ("setInterval(()=>{},1000)", 1, true), (flood, 60, true), ("console.log('好')", 60, false)];
         for (script, limit, denied) in runs {
-            let mut live = Live { state: &state, session: "s", message: "m".into(), text: String::new(), saved: None, quota: None };
+            let mut live =
+                Live { state: &state, session: "s", message: "m".into(), text: String::new(), saved: None, quota: None, lock_error: None };
             let limit = Duration::from_secs(limit);
             let usage =
                 CliUsage { cwd: dir.to_str().unwrap(), limit, est_prompt: 0, model: None, prompt_chars: 1, by_stdin: None, instead: "" };
@@ -723,8 +744,191 @@ mod tests {
         assert!(process::spawn_async(spec).await.unwrap().wait().await.success());
         probe.check(&own, true);
     }
+
+    /// LFLOCKR7: When `hold_direct_cli` fails after retries, `direct::reply` MUST refuse to start
+    /// the supervisor CLI, return `Err` with the exact plain-language message, close the
+    /// placeholder with that message (`streaming: false`), write the failure to the supervisor
+    /// terminal, clear the supervisor overlay, and return the session status to `IDLE`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn direct_reply_refuses_to_start_cli_and_returns_session_to_idle_on_cli_lock_failure() {
+        let (_dir, state) = super::super::exit_confirm::test_state("direct-cli-lock-fail");
+        let id = "0123456789ab";
+        let mirror = state.data_dir.join("local").join(id).join("mirror");
+        std::fs::create_dir_all(mirror.join(".git")).unwrap();
+        crate::local::killed_locks::note_registered_project(&state.data_dir, id);
+
+        // Block `<data>/local-locks` with a regular file so `hold_direct_cli` fails every retry.
+        let locks_dir = state.data_dir.join("local-locks");
+        if locks_dir.is_dir() {
+            std::fs::remove_dir_all(&locks_dir).unwrap();
+        }
+        std::fs::write(&locks_dir, b"block-locks-dir").unwrap();
+
+        // Stand-in supervisor CLI that writes a marker if it ever runs.
+        let cli_dir = util::test_dir("direct-cli-lock-fail-cli");
+        let ran_marker = cli_dir.join("should-not-run.marker");
+        let script = format!(
+            "fs.writeFileSync({}, 'ran'); say('不应回答');",
+            serde_json::to_string(&ran_marker.to_string_lossy().into_owned()).unwrap(),
+        );
+        let exe = stdin_tests::stand_in(&cli_dir, "claude", &script);
+        let cli = json!({
+            "id": "claude",
+            "name": "claude",
+            "displayName": "Claude",
+            "kind": "cli",
+            "installed": true,
+            "executablePath": exe,
+        });
+        *state.cli_store.write().unwrap() = vec![cli.clone()];
+
+        let mirror_str = mirror.to_string_lossy().into_owned();
+        let ws = mirror_str.clone();
+        let created = state
+            .db
+            .call(move |conn| {
+                repo::create_session(
+                    conn,
+                    repo::NewSession {
+                        title: Some("锁失败测试".into()),
+                        workspace_path: Some(ws.clone()),
+                        supervisor_agent_id: Some("claude".into()),
+                        require_plan_approval: Some(true),
+                    },
+                    &ws,
+                    "claude",
+                )
+            })
+            .await
+            .unwrap();
+        let session_id = created["id"].as_str().unwrap().to_string();
+
+        let mut events = state.hub.tap_for_test();
+        let agents = [cli];
+        let policy = json!({});
+        let ask = Ask {
+            session_id: &session_id,
+            workspace: &mirror_str,
+            supervisor: "claude",
+            agents: &agents,
+            goal: "你好",
+            said_by: None,
+            unattended: false,
+            session_memory: "",
+            status_inquiry: false,
+            policy: &policy,
+        };
+
+        let result = reply(&state, ask).await;
+        let expected = crate::local::killed_locks::DIRECT_CLI_LOCK_FAILED_MESSAGE;
+        assert_eq!(result.err().as_deref(), Some(expected), "direct::reply must fail with exact lock message");
+        assert!(!ran_marker.exists(), "supervisor CLI must NEVER start when .cli.lock fails");
+
+        // Session must return to IDLE (not stuck in PLANNING).
+        let sid = session_id.clone();
+        let (session, messages) =
+            state.db.call(move |conn| Ok((repo::get_session(conn, &sid)?.unwrap(), repo::list_messages(conn, &sid)?))).await.unwrap();
+        assert_eq!(session["planStatus"], json!("IDLE"), "session must return to IDLE after CLI lock failure");
+        assert_eq!(messages.len(), 1, "placeholder message must be updated in place");
+        assert_eq!(messages[0]["content"], json!(expected), "placeholder must hold exact user-facing message");
+
+        // Supervisor overlay must be cleared.
+        let mut check_agents = vec![json!({"id": "claude", "status": "IDLE", "progress": 0})];
+        state.orchestrator.apply_overlays(&mut check_agents);
+        assert_eq!(check_agents[0]["status"], json!("IDLE"), "supervisor overlay must be cleared");
+
+        // Events: supervisor terminal received the failure line, and placeholder closed with streaming=false.
+        let mut terminal_text = String::new();
+        let mut closed_placeholder = false;
+        while let Ok(ev) = events.try_recv() {
+            if ev["type"] == "PTY_DATA" {
+                terminal_text.push_str(ev["data"].as_str().unwrap_or_default());
+            } else if ev["type"] == "MESSAGE_UPDATED"
+                && ev["message"]["content"] == json!(expected)
+                && ev["message"]["streaming"] == json!(false)
+            {
+                closed_placeholder = true;
+            }
+        }
+        assert!(
+            terminal_text.contains(&format!("[主控没有启动]\x1b[0m {expected}")),
+            "terminal must report exact failure reason: {terminal_text:?}"
+        );
+        assert!(closed_placeholder, "MESSAGE_UPDATED must close placeholder with streaming=false");
+
+        let _ = std::fs::remove_file(&locks_dir);
+    }
+
+    /// Q4 premise guard: Only the HTTP main kernel (guarded by `instance_lock::acquire`) can ever
+    /// reach `direct::run_cli`; `--mcp-stdio` mode (`mcp/`) and all non-HTTP entry points cannot.
+    #[test]
+    fn only_http_kernel_can_reach_direct_run_cli_not_mcp_stdio() {
+        let src_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src_root.clone()];
+        let mut run_cli_files = Vec::new();
+        let mut mcp_forbidden_refs = Vec::new();
+
+        while let Some(dir) = stack.pop() {
+            let mut entries: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap()).collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let rel = path.strip_prefix(&src_root).unwrap().to_string_lossy().replace('\\', "/");
+                if rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") || rel == "tests.rs" {
+                    continue;
+                }
+                let content = std::fs::read_to_string(&path).unwrap();
+                let mut in_cfg_test = false;
+                for (idx, line) in content.lines().enumerate() {
+                    let trimmed = line.trim();
+                    if trimmed == "#[cfg(test)]" {
+                        in_cfg_test = true;
+                    }
+                    if in_cfg_test || trimmed.starts_with("//") {
+                        continue;
+                    }
+                    if line.contains("run_cli(") || line.contains("direct::run_cli") || line.contains("direct::reply") {
+                        run_cli_files.push(rel.clone());
+                    }
+                    if rel.starts_with("mcp/")
+                        && (line.contains("direct::")
+                            || line.contains("compact::")
+                            || line.contains("chat::")
+                            || line.contains("spawn_directive")
+                            || line.contains("run_cli"))
+                    {
+                        mcp_forbidden_refs.push(format!("{rel}:{}: {trimmed}", idx + 1));
+                    }
+                }
+            }
+        }
+        run_cli_files.sort();
+        run_cli_files.dedup();
+        assert_eq!(
+            run_cli_files,
+            vec!["orchestrator/chat.rs", "orchestrator/compact.rs", "orchestrator/direct.rs"],
+            "only direct.rs, chat.rs, and compact.rs may call direct::run_cli / direct::reply"
+        );
+        assert!(
+            mcp_forbidden_refs.is_empty(),
+            "--mcp-stdio must never reference direct/compact/chat/spawn_directive: {mcp_forbidden_refs:?}"
+        );
+
+        // Also verify `main.rs` only runs `mcp::serve` under `args.mcp_stdio` and acquires the
+        // single-instance lock for HTTP mode.
+        let main_rs = std::fs::read_to_string(src_root.join("main.rs")).unwrap();
+        assert!(main_rs.contains("if args.mcp_stdio"), "main.rs must branch on args.mcp_stdio");
+        assert!(main_rs.contains("instance_lock::acquire(&data_dir)"), "HTTP mode must acquire instance_lock");
+    }
 }
 
 #[cfg(test)]
 #[path = "direct_stdin_tests.rs"]
-pub(super) mod stdin_tests;
+pub(crate) mod stdin_tests;

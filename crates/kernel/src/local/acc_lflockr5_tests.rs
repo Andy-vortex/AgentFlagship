@@ -104,7 +104,7 @@ async fn acc_r5_q10_probe_blocks_supervisor_cli_and_blocking_pool_saturation() {
     drop(probe);
 
     for h in handles {
-        let guard = h.await.unwrap();
+        let guard = h.await.unwrap().expect("Q10: waiter must acquire DirectCliGuard after probe drops");
         assert!(guard.is_some(), "Q10: waiter must acquire DirectCliGuard after probe drops");
         drop(guard);
     }
@@ -264,17 +264,11 @@ fn acc_r5_q12_other_process_probe_subprocess() {
     killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
 }
 
-/// Q12 (Windows): Concrete reproduction of "this process cannot open `.cli.lock`, another process
-/// CAN open it":
-/// 1) A transient `share_mode(0)` handle (simulating antivirus/indexer or another handle in this
-///    process) holds `<project>.cli.lock` at the moment `hold_direct_cli` opens it -> `cli_shared`
-///    fails with `ERROR_SHARING_VIOLATION` -> this process taints `CLI_LOCK_FAILED_COPIES` and
-///    returns `Some(guard)` so the supervisor CLI starts WITHOUT the cross-process `.cli.lock`.
-/// 2) The transient `share_mode(0)` handle closes immediately (lock directory & `.cli.lock` are
-///    completely healthy again), while the supervisor CLI (`guard`) is STILL running!
-/// 3) A second real process (like `--mcp-stdio`) takes exclusive `<project>.lock`, calls
-///    `try_no_cli` (SUCCEEDS because `.cli.lock` is readable and unlocked!), and mis-recognizes
-///    an `index.lock` created by our running supervisor CLI as an orphan!
+/// Q12 (Windows): When `<project>.cli.lock` is held with `share_mode(0)` past all retries,
+/// `hold_direct_cli` returns `Err` and `direct::run_cli` REFUSES to start the supervisor CLI
+/// (the stand-in CLI never executes and never creates `index.lock`). Even after the `share_mode(0)`
+/// blocker closes and a second real process (like `--mcp-stdio`) probes with `try_no_cli`, it can
+/// never misrecognize a supervisor CLI lock as an orphan because the CLI was never started.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread")]
 async fn acc_r5_q12_transient_share_mode_0_this_proc_fails_other_proc_succeeds() {
@@ -293,21 +287,42 @@ async fn acc_r5_q12_transient_share_mode_0_this_proc_fails_other_proc_succeeds()
     let rec_path = base.join(LOCK_RECORD_FILE);
     let cli_lock_path = w.data.join("local-locks").join(format!("{id}.cli.lock"));
 
-    // Ensure `.cli.lock` exists first, then open it with `share_mode(0)` (transient exclusive
-    // non-shared handle, e.g. antivirus/indexer or another handle in this process).
+    // Stand-in supervisor CLI that would create `index.lock` and a ran-marker if it ever started.
+    let cli_dir = util::test_dir("acc-r5-q12-cli");
+    let ran_marker = cli_dir.join("cli-ran.marker");
+    let script = format!(
+        "fs.writeFileSync({}, 'ran'); fs.writeFileSync({}, 'supervisor-cli-active-lock'); say('ok');",
+        serde_json::to_string(&ran_marker.to_string_lossy().into_owned()).unwrap(),
+        serde_json::to_string(&index_lock.to_string_lossy().into_owned()).unwrap(),
+    );
+    let exe = crate::orchestrator::direct::stdin_tests::stand_in(&cli_dir, "claude", &script);
+
+    // Ensure `.cli.lock` exists first, then open it with `share_mode(0)` across all retries.
     drop(lock::cli_shared(&w.data, &id).unwrap());
-    let transient_blocker = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&cli_lock_path).unwrap();
+    let blocker = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&cli_lock_path).unwrap();
 
-    // This process tries to start a supervisor CLI -> `cli_shared` hits ERROR_SHARING_VIOLATION,
-    // logs warning, inserts into `CLI_LOCK_FAILED_COPIES`, and returns `Some(guard)` WITHOUT OS lock.
-    let cli_guard = killed_locks::hold_direct_cli(&mirror).await;
-    assert!(cli_guard.is_some(), "Q12: hold_direct_cli returns Some(guard) even on IO error");
+    // `run_cli` MUST fail to acquire `.cli.lock` and refuse to start the supervisor CLI.
+    let cwd = mirror.to_string_lossy().into_owned();
+    let usage = crate::orchestrator::direct::CliUsage {
+        cwd: &cwd,
+        limit: Duration::from_secs(30),
+        est_prompt: 0,
+        model: None,
+        prompt_chars: 1,
+        by_stdin: None,
+        instead: "",
+    };
+    let mut live = crate::orchestrator::direct::Live::quiet(&w.state, "s-q12");
+    let out =
+        crate::orchestrator::direct::run_cli(&w.state, "claude", &exe.to_string_lossy(), vec!["-p".into(), "hi".into()], &mut live, &usage)
+            .await;
+    assert!(out.is_none(), "Q12: run_cli must return None when .cli.lock cannot be acquired");
+    assert!(!ran_marker.exists(), "Q12: supervisor CLI must NEVER start without .cli.lock");
+    assert!(!index_lock.exists(), "Q12: index.lock must not exist because supervisor CLI never started");
 
-    // Transient blocker closes immediately; lock dir & `.cli.lock` are healthy again,
-    // while `cli_guard` (the supervisor CLI) is STILL alive!
-    drop(transient_blocker);
+    // Blocker closes; second real process (like `--mcp-stdio`) probes on the same data_dir.
+    drop(blocker);
 
-    // Spawn a second real process (like `--mcp-stdio`) on the same data_dir.
     let ready_flag = base.join("q12-ready.flag");
     let go_flag = base.join("q12-go.flag");
     let env_val = format!("{}|{}|{}|{}", w.data.display(), id, ready_flag.display(), go_flag.display());
@@ -326,24 +341,229 @@ async fn acc_r5_q12_transient_share_mode_0_this_proc_fails_other_proc_succeeds()
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // While `cli_guard` is STILL held, our supervisor CLI writes `index.lock` in `<mirror>/.git`.
-    fs::write(&index_lock, b"supervisor-cli-active-lock").unwrap();
     fs::write(&go_flag, b"go").unwrap();
     let status = child.wait().unwrap();
     assert!(status.success(), "Q12: child process exited with {status:?}");
 
-    let other_proc_recorded = rec_path.is_file();
-    println!("Q12_OTHER_PROCESS_MISRECOGNIZED_CLI_LOCK={other_proc_recorded}");
     assert!(
-        other_proc_recorded,
-        "Q12: expected to reproduce cross-process misrecognition when transient share_mode(0) caused CLI_LOCK_FAILED_COPIES"
+        !rec_path.is_file(),
+        "Q12: another process must NEVER misrecognize a supervisor CLI lock as orphan because the CLI never started"
     );
 
-    drop(cli_guard);
-    let _ = fs::remove_file(&index_lock);
-    let _ = fs::remove_file(&rec_path);
     let _ = fs::remove_file(&ready_flag);
     let _ = fs::remove_file(&go_flag);
+}
+
+/// LFLOCKR7: A transient I/O blocker on `<project>.cli.lock` (e.g. antivirus `share_mode(0)` scan
+/// on Windows, or a transient lock-dir error on Unix) released within `RUN_ATTEMPTS` retries lets
+/// `hold_direct_cli` succeed deterministically with the OS lock genuinely held, and lets
+/// `direct::run_cli` start and answer normally.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_r7_transient_cli_lock_error_recovers_within_retries_and_holds_lock() {
+    #[cfg(windows)]
+    use std::sync::Mutex;
+
+    let mut w = world("acc-r7-retry").await;
+    let user = util::test_dir("acc-r7-retry-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let mirror = w.data.join("local").join(&id).join("mirror");
+
+    // Set up a real OS-level transient blocker:
+    // - Windows: `share_mode(0)` handle on `<project>.cli.lock` (antivirus scan).
+    // - Unix: replace `<data>/local-locks` with a regular file until attempt 2.
+    #[cfg(windows)]
+    let blocker: Arc<Mutex<Option<fs::File>>> = {
+        use std::os::windows::fs::OpenOptionsExt;
+        drop(lock::cli_shared(&w.data, &id).unwrap());
+        let cli_lock_path = w.data.join("local-locks").join(format!("{id}.cli.lock"));
+        let file = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&cli_lock_path).unwrap();
+        Arc::new(Mutex::new(Some(file)))
+    };
+    #[cfg(not(windows))]
+    let locks_dir_blocker: PathBuf = {
+        let locks_dir = w.data.join("local-locks");
+        if locks_dir.is_dir() {
+            fs::remove_dir_all(&locks_dir).unwrap();
+        }
+        fs::write(&locks_dir, b"transient-blocker").unwrap();
+        locks_dir
+    };
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_cb = Arc::clone(&attempts);
+    let _hook = lock::test_cli_shared_attempt::arm(&w.data, &id, move |attempt| {
+        attempts_cb.fetch_add(1, Ordering::SeqCst);
+        if attempt == 2 {
+            #[cfg(windows)]
+            {
+                let _ = blocker.lock().unwrap().take();
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = fs::remove_file(&locks_dir_blocker);
+            }
+        }
+    });
+
+    // 1. Direct `hold_direct_cli` retries attempts 0 and 1, succeeds on attempt 2, and genuinely
+    //    holds `.cli.lock` (`try_no_cli` is blocked until guard drops).
+    let guard = killed_locks::hold_direct_cli(&mirror)
+        .await
+        .expect("transient blocker released on attempt 2 must succeed")
+        .expect("registered mirror must return DirectCliGuard");
+    assert_eq!(attempts.load(Ordering::SeqCst), 3, "must fail attempts 0 & 1 and succeed on attempt 2");
+    assert!(lock::try_no_cli(&w.data, &id).unwrap().is_none(), "shared .cli.lock must be genuinely held after retry recovery");
+    drop(guard);
+    assert!(lock::try_no_cli(&w.data, &id).unwrap().is_some(), "shared .cli.lock must be released after guard drop");
+    drop(_hook);
+
+    // 2. Through `direct::run_cli` with a stand-in CLI: transient blocker released on attempt 1 ->
+    //    CLI starts normally and returns its answer.
+    #[cfg(windows)]
+    let blocker2: Arc<Mutex<Option<fs::File>>> = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let cli_lock_path = w.data.join("local-locks").join(format!("{id}.cli.lock"));
+        let file = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&cli_lock_path).unwrap();
+        Arc::new(Mutex::new(Some(file)))
+    };
+    #[cfg(not(windows))]
+    let locks_dir_blocker2: PathBuf = {
+        let locks_dir = w.data.join("local-locks");
+        if locks_dir.is_dir() {
+            fs::remove_dir_all(&locks_dir).unwrap();
+        }
+        fs::write(&locks_dir, b"transient-blocker-2").unwrap();
+        locks_dir
+    };
+    let attempts2 = Arc::new(AtomicUsize::new(0));
+    let attempts2_cb = Arc::clone(&attempts2);
+    let _hook2 = lock::test_cli_shared_attempt::arm(&w.data, &id, move |attempt| {
+        attempts2_cb.fetch_add(1, Ordering::SeqCst);
+        if attempt == 1 {
+            #[cfg(windows)]
+            {
+                let _ = blocker2.lock().unwrap().take();
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = fs::remove_file(&locks_dir_blocker2);
+            }
+        }
+    });
+
+    let cli_dir = util::test_dir("acc-r7-retry-cli");
+    let exe = crate::orchestrator::direct::stdin_tests::stand_in(&cli_dir, "claude", "say('重试后正常回答');");
+    let cwd = mirror.to_string_lossy().into_owned();
+    let usage = crate::orchestrator::direct::CliUsage {
+        cwd: &cwd,
+        limit: Duration::from_secs(30),
+        est_prompt: 0,
+        model: None,
+        prompt_chars: 1,
+        by_stdin: None,
+        instead: "",
+    };
+    let mut live = crate::orchestrator::direct::Live::quiet(&w.state, "s-r7-retry");
+    let answer =
+        crate::orchestrator::direct::run_cli(&w.state, "claude", &exe.to_string_lossy(), vec!["-p".into(), "hi".into()], &mut live, &usage)
+            .await;
+    assert_eq!(answer.as_deref(), Some("重试后正常回答"));
+    assert_eq!(attempts2.load(Ordering::SeqCst), 2, "run_cli must retry once and succeed on attempt 1");
+}
+
+/// AM6: `record_orphan_after_kill`'s second recheck (after reading lock identity) MUST reject
+/// recognition if either the exclusive project lock generation OR the `direct_cli_epoch` changed
+/// between the first and second check.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_r7_am6_second_recheck_rejects_gen_and_epoch_change() {
+    use std::sync::Mutex;
+
+    let mut w = world("acc-r7-am6").await;
+    let user = util::test_dir("acc-r7-am6-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+
+    // Case A: exclusive lock generation changes between first and second check (drop & re-acquire).
+    {
+        let proj_lock = Arc::new(Mutex::new(Some(lock::project(&w.data, &id).unwrap().unwrap())));
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        fs::write(&index_lock, b"am6-gen-change").unwrap();
+        let proj_lock_cb = Arc::clone(&proj_lock);
+        let data_cb = w.data.clone();
+        let id_cb = id.clone();
+        let _hook = killed_locks::test_between_active_checks::arm(&mirror, move || {
+            let mut slot = proj_lock_cb.lock().unwrap();
+            drop(slot.take());
+            *slot = Some(lock::project(&data_cb, &id_cb).unwrap().unwrap());
+        });
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(!rec_path.exists(), "AM6-A: exclusive generation change at second recheck must reject recognition");
+    }
+    let _ = fs::remove_file(&index_lock);
+
+    // Case B: direct_cli_epoch changes between first and second check (same exclusive_gen, CLI
+    // starts and exits inside the hook so active == 0 again and only epoch changed).
+    {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
+        let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        fs::write(&index_lock, b"am6-epoch-change").unwrap();
+        let mirror_cb = mirror.clone();
+        let _hook = killed_locks::test_between_active_checks::arm(&mirror, move || {
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                rt.block_on(async {
+                    let guard = killed_locks::hold_direct_cli(&mirror_cb).await.unwrap();
+                    drop(guard);
+                });
+            })
+            .join()
+            .unwrap();
+        });
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+        assert!(!rec_path.exists(), "AM6-B: direct_cli_epoch change at second recheck must reject recognition");
+    }
+    let _ = fs::remove_file(&index_lock);
+}
+
+/// AM7: Without holding the exclusive project lock, `clear_orphan_locks_in` MUST NOT invalidate or
+/// modify even a corrupt `killed-git-locks.json` record file (must stay byte-for-byte identical).
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_r7_am7_corrupt_record_untouched_without_exclusive_lock() {
+    let mut w = world("acc-r7-am7").await;
+    let user = util::test_dir("acc-r7-am7-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+
+    let corrupt = b"{corrupt-json-must-not-be-invalidated-without-exclusive-lock\n";
+    fs::write(&rec_path, corrupt).unwrap();
+
+    // Without holding `lock::project`, neither `clear_orphan_locks` nor `prepare_before_git` may
+    // touch or invalidate the corrupt record file.
+    killed_locks::clear_orphan_locks(&mirror);
+    assert!(rec_path.is_file(), "AM7: corrupt record must NOT be deleted without exclusive lock");
+    assert_eq!(fs::read(&rec_path).unwrap(), corrupt, "AM7: corrupt record bytes must remain identical without exclusive lock");
+
+    let _ = killed_locks::prepare_before_git(&mirror);
+    assert!(rec_path.is_file(), "AM7: prepare_before_git must NOT delete corrupt record without exclusive lock");
+    assert_eq!(fs::read(&rec_path).unwrap(), corrupt);
+
+    // Once the exclusive project lock IS held, the corrupt record is invalidated as expected.
+    {
+        let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
+        killed_locks::clear_orphan_locks(&mirror);
+    }
+    assert!(!rec_path.exists(), "AM7: corrupt record should be invalidated once exclusive lock IS held");
 }
 
 /// Extra test for mutation coverage: `lock::forget_project` must remove `<project>.cli.lock`.
