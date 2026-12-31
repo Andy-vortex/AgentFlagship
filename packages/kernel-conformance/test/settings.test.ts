@@ -155,6 +155,21 @@ describe('agents, skills, providers, routing and memories', () => {
     assert.equal((await kernel.api<any>('PUT /api/office3d/diy-config', { rawBody: 'null', headers: { 'Content-Type': 'application/json' } })).status, 400);
     const logs = await kernel.api<any>('GET /api/logs/recent', { query: { lines: '20' } });
     assert.equal(logs.status, 200);
+    const leftovers = await kernel.api<any>('GET /api/worktree-leftovers');
+    assert.equal(leftovers.status, 200);
+    assert.ok(['not-yet', 'not-updated', 'done'].includes(leftovers.body.checked));
+    assert.equal(typeof leftovers.body.nothing, 'boolean');
+    assert.ok(Array.isArray(leftovers.body.entries));
+    for (const entry of leftovers.body.entries) {
+      assert.equal(typeof entry.stillOver, 'boolean');
+    }
+    assert.ok(Array.isArray(leftovers.body.brokenFiles));
+    const missingInspect = await kernel.api<any>('POST /api/worktree-leftovers/inspect', { body: { path: '/no-such-leftover' } });
+    assert.equal(missingInspect.status, 404);
+    assert.equal(missingInspect.body.code, 'WORKTREE_LEFTOVER_NOT_FOUND');
+    const missingRemove = await kernel.api<any>('POST /api/worktree-leftovers/remove', { body: { path: '/no-such-leftover', seen: '0'.repeat(64) } });
+    assert.equal(missingRemove.status, 404);
+    assert.equal(missingRemove.body.code, 'WORKTREE_LEFTOVER_NOT_FOUND');
   });
 
   it('memories: create (MEMORY_ADDED), list, patch, delete; unknown id 404', async () => {

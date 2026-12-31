@@ -38,7 +38,7 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 | Skill 与项目记忆 | `/api/skills`、`/api/memories` | 8 |
 | 代码索引与工作区文件 | `/api/repo`、`/api/workspace` | 11 |
 | 用户同意 | `/api/external-sources`、`/api/workspace-commands` | 5 |
-| 其他 | `/api/logs`、`/api/office3d` | 3 |
+| 其他 | `/api/logs`、`/api/office3d`、`/api/worktree-leftovers` | 6 |
 | 小世界 | `/api/world` | 13 |
 | 本地文件夹项目 | `/api/local-projects` | 11 |
 | 组织架构 | `/api/org` | 6 |
@@ -49,11 +49,11 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 
 ## WebSocket 事件
 
-服务端有 25 种事件，客户端有 3 种消息（[`ws.md`](./kernel-contract/ws.md)，结构定义在 [`ws/`](./kernel-contract/ws/server-events.schema.json)）。用平常话说：
+服务端有 28 种事件，客户端有 3 种消息（[`ws.md`](./kernel-contract/ws.md)，结构定义在 [`ws/`](./kernel-contract/ws/server-events.schema.json)）。用平常话说：
 
 - **会话与消息**：会话新建或变化、消息新增或更新、主控回答的流式文字、重连时发给本连接的会话快照。
 - **执行**：线程状态变化、任务从一个线程交接到另一个线程、批次验收状态、执行成员终端的输出。
-- **配置变化**：成员列表、Skill、服务商、调度策略、项目记忆变了；CLI 安装进度。
+- **配置变化**：成员列表、Skill、服务商、调度策略、项目记忆变了；CLI 安装进度；残留成员工作目录清单变了。
 - **小世界、本地文件夹、组织架构与定时任务**：账本、里程碑、布局和个人资料变化；本地文件夹项目的状态与进度；组织架构被替换；定时任务变化、运行或跳过。
 - **错误**：HTTP 请求已经应答之后，后台调度失败。
 

@@ -13,6 +13,10 @@ fn yes() -> Confirmed {
     Confirmed::in_a_test(None)
 }
 
+fn yes_strike() -> ConfirmedStrikeOut {
+    ConfirmedStrikeOut::in_a_test()
+}
+
 fn to(report: &Report) -> Confirmed {
     assert!(report.seen.is_some(), "{report:?}");
     Confirmed::in_a_test(report.seen.clone())
@@ -521,7 +525,7 @@ async fn what_is_behind_a_link_that_leads_nowhere_is_not_said_to_be_gone() {
         assert_eq!(one.state, State::Left);
         assert!(one.note.as_ref().unwrap().contains("现在看不到它"), "{one:?}");
         assert!(level == "s1" || !place.trees.unused(None, vec![]).unread.is_empty(), "nobody looked there");
-        let kept = place.trees.strike_out(&dir, &yes()).await.unwrap_err();
+        let kept = place.trees.strike_out(&dir, &yes_strike()).await.unwrap_err();
         assert!(kept.contains("看不到文件夹还在不在"), "{kept}");
         let cleaned = place.trees.cleanup_session("s1", &yes()).await;
         assert!(cleaned.stay.len() == 1 && cleaned.stay[0].path.ends_with("s1"), "{cleaned:?}");
@@ -532,7 +536,7 @@ async fn what_is_behind_a_link_that_leads_nowhere_is_not_said_to_be_gone() {
         // Nor is it struck off as one that its conversation uses again.
         assert_eq!(find(&after_a_start(&place.trees, &["s1"]).await).state, if level == "s1" { State::Left } else { State::Used });
         fs::rename(drive.join("d"), drive.join("unplugged")).unwrap();
-        assert!(place.trees.strike_out(&dir, &yes()).await.unwrap_err().contains("看不到文件夹还在不在"));
+        assert!(place.trees.strike_out(&dir, &yes_strike()).await.unwrap_err().contains("看不到文件夹还在不在"));
         fs::rename(drive.join("unplugged"), drive.join("d")).unwrap();
     }
 }
@@ -567,7 +571,7 @@ async fn a_quarantined_folder_behind_a_link_that_leads_nowhere_stays_quarantined
         let report = look(&one.item()).await;
         assert!(report.seen.is_none() && report.unclear.iter().any(|why| why.contains("够不着")), "{report:?}");
         assert!(place.trees.remove(&one.item(), &yes()).await.is_err() && place.trees.remove(&place.item(&dir), &yes()).await.is_err());
-        let kept = place.trees.strike_out(&one.path, &yes()).await.unwrap_err();
+        let kept = place.trees.strike_out(&one.path, &yes_strike()).await.unwrap_err();
         assert!(kept.contains("看不到文件夹还在不在"), "{kept}");
         fs::rename(volumes.join("unplugged"), volumes.join("usb")).unwrap();
         // It is as it was, and what was said while it was away is said no more.
@@ -604,7 +608,7 @@ async fn a_folder_struck_off_while_its_registration_may_be_there_stays_quarantin
         for _ in 0..2 {
             let one = after_a_start(&place.trees, &[]).await.remove(0);
             assert_eq!((one.state, one.still_registered), (State::Gone, true));
-            let rest = place.trees.strike_out(&dir, &yes()).await.unwrap().unwrap();
+            let rest = place.trees.strike_out(&dir, &yes_strike()).await.unwrap().unwrap();
             assert!(rest.contains("还在隔离清单里") && rest.contains("盘没有接上"), "{rest}");
             assert!(place.trees.is_quarantined(&dir).await);
         }
@@ -619,7 +623,7 @@ async fn a_folder_struck_off_while_its_registration_may_be_there_stays_quarantin
         fs::remove_dir_all(&dir).unwrap();
         run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
         after_a_start(&place.trees, &[]).await;
-        assert_eq!(place.trees.strike_out(&dir, &yes()).await, Ok(None));
+        assert_eq!(place.trees.strike_out(&dir, &yes_strike()).await, Ok(None));
         assert!(!place.trees.is_quarantined(&dir).await);
     }
 }
@@ -855,7 +859,7 @@ async fn a_registration_without_its_folder_is_left_over() {
     assert!(one.still_registered && one.note.as_ref().unwrap().contains("登记可能还留着（"), "{one:?}");
     assert!(!nothing());
     fs::rename(&away, &*place.ws).unwrap();
-    let rest = place.trees.strike_out(&dir, &yes()).await.unwrap().unwrap();
+    let rest = place.trees.strike_out(&dir, &yes_strike()).await.unwrap().unwrap();
     assert!(rest.contains("登记还留着") && rest.contains("不再提醒"), "{rest}");
     assert!(place.registered("t1").await);
     // The user took it away: nothing is left, and nothing has to be told.
@@ -867,7 +871,7 @@ async fn a_registration_without_its_folder_is_left_over() {
     let one = twice(after_a_start(&place.trees, &[]).await);
     assert_eq!((one.state, one.still_registered), (State::Gone, false), "{one:?}");
     assert!(one.note.unwrap().ends_with("不是程序删完的") && nothing());
-    assert_eq!(place.trees.strike_out(&dir, &yes()).await, Ok(None));
+    assert_eq!(place.trees.strike_out(&dir, &yes_strike()).await, Ok(None));
     // It went since the last start, and then its registration did.
     for pruned in [false, true] {
         let dir = place.dir("t4").await;
@@ -876,7 +880,7 @@ async fn a_registration_without_its_folder_is_left_over() {
         if pruned {
             run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
         }
-        let rest = place.trees.strike_out(&dir, &yes()).await.unwrap();
+        let rest = place.trees.strike_out(&dir, &yes_strike()).await.unwrap();
         assert_eq!(rest.is_some_and(|rest| rest.contains("登记还留着")), !pruned);
         run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
         run(&place.ws, &["branch", "-D", "agentoffice/t4"]).await;
@@ -1029,10 +1033,10 @@ async fn an_entry_is_struck_out_only_when_nothing_is_there() {
     let held = Outsider::start(&dir);
     place.trees.remove(&place.item(&dir), &yes()).await.unwrap_err();
     drop(held);
-    assert!(place.trees.strike_out(&dir, &yes()).await.unwrap_err().contains("文件夹还在"));
+    assert!(place.trees.strike_out(&dir, &yes_strike()).await.unwrap_err().contains("文件夹还在"));
     let aside = dir.with_file_name("t1.af-probe-1-0");
     fs::rename(&dir, &aside).unwrap();
-    assert!(place.trees.strike_out(&dir, &yes()).await.unwrap_err().contains("现在叫 t1.af-probe-1-0"));
+    assert!(place.trees.strike_out(&dir, &yes_strike()).await.unwrap_err().contains("现在叫 t1.af-probe-1-0"));
     fs::rename(&aside, &dir).unwrap();
     place.trees.remove(&place.item(&other), &yes()).await.unwrap();
     assert_eq!(one(&place), 2);
@@ -1045,17 +1049,17 @@ async fn an_entry_is_struck_out_only_when_nothing_is_there() {
         (one.state, one.run) = (State::Removing, Some(run));
     };
     list.change(busy).unwrap();
-    assert!(place.trees.strike_out(&other, &yes()).await.unwrap_err().contains("正在删它"));
+    assert!(place.trees.strike_out(&other, &yes_strike()).await.unwrap_err().contains("正在删它"));
     drop(at_it);
     let before = contents(place.trees.base());
     crate::logging::taken_for_test();
-    assert_eq!(place.trees.strike_out(&other, &yes()).await, Ok(None));
+    assert_eq!(place.trees.strike_out(&other, &yes_strike()).await, Ok(None));
     assert!(crate::logging::taken_for_test().iter().any(|line| line["message"].as_str().unwrap().contains("划掉了一条")));
     assert!(one(&place) == 1 && contents(place.trees.base()) == before);
-    assert!(place.trees.strike_out(&other, &yes()).await.unwrap_err().contains("没有这一条"));
+    assert!(place.trees.strike_out(&other, &yes_strike()).await.unwrap_err().contains("没有这一条"));
     // One whose conversation is there again is no leftover, though its folder is there.
     list.change(|all| all[0].state = State::Used).unwrap();
-    place.trees.strike_out(&dir, &yes()).await.unwrap();
+    place.trees.strike_out(&dir, &yes_strike()).await.unwrap();
     assert!(one(&place) == 0 && dir.exists());
 }
 
@@ -1070,15 +1074,15 @@ async fn striking_out_says_what_stays() {
     fs::remove_file(two.join(".git")).unwrap();
     assert!(place.trees.remove(&Item { path: two.clone(), repository: None, registration: None }, &yes()).await.unwrap().is_some());
     assert_eq!(after_a_start(&place.trees, &[]).await.len(), 2);
-    let rest = place.trees.strike_out(&two, &yes()).await.unwrap().unwrap();
+    let rest = place.trees.strike_out(&two, &yes_strike()).await.unwrap().unwrap();
     assert!(rest.contains("登记还留着") && rest.contains("不再提醒") && place.registered("t2").await, "{rest}");
     // The quarantine list brings it back as long as the project knows it.
-    let rest = place.trees.strike_out(&quarantined, &yes()).await.unwrap().unwrap();
+    let rest = place.trees.strike_out(&quarantined, &yes_strike()).await.unwrap().unwrap();
     assert!(rest.contains("登记还留着") && rest.contains("还在隔离清单里") && !rest.contains("不再提醒"), "{rest}");
     assert!(place.trees.is_quarantined(&quarantined).await && place.registered("t1").await);
     run(&place.ws, &["worktree", "prune", "--expire", "now"]).await;
     assert_eq!(after_a_start(&place.trees, &[]).await.len(), 1);
-    assert_eq!(place.trees.strike_out(&quarantined, &yes()).await, Ok(None));
+    assert_eq!(place.trees.strike_out(&quarantined, &yes_strike()).await, Ok(None));
     assert!(!place.trees.is_quarantined(&quarantined).await);
     assert_eq!(after_a_start(&place.trees, &[]).await, vec![]);
 }
@@ -1246,4 +1250,69 @@ async fn a_deleted_local_copy_settles_on_recheck() {
     let one = entry(&place, &dir);
     assert_eq!((one.state, one.still_registered, one.registration.as_ref()), (State::Removed, false, None), "{one:?}");
     assert!(one.note.as_deref().is_some_and(|n| n.contains("后来也没了")), "{one:?}");
+}
+
+/// A candidate folder (`<temp>/agentoffice-run-*/checkout`) whose previous removal stopped halfway at
+/// `checkout.deleting` must still be removable after a fresh look.
+#[tokio::test]
+async fn a_half_deleted_candidate_can_be_looked_at_and_removed() {
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let place = Place::new("wr-cand-half").await;
+    let scratch = std::env::temp_dir().join(format!("agentoffice-run-wp1ui2a-half-{}", crate::util::uuid_prefix(12)));
+    let _cleanup = Cleanup(scratch.clone());
+    fs::create_dir_all(&scratch).unwrap();
+    let checkout = scratch.join("checkout");
+    let going = scratch.join(format!("checkout{GOING}"));
+    run(&place.ws, &["worktree", "add", "--detach", &checkout.to_string_lossy(), "HEAD"]).await;
+    fs::write(checkout.join("left.txt"), "halfway\n").unwrap();
+    fs::rename(&checkout, &going).unwrap();
+
+    // Put the half-deleted candidate on the leftover list, just as an interrupted removal leaves it.
+    let list = place.trees.list_of_leftovers();
+    list.change_aside({
+        let checkout = checkout.clone();
+        let going = going.clone();
+        let ws = place.ws.to_path_buf();
+        move |all| {
+            all.push(Leftover {
+                path: checkout,
+                now_at: Some(going),
+                session: None,
+                thread: None,
+                repository: Some(ws),
+                why: "候选目录上次删到一半停下了".into(),
+                found_at: 1,
+                state: State::Half,
+                note: Some("没有删干净".into()),
+                confirmed_at: Some(1),
+                run: None,
+                touched: true,
+                still_registered: false,
+                registration: None,
+            });
+        }
+    })
+    .await
+    .unwrap();
+
+    let one = entry(&place, &checkout);
+    let item = one.item();
+    assert_eq!(item.path, going);
+    let report = look(&item).await;
+    assert!(report.seen.is_some(), "{report:?}");
+    assert!(report.files.is_some_and(|n| n >= 2), "{report:?}");
+    assert!(report.bytes.is_some_and(|b| b >= 8), "{report:?}");
+
+    let rest = place.trees.remove(&item, &to(&report)).await.unwrap();
+    assert!(rest.is_none(), "{rest:?}");
+    assert!(!going.exists(), "checkout.deleting should be removed");
+    assert!(!scratch.exists(), "empty scratch parent should be removed");
+    let after = entry(&place, &checkout);
+    assert_eq!((after.state, after.now_at, after.touched, after.still_registered), (State::Removed, None, false, false));
 }

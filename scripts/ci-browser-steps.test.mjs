@@ -34,7 +34,10 @@ const CHECKS = {
     ['verify-plugins-browser', 'verify-flow/plugins'],
     ['verify-schedule-browser', 'verify-flow/schedule'],
   ]],
-  'verify-consent-browser': [30, [['verify-consent-browser', 'verify-consent/rust']]],
+  'verify-consent-browser': [30, [
+    ['verify-consent-browser', 'verify-consent/rust'],
+    ['verify-leftovers-browser', 'verify-consent/leftovers'],
+  ]],
   'verify-world-browser': [30, [['verify-world-browser', 'verify-world/rust']]],
   'verify-shop-browser': [30, [['verify-shop-browser', 'verify-shop/rust']]],
   'verify-view-browser': [30, [

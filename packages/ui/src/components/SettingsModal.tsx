@@ -6,6 +6,7 @@ import { Dialog } from './Dialog';
 import { tabList } from './tabList.ts';
 import { UI_TERMS } from './uiNames';
 import {
+  AlertTriangle,
   Bot,
   FlaskConical,
   BarChart3,
@@ -16,6 +17,7 @@ import {
   Folder,
   Building2,
   Layers,
+  Loader2,
   MessageSquareText,
   Monitor,
   Moon,
@@ -46,6 +48,7 @@ import {
   type ThemeMode,
   useOfficeStore,
 } from '../store/useOfficeStore';
+import { useWorktreeLeftovers } from '../store/worktreeLeftovers';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
 import { CliInstallButton } from './CliInstallButton';
 import { CliCommandLine } from './CliCommandLine';
@@ -65,6 +68,7 @@ import { UpdateTab } from './UpdateTab';
 import { LeftoverCopies } from './LeftoverCopies';
 import { LocalFoldersTab } from './LocalFoldersTab';
 import { useLocalFolders } from '../localFolder';
+import { WorktreeLeftoversPanel, worktreeLeftoversReminder } from './WorktreeLeftoversPanel';
 
 // ============================================================================
 // Tab 1: 模型与 API（大厂一键预设 + 渐进披露：卡片一览 + 按需展开表单）
@@ -1597,7 +1601,7 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   },
   update: {
     title: '关于与更新',
-    subtitle: '当前版本、更新方式，以及没有项目在用的内部副本',
+    subtitle: '当前版本、更新方式，以及留下的内部副本和成员工作目录',
   },
   org: {
     title: '组织架构',
@@ -1631,6 +1635,16 @@ export const SettingsModal: React.FC = () => {
   const setThemeMode = useOfficeStore((s) => s.setThemeMode);
   const worldAvailable = useWorldAvailable();
   const navGroups = NAV_GROUPS.filter((group) => worldAvailable || !group.requiresWorld);
+  const worktreeLeftovers = useWorktreeLeftovers((s) => s.data);
+  const refreshWorktreeLeftovers = useWorktreeLeftovers((s) => s.refresh);
+  const setWorktreeLeftovers = useWorktreeLeftovers((s) => s.setData);
+
+  useEffect(() => {
+    if (!open) return;
+    void refreshWorktreeLeftovers();
+  }, [open, refreshWorktreeLeftovers]);
+
+  const updateReminder = useMemo(() => worktreeLeftoversReminder(worktreeLeftovers), [worktreeLeftovers]);
 
   const tabCounts: Partial<Record<SettingsTab, string>> = useMemo(() => {
     const installedCli = cliStore.filter((c) => c.installed).length;
@@ -1702,6 +1716,20 @@ export const SettingsModal: React.FC = () => {
                             {countBadge && (
                               <span className="text-ao-caption font-mono-tabular text-ao-muted shrink-0">
                                 {countBadge}
+                              </span>
+                            )}
+                            {item.key === 'update' && updateReminder && (
+                              <span
+                                data-testid="settings-tab-update-reminder"
+                                data-icon={updateReminder.icon === 'loader' ? 'Loader2' : 'AlertTriangle'}
+                                className="inline-flex items-center gap-1 text-ao-caption text-ao-primary shrink-0"
+                              >
+                                {updateReminder.icon === 'loader' ? (
+                                  <Loader2 className="w-3 h-3 shrink-0 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                )}
+                                <span>{updateReminder.label}</span>
                               </span>
                             )}
                           </button>
@@ -1787,7 +1815,16 @@ export const SettingsModal: React.FC = () => {
                 {activeTab === 'org' && <OrgSettingsTab />}
                 {activeTab === 'worldOffice' && <WorldSettingsTab />}
                 {activeTab === 'cli' && <CliStoreTab />}
-                {activeTab === 'update' && <><UpdateTab /><LeftoverCopies /></>}
+                {activeTab === 'update' && (
+                  <>
+                    <UpdateTab />
+                    <LeftoverCopies />
+                    <WorktreeLeftoversPanel
+                      initialData={worktreeLeftovers ?? undefined}
+                      onData={setWorktreeLeftovers}
+                    />
+                  </>
+                )}
               </div>
             </div>
     </Dialog>

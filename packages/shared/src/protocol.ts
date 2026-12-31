@@ -28,6 +28,7 @@ import type { WorldServerEvent } from './world.js';
 import type { LocalCopyProgressEvent, LocalProjectServerEvent } from './local-projects.js';
 import type { OrgServerEvent } from './org.js';
 import type { ScheduleServerEvent } from './schedule.js';
+import type { WorktreeLeftoversServerEvent } from './worktree-leftovers.js';
 
 export type { PlanStatus };
 
@@ -563,7 +564,9 @@ export type WsServerEvent =
   /** The organization (org.ts). */
   | OrgServerEvent
   /** Scheduled tasks (schedule.ts). */
-  | ScheduleServerEvent;
+  | ScheduleServerEvent
+  /** Leftover member work-tree list changed (worktree-leftovers.ts). */
+  | WorktreeLeftoversServerEvent;
 
 /**
  * 前端发送至服务端的 WebSocket 指令联合类型

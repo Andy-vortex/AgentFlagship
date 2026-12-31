@@ -755,6 +755,68 @@ async fn nothing_is_done_once_the_program_is_ending() {
     assert_eq!(state.db.closed_call_count(), 0);
 }
 
+#[tokio::test]
+async fn a_start_broadcasts_updated_on_success_and_failure_after_disk() {
+    let at = started("wu-signal").await;
+    let dir = at.member("gone", "t1").await;
+    let list_of = at.trees.list_of_leftovers();
+
+    // Success case: receive signal live and immediately read the list from disk.
+    let state = test_state(&at.data);
+    let mut rx = state.hub.tap_for_test();
+    let list_check = list_of.clone();
+    let dir_check = dir.clone();
+    let watcher = tokio::spawn(async move {
+        let mut saw_done = false;
+        let mut count = 0usize;
+        while let Some(ev) = rx.recv().await {
+            if ev["type"] == "WORKTREE_LEFTOVERS_UPDATED" {
+                assert_eq!(ev, json!({ "type": "WORKTREE_LEFTOVERS_UPDATED" }));
+                count += 1;
+                let snap = list_check.read();
+                let entries = match &snap {
+                    Listed::Done { entries, .. } => {
+                        saw_done = true;
+                        entries
+                    }
+                    Listed::NotYet { entries } | Listed::NotUpdated { entries, .. } => entries,
+                };
+                assert!(
+                    entries.iter().any(|one| path_key(&one.path) == path_key(&dir_check)),
+                    "signal arrived before entry was persisted: {snap:?}"
+                );
+            }
+        }
+        (count, saw_done)
+    });
+    list_on_start(&state, at.trees.clone(), tokio::spawn(async { Ok(vec![]) })).await.unwrap();
+    state.db.close();
+    drop(state);
+    let (count, saw_done) = watcher.await.unwrap();
+    assert!(count >= 1 && saw_done, "expected WORKTREE_LEFTOVERS_UPDATED after Done, got count={count} saw_done={saw_done}");
+
+    // Failure case: elsewhere fails -> NotUpdated still broadcasts WORKTREE_LEFTOVERS_UPDATED.
+    let state_fail = test_state(&at.data);
+    let mut rx_fail = state_fail.hub.tap_for_test();
+    let list_check_fail = list_of.clone();
+    let watcher_fail = tokio::spawn(async move {
+        let mut saw_not_updated = false;
+        while let Some(ev) = rx_fail.recv().await {
+            if ev["type"] == "WORKTREE_LEFTOVERS_UPDATED" {
+                assert_eq!(ev, json!({ "type": "WORKTREE_LEFTOVERS_UPDATED" }));
+                if matches!(list_check_fail.read(), Listed::NotUpdated { .. }) {
+                    saw_not_updated = true;
+                }
+            }
+        }
+        saw_not_updated
+    });
+    list_on_start(&state_fail, at.trees.clone(), tokio::spawn(async { Err("temp unavailable".into()) })).await.unwrap();
+    state_fail.db.close();
+    drop(state_fail);
+    assert!(watcher_fail.await.unwrap(), "expected WORKTREE_LEFTOVERS_UPDATED after failed start scan (NotUpdated)");
+}
+
 /// How long a start takes with many of them: `cargo test … -- --ignored a_start_with_many --nocapture`.
 #[tokio::test]
 #[ignore]

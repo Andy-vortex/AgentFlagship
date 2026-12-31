@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, Weak, mpsc};
 use std::time::Duration;
 use std::{fs, io, thread};
 
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::leftovers::{Whereabouts, has_registration, is_there, whereabouts};
+use crate::server::Hub;
 use crate::{fsutil, logging, util};
 
 pub const FILE: &str = "worktree-leftovers.json";
@@ -31,6 +32,8 @@ pub(super) const STRAY: &str = "不是程序放在这里的文件，没法确认
 pub(super) const UNSEEN: &str = "现在看不到它：";
 /// How the look of this start ended, by list: when it was done, or why the list is not up to date.
 static CHECKED: Mutex<BTreeMap<PathBuf, Result<i64, String>>> = Mutex::new(BTreeMap::new());
+/// Event hubs listening for changes to each list file, so any write or completed check broadcasts once through one gate.
+static LISTENERS: Mutex<BTreeMap<PathBuf, Vec<Weak<Hub>>>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -103,12 +106,16 @@ impl Listed {
     /// Whether it was sure at that look that nothing is left over: no folder, and no registration of one.
     #[cfg_attr(not(test), allow(dead_code))] // For the window that offers to delete leftovers (WP1-UI).
     pub fn nothing(&self) -> bool {
-        let over = |one: &Leftover| one.still_registered || !matches!(one.state, State::Gone | State::Used | State::Removed);
-        matches!(self, Listed::Done { entries, .. } if !entries.iter().any(over))
+        matches!(self, Listed::Done { entries, .. } if !entries.iter().any(Leftover::still_over))
     }
 }
 
 impl Leftover {
+    /// Whether this entry still counts as a leftover: a folder may remain, or its registration in the project may.
+    pub fn still_over(&self) -> bool {
+        self.still_registered || !matches!(self.state, State::Gone | State::Used | State::Removed)
+    }
+
     /// Where the folder is now.
     pub fn place(&self) -> &Path {
         self.now_at.as_deref().unwrap_or(&self.path)
@@ -228,13 +235,56 @@ impl List {
         }
     }
 
+    /// Registers `hub` to receive `WORKTREE_LEFTOVERS_UPDATED` whenever this list is written or its start check finishes.
+    pub(crate) fn bind_hub(&self, hub: &Arc<Hub>) {
+        let mut map = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = map.entry(self.0.clone()).or_default();
+        entry.retain(|weak| weak.strong_count() > 0);
+        let weak = Arc::downgrade(hub);
+        if !entry.iter().any(|existing| Weak::ptr_eq(existing, &weak)) {
+            entry.push(weak);
+        }
+    }
+
+    fn notify_updated(&self) {
+        let hubs: Vec<Arc<Hub>> = {
+            let mut map = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(list) = map.get_mut(&self.0) else { return };
+            let mut live = Vec::with_capacity(list.len());
+            list.retain(|weak| match weak.upgrade() {
+                Some(hub) => {
+                    live.push(hub);
+                    true
+                }
+                None => false,
+            });
+            if list.is_empty() {
+                map.remove(&self.0);
+            }
+            live
+        };
+        if hubs.is_empty() {
+            return;
+        }
+        let event = json!({ "type": "WORKTREE_LEFTOVERS_UPDATED" });
+        for hub in hubs {
+            hub.broadcast(&event);
+        }
+    }
+
     /// Puts down for [`List::read`] how the look of this start ended; `None` when it begins.
     pub(super) fn checked(&self, how: Option<Result<i64, String>>) {
-        let mut all = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
-        match how {
-            Some(how) => all.insert(self.0.clone(), how),
-            None => all.remove(&self.0),
-        };
+        let finished = how.is_some();
+        {
+            let mut all = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+            match how {
+                Some(how) => all.insert(self.0.clone(), how),
+                None => all.remove(&self.0),
+            };
+        }
+        if finished {
+            self.notify_updated();
+        }
     }
 
     /// What is on it, whether or not this start has looked already. `Err`: it cannot be read, which is not empty.
@@ -326,19 +376,26 @@ impl List {
 
     /// Lets `change` edit the list and writes it when something is different. One at a time, over all programs.
     pub(super) fn change<T>(&self, change: impl FnOnce(&mut Vec<Leftover>) -> T) -> Result<T, String> {
-        let _turn = self.turn()?;
-        let before = self.load().map_err(Unread::why)?;
-        let mut all = before.clone().unwrap_or_default();
-        let answer = change(&mut all);
-        // An empty one is written too: that there is none does not say that nothing was found.
-        if before.as_ref() != Some(&all) {
-            self.save(&all).map_err(|e| format!("写不进去：{e}"))?;
+        let (answer, wrote) = {
+            let _turn = self.turn()?;
+            let before = self.load().map_err(Unread::why)?;
+            let mut all = before.clone().unwrap_or_default();
+            let answer = change(&mut all);
+            // An empty one is written too: that there is none does not say that nothing was found.
+            let changed = before.as_ref() != Some(&all);
+            if changed {
+                self.save(&all).map_err(|e| format!("写不进去：{e}"))?;
+            }
+            (answer, changed)
+        };
+        if wrote {
+            self.notify_updated();
         }
         Ok(answer)
     }
 
     /// The lists that were put aside. What was on them, like a registration that is there still, may be on no other.
-    pub(super) fn aside(&self) -> io::Result<Vec<PathBuf>> {
+    pub fn aside(&self) -> io::Result<Vec<PathBuf>> {
         let begin = format!("{}.broken-", self.0.file_stem().unwrap_or_default().to_string_lossy());
         let mut found = Vec::new();
         for entry in fs::read_dir(self.0.parent().unwrap_or(Path::new(".")))? {
@@ -367,10 +424,16 @@ impl List {
 
     /// A file that is no list is put aside under another name, which is returned, so that there can be one again.
     pub(super) fn set_broken_aside(&self) -> Option<(PathBuf, String)> {
-        let _turn = self.turn().ok()?;
-        let Err(Unread::Broken(why)) = self.load() else { return None };
-        let aside = self.0.with_extension(format!("broken-{}.json", util::now_ms()));
-        fs::rename(&self.0, &aside).ok().map(|()| (aside, why))
+        let moved = {
+            let _turn = self.turn().ok()?;
+            let Err(Unread::Broken(why)) = self.load() else { return None };
+            let aside = self.0.with_extension(format!("broken-{}.json", util::now_ms()));
+            fs::rename(&self.0, &aside).ok().map(|()| (aside, why))
+        };
+        if moved.is_some() {
+            self.notify_updated();
+        }
+        moved
     }
 }
 
