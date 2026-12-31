@@ -8,6 +8,7 @@ import React from 'react';
 import type { DeliveryReason } from '@agent-office/shared';
 import { deskSignals } from '../src/utils/deskSignals.ts';
 import { User, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { installFakeClock } from './fixtures/fakeClock.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 Object.defineProperty(globalThis, 'localStorage', {
@@ -66,18 +67,24 @@ test('every review that ended without a result keeps the way to start again; oth
 });
 
 test('the way back puts the instruction into the message box and sends nothing', async () => {
-  useOfficeStore.setState({
-    activeSession: { id: 's' }, history: null,
-    messages: [{ id: 'm1', sessionId: 's', type: 'USER_TEXT', content: '改一下说明' }, { id: 'm2', sessionId: 's', type: 'PLAN_APPROVAL_CARD', content: '', planPayload: { runId: 'r', originMessageId: 'm1' } }],
-  });
-  const texts: string[] = [];
-  const take = (event: Event) => { texts.push((event as CustomEvent).detail.text); };
-  Object.assign(globalThis, { requestAnimationFrame: (go: () => void) => setTimeout(go, 0) });
+  const clock = installFakeClock();
   const { dispatchEvent } = window as unknown as Window;
-  Object.assign(window, { dispatchEvent: (event: Event) => (event.type === 'ao:insert-composer-text' ? (take(event), true) : dispatchEvent.call(window, event)) });
-  const shown = await card('REVIEW_GIT_SILENT');
-  await new User().mouse(shown.querySelectorAll('button').find(b => b.textContent === AGAIN)!);
-  await settle();
-  await new Promise(done => setTimeout(done, 20));
-  assert.deepEqual(texts, ['改一下说明']);
+  try {
+    useOfficeStore.setState({
+      activeSession: { id: 's' }, history: null,
+      messages: [{ id: 'm1', sessionId: 's', type: 'USER_TEXT', content: '改一下说明' }, { id: 'm2', sessionId: 's', type: 'PLAN_APPROVAL_CARD', content: '', planPayload: { runId: 'r', originMessageId: 'm1' } }],
+    });
+    const texts: string[] = [];
+    const take = (event: Event) => { texts.push((event as CustomEvent).detail.text); };
+    Object.assign(window, { dispatchEvent: (event: Event) => (event.type === 'ao:insert-composer-text' ? (take(event), true) : dispatchEvent.call(window, event)) });
+    app.render(React.createElement(DeliveryCard, { key: opened++, item: receipt('REVIEW_GIT_SILENT') }));
+    await clock.flush();
+    const shown = document.querySelector('[data-testid="delivery-card"]')!;
+    await new User(clock.flush).mouse(shown.querySelectorAll('button').find(b => b.textContent === AGAIN)!);
+    await clock.flush();
+    assert.deepEqual(texts, ['改一下说明']);
+  } finally {
+    Object.assign(window, { dispatchEvent });
+    clock.restore();
+  }
 });

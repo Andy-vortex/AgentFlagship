@@ -1,13 +1,18 @@
 // The office's layout in the store: merging by revision, the queue of changes (one at a time, the newest of a piece,
 // retries, refusals, a layout changed elsewhere), and another world dropping what waits.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { after, afterEach, test } from 'node:test';
 import type { WorldLayout, WorldLayoutResponse, WorldSnapshot } from '@agent-office/shared';
 import { createHttpWorldAdapter, setWorldAdapter, type WorldApiError, type WorldResult } from '../src/world/api.ts';
 import { createFixtureWorld } from '../src/world/fixture.ts';
-import { createLayoutQueue, replayLayout, type LayoutChange, type LayoutSaveState } from '../src/world/layoutQueue.ts';
+import { createLayoutQueue, LAYOUT_RETRY_MS, replayLayout, type LayoutChange, type LayoutSaveState } from '../src/world/layoutQueue.ts';
 import { applySnapshot, applyWorldEvent, initialWorldData, selectLayout } from '../src/world/model.ts';
 import { useWorldStore } from '../src/world/store.ts';
+import { installFakeClock } from './fixtures/fakeClock.ts';
+
+const clock = installFakeClock();
+afterEach(() => clock.reset());
+after(() => clock.restore());
 
 const store = () => useWorldStore.getState();
 const layout = (revision: number, over: Partial<WorldLayout> = {}): WorldLayout => ({ level: 0, placements: [], decor: {}, revision, ...over });
@@ -88,7 +93,9 @@ test('layout queue: no answer keeps the change and retries by itself a few times
   const outcome = k.q.commit(place('p', 1));
   await k.refuse({ kind: 'network', message: 'down' });
   assert.deepEqual([k.state().failed, k.state().retrying, k.state().changes.length], [true, true, 1]);
-  while (k.sent.length < 2) await new Promise((r) => setTimeout(r, 1));
+  assert.equal(k.sent.length, 1);
+  await clock.advance(1);
+  assert.equal(k.sent.length, 2);
   await k.refuse({ kind: 'http', status: 503, message: 'busy' });
   assert.deepEqual([k.state().failed, k.state().retrying, k.state().changes.length], [true, false, 1], 'the automatic tries are used up');
   assert.equal(k.sent.length, 2);
@@ -123,7 +130,9 @@ test('layout queue: no answer: the world is read again and what it says counts',
     const last = c.q.commit(place('p', 1));
     await c.refuse(lost);
     assert.deepEqual([c.state().failed, c.state().checked, c.state().changes.length], [true, reads || undefined, 1]);
-    while (c.sent.length < 2) await new Promise((r) => setTimeout(r, 1));
+    assert.equal(c.sent.length, 1);
+    await clock.advance(1);
+    assert.equal(c.sent.length, 2);
     await c.ok();
     assert.deepEqual([await last, c.state().checked], [{ ok: true }, undefined]);
   }
@@ -152,13 +161,15 @@ test('layout queue: 「再试一次」 starts a fresh round of automatic tries',
   const k = queue([1]);
   const outcome = k.q.commit(place('p', 1));
   await k.refuse({ kind: 'network', message: 'down' });
-  while (k.sent.length < 2) await new Promise((r) => setTimeout(r, 1));
+  await clock.advance(1);
+  assert.equal(k.sent.length, 2);
   await k.refuse({ kind: 'network', message: 'down' });
   assert.equal(k.state().retrying, false, 'used up');
   k.q.retry();
   await k.refuse({ kind: 'network', message: 'down' });
   assert.equal(k.state().retrying, true, 'and it goes on by itself again');
-  while (k.sent.length < 4) await new Promise((r) => setTimeout(r, 1));
+  await clock.advance(1);
+  assert.equal(k.sent.length, 4);
   await k.ok();
   assert.deepEqual(await outcome, { ok: true });
 });
@@ -376,17 +387,19 @@ test('layout store: a lost answer is asked again after a reconnect; nothing is p
   const placed = store().placeFurniture(plant, { col: 0, row: 10, rotation: 0 });
   let ended: unknown = null;
   void placed.then((outcome) => { ended = outcome; });
-  while (!store().layoutSave.failed && !ended) await new Promise((r) => setTimeout(r, 1));
+  await clock.flush();
   assert.deepEqual([store().layoutSave.failed, ended], [true, null], 'nobody can know yet');
   assert.equal(selectLayout(store())?.placements.length, 1);
   store().connectionChanged('disconnected');
   store().connectionChanged('connected');
   await store().load();
-  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); // well before the first automatic retry (2 s)
+  await clock.flush(); // virtual clock has not advanced at all (well before LAYOUT_RETRY_MS[0] = 2000 ms)
   assert.equal(store().layoutSave.failed, false);
   assert.deepEqual(ended, { ok: true });
   assert.equal(fx.snapshot().layout.revision, 1);
   assert.equal(store().layoutSave.retrying, false);
+  await clock.advance(LAYOUT_RETRY_MS[0]);
+  assert.equal(fx.snapshot().layout.revision, 1, 'no extra retry fires after reconnect settled it');
 });
 
 test('layout store: a lost answer is cleared up by reading the world again, without another request', async () => {
@@ -418,7 +431,8 @@ test('layout store: another world drops what waits for the old one', async () =>
   const plant = await buy('furniture.plant');
   fx.failNext('placeFurniture', 'before');
   const placed = store().placeFurniture(plant, { col: 0, row: 10, rotation: 0 });
-  while (!store().layoutSave.failed) await new Promise((r) => setTimeout(r, 1));
+  await clock.flush();
+  assert.equal(store().layoutSave.failed, true);
   const reset = createFixtureWorld({ seed: false, agents: ['a'], now: () => 2000 });
   setWorldAdapter(createHttpWorldAdapter(reset.fetch));
   await store().load();

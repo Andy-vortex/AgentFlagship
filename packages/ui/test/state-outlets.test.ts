@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
-import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { User, openMiniPage, type PageElement } from './fixtures/miniPage.ts';
+import { installFakeClock } from './fixtures/fakeClock.ts';
 import type { ShownStatus } from '../src/utils/shownStatus.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -39,6 +40,12 @@ Object.assign(document, {
   visibilityState: 'visible',
 });
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
+const clock = installFakeClock(1_000_000, { syncWindowTimers: true });
+const settle = () => clock.flush();
+/** Matches `runPlaces.ts` askForRuns() debounce (not exported). */
+const RUN_PLACE_DEBOUNCE_MS = 250;
+/** Matches `RunningWorkLine.tsx` SAY_AFTER_MS (not exported). */
+const RECEIPTS_HINT_DELAY_MS = 1000;
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
 class Observer { observe() {} unobserve() {} disconnect() {} }
 Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer, IntersectionObserver: Observer });
@@ -68,8 +75,8 @@ const find = (id: string) => document.querySelector(`[data-testid="${id}"]`);
 const text = (el: PageElement | null | undefined) => el?.textContent.trim() ?? null;
 let opened = 0;
 const show = async (what: React.FC<any>, props: object = {}) => { app.render(h(what, { key: opened++, ...props })); await settle(); };
-after(async () => { app.unmount(); await settle(); await vite.close(); });
-afterEach(async () => { app.render(null); await settle(); useOfficeStore.setState({ threads: [], agents: [], sessions: [], deliveries: [], messages: [], impactFocus: null, deliveryFocus: null }); });
+after(async () => { app.unmount(); await settle(); clock.restore(); await vite.close(); });
+afterEach(async () => { app.render(null); await settle(); useOfficeStore.setState({ threads: [], agents: [], sessions: [], deliveries: [], messages: [], impactFocus: null, deliveryFocus: null }); clock.reset(); });
 
 const crew = ['claude', 'codex', 'gemini'].map((id) => ({ id, name: id, displayName: id, kind: 'cli', installed: true, status: 'IDLE', isSupervisor: id === 'claude' }));
 const task = (id: string, agentId: string, status: string, more: object = {}) => ({
@@ -222,10 +229,14 @@ async function withKernel(what: (readings: Reading[], next: (n: number) => Promi
   const before = apiClient.getSession;
   const readings: Reading[] = [];
   apiClient.getSession = () => new Promise((done, broken) => {
-    const later = async (then: () => void) => { then(); await new Promise((ok) => setTimeout(ok, 20)); await settle(); };
+    const later = async (then: () => void) => { then(); await clock.flush(); };
     readings.push({ answer: (threads) => later(() => done({ threads })), fail: () => later(() => broken(new Error('没读到'))) });
   });
-  const next = async (n: number) => { for (let i = 0; i < 100 && readings.length < n; i++) await new Promise((ok) => setTimeout(ok, 20)); assert.equal(readings.length, n); return readings[n - 1]; };
+  const next = async (n: number) => {
+    await clock.advance(RUN_PLACE_DEBOUNCE_MS);
+    assert.equal(readings.length, n);
+    return readings[n - 1];
+  };
   try { await what(readings, next); } finally { apiClient.getSession = before; }
 }
 const quietly = { scheduleRecoveryRefresh() {} };
@@ -262,7 +273,7 @@ for (const [what, messages, threads, truth] of [
   assert.equal(runOf('活'), truth);
   await show(Flow2DView);
   assert.equal(find('run-not-known') === null, true);
-  await new Promise((ok) => setTimeout(ok, 300));
+  await clock.advance(10_000);
   assert.equal(readings.length, 1, 'read once');
 }));
 
@@ -273,7 +284,7 @@ test('its run is read once for all that come together, once more for what comes 
   told(bare('二', 'RUNNING'));
   const first = await next(1);
   told(bare('三', 'RUNNING'));
-  await new Promise((ok) => setTimeout(ok, 300));
+  await clock.advance(RUN_PLACE_DEBOUNCE_MS * 4);
   assert.equal(readings.length, 1, 'never two at a time');
   await first.answer([{ ...bare('一', 'PENDING'), runId: 'a' }, { ...bare('二', 'RUNNING'), runId: 'a' }]);
   assert.deepEqual(['一', '二', '三'].map(runOf), ['a', 'a', undefined]);
@@ -286,7 +297,7 @@ test('its run is read once for all that come together, once more for what comes 
   await second.answer([bare('三', 'RUNNING')]);
   assert.equal(text(find('run-not-known')), '有的活没读到属于哪一轮再读一次');
   told(bare('三', 'RUNNING', { latestLine: '又一行' }));
-  await new Promise((ok) => setTimeout(ok, 300));
+  await clock.advance(10_000);
   assert.equal(readings.length, 2);
   told(bare('三', 'DONE'));
   await (await next(3)).answer([bare('三', 'DONE')]);
@@ -321,29 +332,26 @@ test('its run cannot be read: that is said, with a way to read it again, and not
   assert.equal(find('read-runs-again') === null, true);
 }));
 
-test('a kernel that never answers: said after ten seconds, and what comes then is asked for all the same', (t) => withKernel(async (readings) => {
+test('a kernel that never answers: said after ten seconds, and what comes then is asked for all the same', () => withKernel(async (readings) => {
   set({ threads: [], more: quietly });
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  try {
-    const pass = async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 20; i++) await Promise.resolve(); };
-    const place = () => useOfficeStore.getState().threads.map((x: Task & { runPlace?: string }) => x.runPlace);
-    told(bare('活', 'RUNNING'));
-    await pass(249);
-    assert.equal(readings.length, 0, 'the tasks of a plan come one after the other');
-    await pass(1);
-    await pass(9_999);
-    assert.deepEqual([readings.length, place()], [1, ['asked']]);
-    await pass(1);
-    assert.deepEqual(place(), ['unread']);
-    told(bare('又', 'RUNNING'));
-    await pass(250);
-    assert.equal(readings.length, 2);
-    // Every line of output is told as well: nothing new to ask about.
-    for (const latestLine of ['一', '二', '三']) told(bare('又', 'RUNNING', { latestLine }));
-    await pass(250);
-    assert.equal(readings.length, 2);
-    await pass(10_000);
-  } finally { t.mock.timers.reset(); }
+  const pass = (ms: number) => clock.advance(ms);
+  const place = () => useOfficeStore.getState().threads.map((x: Task & { runPlace?: string }) => x.runPlace);
+  told(bare('活', 'RUNNING'));
+  await pass(249);
+  assert.equal(readings.length, 0, 'the tasks of a plan come one after the other');
+  await pass(1);
+  await pass(9_999);
+  assert.deepEqual([readings.length, place()], [1, ['asked']]);
+  await pass(1);
+  assert.deepEqual(place(), ['unread']);
+  told(bare('又', 'RUNNING'));
+  await pass(250);
+  assert.equal(readings.length, 2);
+  // Every line of output is told as well: nothing new to ask about.
+  for (const latestLine of ['一', '二', '三']) told(bare('又', 'RUNNING', { latestLine }));
+  await pass(250);
+  assert.equal(readings.length, 2);
+  await pass(10_000);
 }));
 
 test('what is read for one conversation is not put into another', () => withKernel(async (_, next) => {
@@ -400,7 +408,7 @@ test('the receipts are not read yet: that is said, and never that nothing waits;
   const waits = receipt({ reason: 'CHECK_PERMISSION', review: 'blocked', attention: true });
   const asked: { ok: (x: object) => void; no: (e: Error) => void }[] = [];
   apiClient.listRecoveries = () => new Promise((ok, no) => { asked.push({ ok, no }); });
-  const said = async () => { await show(Flow2DView); const footer = text(find('receipts-unread')) ?? null; await show(RunningWorkLine, { onShowPendingPlan() {}, onShowDelivery() {} }); await new Promise((r) => setTimeout(r, 1100)); await settle(); return [footer, text(all('p')[0]) ?? null]; };
+  const said = async () => { await show(Flow2DView); const footer = text(find('receipts-unread')) ?? null; await show(RunningWorkLine, { onShowPendingPlan() {}, onShowDelivery() {} }); await clock.advance(RECEIPTS_HINT_DELAY_MS); return [footer, text(all('p')[0]) ?? null]; };
   try {
     for (const plan of ['IDLE', 'EXECUTING']) {
       set({ plan, threads: done, more: { recoveriesKnown: false } });
@@ -439,6 +447,8 @@ test('the receipts are not read yet: a quick answer is not talked about, and the
       void useOfficeStore.getState().refreshRecoveries();
       await show(RunningWorkLine, { onShowPendingPlan() {}, onShowDelivery() {} });
       assert.equal(said(), null, 'nothing yet');
+      await clock.advance(RECEIPTS_HINT_DELAY_MS - 1);
+      assert.equal(said(), null, 'still nothing right before SAY_AFTER_MS');
       asked.at(-1)!.no(new Error('没读到'));
       await settle();
       assert.equal(said(), '眼下没有人在做；没读到有没有要你处理的');

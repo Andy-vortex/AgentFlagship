@@ -13,7 +13,7 @@ import { readIntents } from '../src/world/purchaseIntents.ts';
 const store = () => useWorldStore.getState();
 const ME = { kind: 'member' as const, agentId: 'claude' };
 const TREASURY = { kind: 'treasury' as const };
-const tick = (ms = 0) => new Promise(r => setTimeout(r, ms));
+const flush = async () => { for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r)); };
 type Fixture = ReturnType<typeof createFixtureWorld>;
 
 afterEach(() => { delete (globalThis as { sessionStorage?: unknown }).sessionStorage; });
@@ -27,13 +27,20 @@ test('N2: a snapshot taken before an equip landed does not undo it (probe-equip-
   let holdNext = false;
   let release: (() => void) | null = null;
   let gate = false;
+  let snapshotTaken!: () => void;
+  const snapshotTakenPromise = new Promise<void>((r) => { snapshotTaken = r; });
+  let releaseSnapshot!: () => void;
+  let snapshotDelivered!: () => void;
+  const snapshotDeliveredPromise = new Promise<void>((r) => { snapshotDelivered = r; });
   const adapter: WorldAdapter = {
     ...http,
     async getWorld() {
       const r = await http.getWorld(); // taken now
       if (!holdNext) return r;
       holdNext = false;
-      await tick(30);                  // delivered late
+      snapshotTaken();
+      await new Promise<void>((res) => { releaseSnapshot = res; }); // delivered late, only after equip lands
+      setImmediate(snapshotDelivered);
       return r;
     },
     async equip(a, s, o) {
@@ -50,11 +57,13 @@ test('N2: a snapshot taken before an equip landed does not undo it (probe-equip-
   const b = store().equip('claude', 'face', gl.response.owned.id);
   holdNext = true;
   fx.failNext('equip', 'before');
-  await store().equip('claude', 'head', cap.response.owned.id); // refused: rereads (snapshot taken now, late)
-  await tick(5);
+  await store().equip('claude', 'head', cap.response.owned.id); // refused: rereads (snapshot taken now, held)
+  await snapshotTakenPromise;
   (release as unknown as () => void)();
   assert.ok((await b).ok);
-  await tick(60);
+  releaseSnapshot();
+  await snapshotDeliveredPromise;
+  await flush();
   assert.equal(store().members.claude.equipment.face?.itemId, 'apparel.face.glasses-round', 'the late snapshot kept the newer profile');
   assert.equal(fx.snapshot().members.find(m => m.agentId === 'claude')?.equipment.face?.itemId, 'apparel.face.glasses-round');
 });
@@ -89,7 +98,7 @@ test('N2: per member the higher revision wins; a different world (kernel reset) 
 
 // ---- N3 ----
 
-async function install(options: { events?: boolean } = {}): Promise<{ fx: Fixture; garble: () => void }> {
+async function install(options: { events?: boolean } = {}): Promise<{ fx: Fixture; garble: () => void; waitLedger: () => Promise<void> }> {
   store().reset();
   const fx = createFixtureWorld({ now: () => 1000 });
   fx.paySalaries('rich', Array.from({ length: 50 }, (_, i) => ({ taskId: 'r' + i, agentId: 'claude', baseTier: 3 as const })));
@@ -100,9 +109,26 @@ async function install(options: { events?: boolean } = {}): Promise<{ fx: Fixtur
     return res;
   };
   const http = createHttpWorldAdapter(fetch);
-  setWorldAdapter(options.events === false ? http : { ...http, subscribe: fx.subscribe });
+  const ledgerReads: Promise<unknown>[] = [];
+  const tracked: WorldAdapter = {
+    ...http,
+    getLedger(query) {
+      const pending = http.getLedger(query);
+      ledgerReads.push(pending);
+      return pending;
+    },
+  };
+  setWorldAdapter(options.events === false ? tracked : { ...tracked, subscribe: fx.subscribe });
   await store().load(); await store().loadCatalog();
-  return { fx, garble: () => { garbled = true; } };
+  return {
+    fx,
+    garble: () => { garbled = true; },
+    waitLedger: async () => {
+      assert.ok(ledgerReads.length > 0, 'background ledger reread must be triggered');
+      await Promise.all(ledgerReads);
+      await flush();
+    },
+  };
 }
 
 const plants = (fx: Fixture) => fx.snapshot().inventory.filter(o => o.itemId === 'furniture.plant').length;
@@ -119,11 +145,11 @@ test('N3: the live event already showed the lost purchase: it counts as bought, 
 });
 
 test('N3: without events, the reread ledger settles the intent and the shop hears it once (with the item for the banner)', async () => {
-  const { fx, garble } = await install({ events: false });
+  const { fx, garble, waitLedger } = await install({ events: false });
   garble();
   const first = await store().purchase('furniture.plant', TREASURY);
   assert.ok(!first.ok && first.unknown, 'unknown at first');
-  await tick(20);
+  await waitLedger();
   assert.equal(store().purchases[purchaseIntentKey('furniture.plant', TREASURY)], undefined, 'settled from the ledger');
   const last = store().lastPurchase;
   assert.ok(last && last.outcome.ok && last.outcome.confirmedLater, 'the shop is told it was bought');

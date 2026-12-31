@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { after, afterEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
-import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { User, openMiniPage, type PageElement } from './fixtures/miniPage.ts';
+import { installFakeClock } from './fixtures/fakeClock.ts';
 
 import type { MemberTone } from '../src/utils/memberState.ts';
 import type { ShownStatus } from '../src/utils/shownStatus.ts';
@@ -45,6 +46,8 @@ Object.assign(document, {
   visibilityState: 'visible',
 });
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
+const clock = installFakeClock(1_000_000, { intervals: true, syncWindowTimers: true });
+const settle = () => clock.flush();
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
 class Observer { observe() {} unobserve() {} disconnect() {} }
 Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer, IntersectionObserver: Observer });
@@ -117,7 +120,7 @@ async function inspector(more: object = {}) {
   await settle();
   sent = [];
 }
-after(async () => { app.unmount(); await settle(); await vite.close(); });
+after(async () => { app.unmount(); await settle(); clock.restore(); await vite.close(); });
 afterEach(async () => {
   held?.forEach((go) => go());
   held = null; listed = null; reply = { status: 200, body: {} }; clipboard = undefined; selected = [];
@@ -125,6 +128,7 @@ afterEach(async () => {
   app.render(null);
   await settle();
   useOfficeStore.setState({ errorBanner: null, errorDetail: null, previewAttachment: null, threads: [] });
+  clock.reset();
 });
 
 test('paused is what the kernel says, not what was pressed; the button resumes then, and the focus stays on it', async () => {
@@ -141,7 +145,10 @@ test('paused is what the kernel says, not what was pressed; the button resumes t
   await turn();
   none('member-paused');
   await told({ paused: true, pausedAt: Date.now() - 187_000 });
-  assert.match(tid('member-paused').textContent, /^已暂停 03:0[78]。它和它启动的程序都停着。.*恢复后才会读到；停着的时间不算进运行时限。$/);
+  assert.match(tid('member-paused').textContent, /^已暂停 03:07。它和它启动的程序都停着。.*恢复后才会读到；停着的时间不算进运行时限。$/);
+  assert.equal(tid('member-paused-for').textContent.trim(), '03:07');
+  await clock.advance(1000);
+  assert.equal(tid('member-paused-for').textContent.trim(), '03:08');
   // Only what is so: a file may still change by what was under way.
   assert.match(tid('member-paused').textContent, /不会再开始新的操作；暂停前已经交给系统的文件改动，可能还会落完/);
   assert.doesNotMatch(document.body.textContent, /文件不会再变|不会再改/);
