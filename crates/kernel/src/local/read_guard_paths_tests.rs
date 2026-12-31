@@ -775,3 +775,6 @@ async fn no_reader_full_path_approve_dispatch_writeback_unchanged() {
     integration.close(false).await.unwrap();
     f.end().await;
 }
+
+#[path = "acc_lkr1r_tests.rs"]
+mod acc_lkr1r_tests;
