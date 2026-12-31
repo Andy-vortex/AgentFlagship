@@ -239,9 +239,9 @@ export function Room({ plan, decor, sky, particles, desks, light, waitingCount, 
       <Floor plan={plan} footprint={dressing.footprint} palette={palette} decor={decor.floor} theme={theme} />
       <DecorLayer plan={plan} footprint={dressing.footprint} dressing={dressing} decor={decor} lamps={light.lamps} theme={theme} particles={particles} />
       <group ref={shellRef}>
-        <RoomShell plan={plan} footprint={dressing.footprint} taken={taken} />
+        <RoomShell plan={plan} footprint={dressing.footprint} taken={taken} dressing={furnished} />
         <DoorLeaf plan={plan} open={doorOpen} still={doorStill} />
-        <RoomWingsShell dressing={furnished} />
+        <RoomWingsShell dressing={furnished} skipSolid />
         <Facilities places={plan.facilities} />
       </group>
       <RoomWingsGlow dressing={furnished} lamps={light.lamps} />

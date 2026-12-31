@@ -409,18 +409,33 @@ function beanbag(a: Add, w: number, color: string): void {
   a.ball(0.02, [0, top + 0.19, -w * 0.34], WING.cream);
 }
 
+/** Shared nap-pod shell and blanket dimensions (in pod-local space) so tests check the exact rendered surfaces. */
+export const NAP_POD_SHELL = Object.freeze({
+  baseCenter: [0, 0.12, 0.05] as const,
+  baseRy: 0.3 * 0.48,
+  baseZTrim: 0.04,
+  hoodCenter: [0, 0.44, -0.1] as const,
+  hoodRy: 0.38,
+  hoodLean: 0.12,
+  blanketYOffset: 0.122,
+  blanketZFromFront: 0.16,
+  blanketThick: 0.04,
+  blanketDepth: 0.3,
+  blanketTilt: 0.12,
+});
+
 /** An open egg to lie back in: a round shell behind and above, a soft cushion inside, a small foot. */
 function napPod(a: Add, w: number, d: number, light: string, dark: string): void {
   const seat = SEAT_Y + 0.05;
   a.can(0.17, 0.22, 0.05, [0, 0.025, -0.02], C.wallCap, 11);
-  a.ball(0.3, [0, 0.12, 0.02], C.wallCap, [w / 0.6, 0.42, (d - 0.1) / 0.6]);
+  a.ball(0.3, NAP_POD_SHELL.baseCenter, C.wallCap, [w / 0.6, NAP_POD_SHELL.baseRy / 0.3, (d - NAP_POD_SHELL.baseZTrim) / 0.6]);
   a.box([w - 0.16, 0.07, d - 0.3], [0, seat - 0.01, 0.05], light, undefined, 0.03);
   a.box([w - 0.18, 0.1, 0.34], [0, seat + 0.1, -0.24], light, [0.95, 0, 0], 0.045);
   a.box([w - 0.28, 0.07, 0.13], [0, seat + 0.26, -0.34], WING.cream, [0.95, 0, 0], 0.033);
   // The hood behind and above, leaning a little over the sleeper.
-  a.hood([w / 2 - 0.03, 0.38, d / 2 - 0.12], [0, 0.44, -0.1], dark, light, 0.12);
-  // A blanket over the foot end.
-  a.box([w - 0.13, 0.03, 0.24], [0, seat + 0.035, d / 2 - 0.2], F.butter, [0.12, 0, 0], 0.013);
+  a.hood([w / 2 - 0.03, NAP_POD_SHELL.hoodRy, d / 2 - 0.12], NAP_POD_SHELL.hoodCenter, dark, light, NAP_POD_SHELL.hoodLean);
+  // A blanket draped over the foot end with room underneath for tucked legs and shoes.
+  a.box([w - 0.13, NAP_POD_SHELL.blanketThick, NAP_POD_SHELL.blanketDepth], [0, seat + NAP_POD_SHELL.blanketYOffset, d / 2 - NAP_POD_SHELL.blanketZFromFront], F.butter, [NAP_POD_SHELL.blanketTilt, 0, 0], 0.013);
 }
 
 function speaker(a: Add, w: number, d: number): void {

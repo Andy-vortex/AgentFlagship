@@ -17,6 +17,8 @@ export interface PersonHandle {
   pose?: () => 'sit' | 'stand';
   /** Lazy model-derived tight body bounds in group-local coordinates (logic/personPick.ts). */
   bodyBounds?: () => PersonBodyBounds | null;
+  /** Lightweight monotonic counter bumped whenever outfit, clip, rig, or cached bounds change. */
+  boundsVersion?: () => number;
 }
 
 export class SceneRuntime {
@@ -32,6 +34,8 @@ export class SceneRuntime {
   readonly traffic = new Traffic();
   /** Ids of things that move right now (walking people, camera moves, damping); true: gently, half the frames will do. */
   private readonly moving = new Map<string, boolean>();
+  /** Monotonic counter bumped whenever any movement flag is updated (even if it starts and stops between frames). */
+  private _motionVersion = 0;
   private readonly stirring = new Set<string>();
   private stirringListener: ((ids: ReadonlySet<string>) => void) | null = null;
   /** Turns the bench of the garden's swing (set by scene/Facilities.tsx, used by scene/SwingRide.tsx); null without one. */
@@ -65,8 +69,14 @@ export class SceneRuntime {
   }
 
   setMoving(id: string, on: boolean, gently = false): void {
+    const had = this.moving.has(id);
     if (on) this.moving.set(id, gently);
     else this.moving.delete(id);
+    if (on || had) this._motionVersion += 1;
+  }
+
+  get motionVersion(): number {
+    return this._motionVersion;
   }
 
   /** Somebody who would be asleep gets up or moves, or is at rest again (scene/acts.ts asleepInPicture). */

@@ -1184,7 +1184,7 @@ try {
   // Twelve people, three pets and rain, and the office at its fullest, both at the low rate whatever a picture costs here
   // (__AO_OFFICE3D_QUIET__): their pictures and draw calls are the same on every machine, only fewer on a slow one. Then
   // twelve people again as the machine would have it: without a graphics card the office has to come to rest.
-  const alone = { people: 12, renderer: frame.renderer, seen: null, hidden: null, fullest: null, fullestSmall: null, machine: null, mainThreadShare: null };
+  const alone = { people: 12, renderer: frame.renderer, seen: null, hidden: null, fullest: null, fullestSmall: null, fullestSmallLooking: null, machine: null, mainThreadShare: null };
   {
     const PETS_AND_RAIN = `window.__AO_OFFICE3D_TEAM__=${alone.people};window.__AO_OFFICE3D_PETS__=['orange-cat','corgi','shiba'];window.__AO_OFFICE3D_DECOR__={window:'decor.window-view.rain'};`;
     const open = async (name, init, more) => {
@@ -1228,6 +1228,20 @@ try {
       const { p, close } = await open('left alone at its fullest, with every small thing', `${FORCED}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;${EVERY_SMALL_THING}`,
         { world: crowded, org: everybodyPlaced().org });
       alone.fullestSmall = await scene('left alone at its fullest, with every small thing', () => p.evaluate(`(${watchPictureCalls})(window, 10000)`));
+      await close();
+    }
+    {
+      const crowded = await furnishedWorld(6, allIn({ ...worst.heaviest.near, ...HEAVY_GEAR }), {
+        pieces: 80, facilities: new Set(FACILITY_IDS), pets: HEAVY_PETS.map(p => p.key.replace(/\.default$/, '')),
+      });
+      const cellName = `left alone at its fullest, with every small thing${LOOKING}`;
+      const { p, close } = await open(cellName, `${FORCED}${CELEBRATE}window.__AO_OFFICE3D_TEAM__=${TEAM};window.__AO_OFFICE3D_LEVEL__=6;window.__AO_OFFICE3D_FACILITIES__=true;${EVERY_SMALL_THING}`,
+        { world: crowded, org: everybodyPlaced().org });
+      await waitFor('the shop button', () => p.evaluate('!!document.querySelector("[data-testid=office3d-shop-btn]")'), 30000);
+      await openShopAt(p, toLookAt);
+      await lookAt(p, toLookAt);
+      await p.evaluate('window.__AO_PERF_CELEBRATE__()');
+      alone.fullestSmallLooking = await scene(cellName, () => p.evaluate(`(${watchPictureCalls})(window, 10000)`));
       await close();
     }
     {
@@ -1280,6 +1294,9 @@ try {
   console.log(`    ${alone.people} people, 3 pets and rain: ${rate(alone.seen)}; main thread busy ${(alone.mainThreadShare * 100).toFixed(1)} % of the time${mark('left alone', 'WRONG')}`);
   console.log(`    at its fullest: ${rate(alone.fullest)}${mark('left alone at its fullest', 'WRONG')}`);
   console.log(`    at its fullest, with every small thing: ${alone.fullestSmall.pictures} pictures, max ${alone.fullestSmall.maxCalls} draw calls in a picture, over ${(alone.fullestSmall.ms / 1000).toFixed(1)} s${mark('left alone at its fullest, with every small thing', 'WRONG')}`);
+  if (alone.fullestSmallLooking) {
+    console.log(`    at its fullest, with every small thing, looking where the heaviest piece would stand: ${alone.fullestSmallLooking.pictures} pictures, max ${alone.fullestSmallLooking.maxCalls} draw calls in a picture, over ${(alone.fullestSmallLooking.ms / 1000).toFixed(1)} s${mark('left alone at its fullest, with every small thing, looking where the heaviest piece would stand', 'WRONG')}`);
+  }
   console.log(`    hidden: ${rate(alone.hidden)}${mark('left alone, hidden', 'WRONG')}`);
   console.log(`    on this machine: ${rate(alone.machine)}; the last picture took ${alone.machine.pictureMs ?? '?'} ms${mark('left alone on this machine', 'WRONG')}`);
   if (failures.length) {

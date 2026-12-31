@@ -282,9 +282,10 @@ function reportWithoutWays(pieces = 65) {
       seen: { mode: 'quiet', ms: 10000, frames: 600, pictures: 150, calls: 150 * 75 }, hidden: { mode: 'hidden', ms: 3000, frames: 180, pictures: 0, calls: 0 },
       fullest: { mode: 'quiet', ms: 10000, frames: 600, pictures: 80, calls: 80 * 150 },
       fullestSmall: { ms: 10000, frames: 600, pictures: 150, calls: 150 * 170, maxCalls: 172 },
+      fullestSmallLooking: { ms: 10000, frames: 600, pictures: 150, calls: 150 * 171, maxCalls: 173 },
       machine: { mode: 'quiet', ms: 5000, frames: 300, pictures: 75, calls: 75 * 75, pictureMs: 1.2 },
     },
-    pages: ['left alone', 'left alone at its fullest', 'left alone at its fullest, with every small thing', 'left alone on this machine', 'CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
+    pages: ['left alone', 'left alone at its fullest', 'left alone at its fullest, with every small thing', 'left alone at its fullest, with every small thing, looking where the heaviest piece would stand', 'left alone on this machine', 'CROWD', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching', 'worst cases', 'stand-in team'].map(name => ({ name, errors: [], blocked: [] })),
   };
 }
 // Written out a second time as well: the ways, how long each takes, and how long a frame takes on them.
@@ -327,10 +328,10 @@ test('office3d perf: any one scene left out fails and is named, whatever kind it
     assert.deepEqual(judgeReport(report, caps), gone);
     left += 1;
   }
-  assert.equal(left, 2 + 4 + 68 + 6 + 2 + 23 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 3 * (11 + 12) + 12);
+  assert.equal(left, 2 + 4 + 68 + 6 + 2 + 24 + 2 * (6 + 10) + 2 * (8 + 9 + 11 + 12) + 3 * (11 + 12) + 12);
   // The three that are no part of a list.
   assert.deepEqual(['20 people', 'baseline before unmounting', 'baseline with 20 members'].filter(name => !SCENES.includes(name)), []);
-  assert.deepEqual(judged(r => { delete r.alone; }), ['left alone', 'left alone, hidden', 'left alone at its fullest', 'left alone at its fullest, with every small thing', 'left alone on this machine'].map(name => 'scene not measured: ' + name));
+  assert.deepEqual(judged(r => { delete r.alone; }), ['left alone', 'left alone, hidden', 'left alone at its fullest', 'left alone at its fullest, with every small thing', 'left alone at its fullest, with every small thing, looking where the heaviest piece would stand', 'left alone on this machine'].map(name => 'scene not measured: ' + name));
   assert.deepEqual(judged(r => { delete r.alone.hidden; }), ['scene not measured: left alone, hidden']);
 });
 

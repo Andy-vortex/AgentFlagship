@@ -247,11 +247,11 @@ export function keepHeld(item: HeldItem, arm: HoldingArm, owner: THREE.Object3D,
 
 /**
  * Each frame, for a cane or a crutch: in the left hand on the way and while standing, the arm on it and swinging along
- * with the steps; sitting, it is put aside (against the desk, or beside the knees) and the arm is free.
+ * with the steps; sitting, it is put aside (against the desk, beside a nap pod, or beside the knees) and the arm is free.
  */
-export function keepAid(worn: Pick<WornAid, 'place'> | null, aid: MemberAid, arm: Pick<HoldingArm, 'apply'>, spot: Pick<Spot, 'kind' | 'pose'>, { walking, swing, elapsed }: { walking: boolean; swing: boolean; elapsed: number }): void {
+export function keepAid(worn: Pick<WornAid, 'place'> | null, aid: MemberAid, arm: Pick<HoldingArm, 'apply'>, spot: Pick<Spot, 'kind' | 'pose'>, { walking, swing, elapsed, inPod = false }: { walking: boolean; swing: boolean; elapsed: number; inPod?: boolean }): void {
   const seated = !walking && spot.pose === 'sit';
-  worn?.place(!seated ? 'use' : spot.kind === 'desk' ? 'desk' : 'knees');
+  worn?.place(!seated ? 'use' : inPod ? 'pod' : spot.kind === 'desk' ? 'desk' : 'knees');
   if (!seated) arm.apply(1, aidSwing(aid, walking && swing, elapsed), true);
 }
 
@@ -359,6 +359,11 @@ export function dressPerson(
     for (const undo of simple) undo?.();
     outfit?.undo();
   };
+}
+
+/** Headwear is taken off while sleeping in a nap pod so tall hats never poke out of the hood shell. */
+export function shownHeadwear(head: string | null, inNapPod: boolean): string | null {
+  return inNapPod ? null : head;
 }
 
 /**

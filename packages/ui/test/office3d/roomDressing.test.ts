@@ -1028,3 +1028,12 @@ test('budgets: this round adds at most 200 triangles at L6', () => {
   const delta = total6 - 11841;
   assert.ok(delta <= 200, `L6 triangle delta ${delta} (total ${total6} - 11841) > 200`);
 });
+
+// 24
+test('PQ1: lobby Nameplate merges front and back faces into one OneThing draw call', () => {
+  const src = fs.readFileSync(path.resolve(import.meta.dirname, '../../src/office3d/scene/RoomWings.tsx'), 'utf8');
+  const fnMatch = /function Nameplate[\s\S]*?\n\}/.exec(src);
+  assert.ok(fnMatch, 'Nameplate component present in RoomWings.tsx');
+  const oneThingCount = (fnMatch[0].match(/<OneThing\b/g) ?? []).length;
+  assert.equal(oneThingCount, 1, `Nameplate must draw both sides in 1 OneThing call (got ${oneThingCount})`);
+});

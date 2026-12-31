@@ -13,8 +13,8 @@
   --o3d-space-4: 16px;
   --o3d-radius: 10px;
   --o3d-radius-pill: 999px;
-  /* Frosted tag: the only surface with blur. Opacity checked for 4.5:1 text contrast in tags.test.ts. */
-  --o3d-frost: rgba(255, 255, 255, 0.88);
+  /* Near-opaque tag surface without backdrop-filter blur (PQ1): avoids 20 compositor blur layers while raising text contrast >= 4.5:1 (checked in tags.test.ts). */
+  --o3d-frost: rgba(255, 255, 255, 0.95);
   /* Clear glass toolbar: no blur, a thin bright edge. */
   --o3d-clear: rgba(255, 255, 255, 0.55);
   --o3d-edge: rgba(255, 255, 255, 0.9);
@@ -32,7 +32,7 @@
 }
 
 [data-theme='dark'] .o3d {
-  --o3d-frost: rgba(22, 26, 35, 0.9);
+  --o3d-frost: rgba(22, 26, 35, 0.95);
   --o3d-clear: rgba(22, 26, 35, 0.5);
   --o3d-edge: rgba(255, 255, 255, 0.14);
   --o3d-wait: #fbbf24;
@@ -196,8 +196,6 @@
   border-radius: var(--o3d-radius-pill);
   border: 1px solid var(--ao-border-hairline);
   background: var(--o3d-frost);
-  -webkit-backdrop-filter: blur(10px) saturate(1.2);
-  backdrop-filter: blur(10px) saturate(1.2);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
   color: var(--ao-text-primary);
   font-family: inherit;

@@ -9,6 +9,7 @@ import type { DeskGear, GearShape } from '../logic/gear.ts';
 import type { DeskPlace, DeskSlot, RoomPlan, Vec2 } from '../logic/layout.ts';
 import { mixHex, type LightState, type SkyState } from '../logic/lighting.ts';
 import type { Bounds } from '../logic/officePlan.ts';
+import type { RoomDressing } from '../logic/roomDressing.ts';
 import { defaultView } from './CameraRig';
 import {
   bakeModel, bakedBatch, boardFrameParts, bulbIntensity, bulbParts, C, chairParts, DOOR_OPEN_ANGLE, doorLeafMatrix, doorLeafParts, GearChairs, gearRoomGeometry, glassParts, IDENTITY, MAX_PINS,
@@ -28,6 +29,7 @@ import type { WindowScene } from '../logic/decor.ts';
 import { useSceneRuntime } from './sceneContext';
 import { isPlant } from '../logic/plants.ts';
 import { leaning, leanRanges, type PlantRange } from './sway.ts';
+import { wingSolidParts } from './wingParts.ts';
 
 /** Places a batch, frees it when it is replaced or unmounted, and lets the far view hide small things. */
 export function useBatch(batch: InstanceBatch | null, matrices: readonly THREE.Matrix4[], small?: SmallThings): void {
@@ -232,9 +234,12 @@ function PlacedQuarter({ geometry, sway }: { geometry: THREE.BufferGeometry; swa
   return <primitive object={batch.object} />;
 }
 
-/** Slab, walls, window frames, door, board, sofa, low table, stools, coffee machine: a few merged meshes. */
-export function RoomShell({ plan, footprint, taken }: { plan: RoomPlan; footprint?: readonly Bounds[]; taken?: readonly Vec2[] }) {
-  const batch = useMemo(() => partsBatch(shellParts(plan, footprint, taken), 1), [plan, footprint, taken]);
+/** Slab, walls, window frames, door, board, sofa, low table, stools, coffee machine (and optional wing solids): merged meshes. */
+export function RoomShell({ plan, footprint, taken, dressing }: { plan: RoomPlan; footprint?: readonly Bounds[]; taken?: readonly Vec2[]; dressing?: RoomDressing }) {
+  const batch = useMemo(
+    () => partsBatch([...shellParts(plan, footprint, taken), ...(dressing ? wingSolidParts(dressing) : [])], 1),
+    [plan, footprint, taken, dressing],
+  );
   useBatch(batch, IDENTITY);
   return <primitive object={batch.object} />;
 }
