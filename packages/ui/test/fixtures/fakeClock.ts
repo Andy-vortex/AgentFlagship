@@ -16,13 +16,42 @@ export interface FakeClock {
   restore(): void;
 }
 
-export function installFakeClock(startMs = 1_000_000): FakeClock {
+export interface FakeClockOptions {
+  /** Also mock setInterval / clearInterval alongside setTimeout and Date. */
+  intervals?: boolean;
+  /** Mirror mocked globalThis timer functions onto `window` (for components calling `window.setTimeout` / `window.setInterval`). */
+  syncWindowTimers?: boolean;
+}
+
+export function installFakeClock(startMs = 1_000_000, options: FakeClockOptions = {}): FakeClock {
   let clock = startMs;
   let rafId = 0;
   const rafs = new Map<number, (now: number) => void>();
   const origPerfNow = performance.now.bind(performance);
   const origRaf = globalThis.requestAnimationFrame;
   const origCaf = globalThis.cancelAnimationFrame;
+  const apis: ('setTimeout' | 'setInterval' | 'Date')[] = options.intervals
+    ? ['setTimeout', 'setInterval', 'Date']
+    : ['setTimeout', 'Date'];
+  const win = options.syncWindowTimers && typeof window !== 'undefined'
+    ? (window as unknown as Record<string, unknown>)
+    : null;
+  const origWinTimers = win
+    ? {
+        setTimeout: win.setTimeout,
+        clearTimeout: win.clearTimeout,
+        ...(options.intervals ? { setInterval: win.setInterval, clearInterval: win.clearInterval } : {}),
+      }
+    : null;
+  const syncWindow = () => {
+    if (!win) return;
+    win.setTimeout = globalThis.setTimeout;
+    win.clearTimeout = globalThis.clearTimeout;
+    if (options.intervals) {
+      win.setInterval = globalThis.setInterval;
+      win.clearInterval = globalThis.clearInterval;
+    }
+  };
 
   performance.now = () => clock;
   const requestAnimationFrame = (run: (now: number) => void) => {
@@ -38,7 +67,8 @@ export function installFakeClock(startMs = 1_000_000): FakeClock {
     Object.assign(window, { requestAnimationFrame, cancelAnimationFrame });
   }
 
-  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: startMs });
+  mock.timers.enable({ apis, now: startMs });
+  syncWindow();
 
   const drainRafs = () => {
     for (let round = 0; round < 6 && rafs.size > 0; round++) {
@@ -68,11 +98,15 @@ export function installFakeClock(startMs = 1_000_000): FakeClock {
       rafs.clear();
       mock.timers.reset();
       clock = nextStartMs;
-      mock.timers.enable({ apis: ['setTimeout', 'Date'], now: nextStartMs });
+      mock.timers.enable({ apis, now: nextStartMs });
+      syncWindow();
     },
     restore() {
       rafs.clear();
       mock.timers.reset();
+      if (win && origWinTimers) {
+        Object.assign(win, origWinTimers);
+      }
       performance.now = origPerfNow;
       Object.assign(globalThis, { requestAnimationFrame: origRaf, cancelAnimationFrame: origCaf });
       if (typeof window !== 'undefined') {
