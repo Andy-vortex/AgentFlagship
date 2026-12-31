@@ -548,6 +548,8 @@ pub(crate) fn record_orphan_after_kill(repo: &Path, killed: bool, tree_confirmed
         let Ok(identity) = read_identity_from_file(repo, &mut file) else {
             continue;
         };
+        #[cfg(test)]
+        test_between_active_checks::run_hook(repo);
         // Re-check A5 while still holding the handle.
         if worktree::active_git_on(repo) > 0 {
             return;
@@ -602,6 +604,9 @@ fn read_and_validate_records(base: &Path, expected_mirror: &str) -> Option<Recor
         if !ALLOWED_ORPHAN_LOCKS.iter().any(|spec| spec.name == rec.lock_name) {
             return None;
         }
+        // Defense-in-depth for when `ALLOWED_ORPHAN_LOCKS` grows beyond 1 entry: rejects duplicate
+        // lock names in the same record file (currently unreachable while `ALLOWED_ORPHAN_LOCKS`
+        // has only 1 entry because `parsed.locks.len() > ALLOWED_ORPHAN_LOCKS.len()` rejects >1 first).
         if !seen.insert(rec.lock_name.as_str()) {
             return None;
         }
@@ -645,9 +650,10 @@ fn write_records(base: &Path, records: &RecordFile) -> io::Result<()> {
     Ok(())
 }
 
-/// Extracts the lock file path explicitly named by git in its standard lock-error sentences.
-/// Never guesses or falls back to scanning `.git`.
-fn extract_named_lock(stderr: &str) -> Option<&str> {
+/// Extracts every lock file path explicitly named by git in its standard lock-error sentences, in
+/// order of appearance. Never guesses or falls back to scanning `.git`.
+fn extract_named_locks(stderr: &str) -> Vec<&str> {
+    let mut out = Vec::new();
     for line in stderr.lines() {
         let trimmed = line.trim();
         let lower = trimmed.to_ascii_lowercase();
@@ -658,7 +664,8 @@ fn extract_named_lock(stderr: &str) -> Option<&str> {
             if let Some(end) = rest.find('\'') {
                 let candidate = &rest[..end];
                 if candidate.ends_with(".lock") {
-                    return Some(candidate);
+                    out.push(candidate);
+                    continue;
                 }
             }
         }
@@ -668,7 +675,8 @@ fn extract_named_lock(stderr: &str) -> Option<&str> {
             if let Some(end) = rest.find('\'') {
                 let candidate = &rest[..end];
                 if candidate.ends_with(".lock") {
-                    return Some(candidate);
+                    out.push(candidate);
+                    continue;
                 }
             }
         }
@@ -677,7 +685,8 @@ fn extract_named_lock(stderr: &str) -> Option<&str> {
             let rest = &trimmed[idx + "could not lock config file ".len()..];
             let candidate = rest.split(": ").next().unwrap_or(rest).trim();
             if candidate.ends_with(".lock") {
-                return Some(candidate);
+                out.push(candidate);
+                continue;
             }
         }
         // zh_CN locale: `无法锁定配置文件 <path>：...`
@@ -685,41 +694,53 @@ fn extract_named_lock(stderr: &str) -> Option<&str> {
             let rest = &trimmed[idx + "无法锁定配置文件 ".len()..];
             let candidate = rest.split(": ").next().unwrap_or(rest).split('：').next().unwrap_or(rest).trim();
             if candidate.ends_with(".lock") {
-                return Some(candidate);
+                out.push(candidate);
             }
         }
     }
-    None
+    out
 }
 
 /// Truthfully explains a git lock error ONLY when git explicitly named a lock file path, that path
 /// has no `..` traversal, resolves (with links resolved, no fallback) strictly inside this internal
 /// copy's `.git` directory, and is an existing plain regular file (not a directory or symlink).
+/// When stderr names multiple lock paths, checks them in order and returns the first that passes
+/// every check; returns `None` only if none passes.
 /// Never guesses or picks another lock; never claims "we left it"; never points outside `.git`.
 pub(super) fn explain_lock_error(mirror: &Path, stderr: &str) -> Option<String> {
     let base = mirror_base(mirror)?;
-    let raw = extract_named_lock(stderr)?;
+    let candidates = extract_named_locks(stderr);
+    if candidates.is_empty() {
+        return None;
+    }
     let git_dir = stands_copy(&base, mirror)?;
-    let candidate = Path::new(raw);
-    if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
-        return None;
-    }
-    let resolved = if candidate.is_absolute() { candidate.to_path_buf() } else { mirror.join(candidate) };
-    let meta = fs::symlink_metadata(&resolved).ok()?;
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return None;
-    }
     let norm_git = crate::orchestrator::git_run::realpath(&git_dir).ok()?;
-    let real_lock = crate::orchestrator::git_run::realpath(&resolved).ok()?;
-    if !real_lock.starts_with(&norm_git) || real_lock == norm_git {
-        return None;
+    for raw in candidates {
+        let candidate = Path::new(raw);
+        if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
+            continue;
+        }
+        let resolved = if candidate.is_absolute() { candidate.to_path_buf() } else { mirror.join(candidate) };
+        let Ok(meta) = fs::symlink_metadata(&resolved) else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(real_lock) = crate::orchestrator::git_run::realpath(&resolved) else {
+            continue;
+        };
+        if !real_lock.starts_with(&norm_git) || real_lock == norm_git {
+            continue;
+        }
+        let folder = real_lock.parent().unwrap_or(&norm_git);
+        return Some(format!(
+            "程序里保存的那一份里有 git 锁文件：{}（在文件夹 {} 里），程序无法确认它的来源，所以没有自动删除。可能有别的程序正在用它；如果确定没有别的程序在用，可以手动删掉这个锁文件后再重试。",
+            said::name(&real_lock.to_string_lossy()),
+            said::name(&folder.to_string_lossy()),
+        ));
     }
-    let folder = real_lock.parent().unwrap_or(&norm_git);
-    Some(format!(
-        "程序里保存的那一份里有 git 锁文件：{}（在文件夹 {} 里），程序无法确认它的来源，所以没有自动删除。可能有别的程序正在用它；如果确定没有别的程序在用，可以手动删掉这个锁文件后再重试。",
-        said::name(&real_lock.to_string_lossy()),
-        said::name(&folder.to_string_lossy()),
-    ))
+    None
 }
 
 /// Test-only seam to simulate a volume where `file_id` cannot be obtained (e.g. FAT32 / exFAT).
@@ -750,5 +771,41 @@ pub(crate) mod test_no_file_id {
     pub(super) fn is_forced(repo: &Path) -> bool {
         let key = registry::normalize(repo);
         FORCED.lock().unwrap_or_else(|p| p.into_inner()).contains(&key)
+    }
+}
+
+/// Test-only seam that invokes a one-shot hook inside `record_orphan_after_kill` between the first
+/// `active_git_on` check and the second `active_git_on` re-check (AM10).
+#[cfg(test)]
+pub(crate) mod test_between_active_checks {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    use crate::local::registry;
+
+    type Hook = Box<dyn FnOnce() + Send>;
+    static HOOKS: LazyLock<Mutex<HashMap<PathBuf, Hook>>> = LazyLock::new(Mutex::default);
+
+    pub(crate) struct Guard(PathBuf);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOKS.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+        }
+    }
+
+    pub(crate) fn arm(repo: &Path, hook: impl FnOnce() + Send + 'static) -> Guard {
+        let key = registry::normalize(repo);
+        HOOKS.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), Box::new(hook));
+        Guard(key)
+    }
+
+    pub(super) fn run_hook(repo: &Path) {
+        let key = registry::normalize(repo);
+        let hook = HOOKS.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }

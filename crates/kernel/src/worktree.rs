@@ -278,10 +278,13 @@ fn normalized_dir(path: &Path) -> PathBuf {
     crate::orchestrator::git_run::realpath(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+#[cfg(not(test))]
 struct ActiveGitGuard(PathBuf);
+#[cfg(test)]
+pub(crate) struct ActiveGitGuard(PathBuf);
 
 impl ActiveGitGuard {
-    fn enter(cwd: &Path) -> Self {
+    pub(crate) fn enter(cwd: &Path) -> Self {
         let key = normalized_dir(cwd);
         let mut table = active_git_table().lock().unwrap_or_else(|p| p.into_inner());
         *table.entry(key.clone()).or_insert(0) += 1;

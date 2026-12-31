@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 fn tmp_dir(tag: &str) -> PathBuf {
-    let dir = PathBuf::from(r"D:\Agent-Office\logs\agy\acclflockr\tmp").join(format!(
+    let dir = std::env::temp_dir().join("af-contain-acc-lflockr").join(format!(
         "{tag}-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
@@ -194,6 +194,16 @@ fn acc_q3_windows_handle_modes_and_immediate_unlink() {
 
         // Recognition A7 MUST fail for ALL 5 handle modes!
         assert!(recog.is_err(), "A7 open_exclusive_read must fail for {name}");
+        let expect_cleanup_ok = matches!(*name, "readonly_share_all" | "readonly_share_read_and_delete");
+        if expect_cleanup_ok {
+            assert!(cleanup_ok.is_ok(), "Q3 ({name}): hold+remove must succeed when other handle shares read+delete: {cleanup_ok:?}");
+            assert!(!exists_after_drop, "Q3 ({name}): POSIX unlink must remove directory entry immediately");
+            assert_eq!(can_recreate_while_other_open, Some(true), "Q3 ({name}): new git must be able to create_new immediately");
+        } else {
+            assert!(cleanup_ok.is_err(), "Q3 ({name}): hold+remove must fail when other handle writes or forbids delete");
+            assert!(exists_after_drop, "Q3 ({name}): lock must remain untouched when hold fails");
+            assert_eq!(can_recreate_while_other_open, None);
+        }
 
         drop(other);
         let _ = fs::remove_file(&lock);
@@ -253,21 +263,10 @@ fn acc_q6_windows_job_breakaway_and_nested_job() {
         assert_eq!(err1.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32), "expected ERROR_ACCESS_DENIED, got {err1:?}");
 
         // 2. Try creating a nested Job with JOB_OBJECT_LIMIT_BREAKAWAY_OK, assigning self, and breaking away
-        let nested = contain::windows::Job::new().unwrap();
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        let _ = unsafe {
-            SetInformationJobObject(
-                // We can't access private raw(), so test CreateJobObjectW directly:
-                windows_sys::Win32::System::JobObjects::CreateJobObjectW(ptr::null(), ptr::null()),
-                JobObjectExtendedLimitInformation,
-                (&raw const info).cast(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-        };
-        drop(nested);
         // Even with a nested Job that sets BREAKAWAY_OK, CreateProcessW with CREATE_BREAKAWAY_FROM_JOB
-        // is still blocked by the parent Job (which has no BREAKAWAY_OK)!
+        // is still blocked by the parent Job (which has no BREAKAWAY_OK), or remains in the parent Job!
         let nested_handle = unsafe { windows_sys::Win32::System::JobObjects::CreateJobObjectW(ptr::null(), ptr::null()) };
         assert!(!nested_handle.is_null());
         let set_ok = unsafe {

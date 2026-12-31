@@ -1253,6 +1253,12 @@ fn spawn_from_started(mut child: std::process::Child, tree: Tree, spec: Spec, re
             Ok(released) => released,
             Err(_) => tree.release(),
         };
+        #[cfg(test)]
+        let released = if spec_cwd.as_deref().is_some_and(test_force_release_unconfirmed::is_forced) {
+            crate::containment::ReleaseOutcome::leader_only()
+        } else {
+            released
+        };
         if degraded && released.leader_only {
             logging::warn("PROC", crate::containment::LEADER_ONLY, json!({ "pid": pid, "containment": tree.containment() }));
         }
@@ -1319,6 +1325,40 @@ pub(crate) mod test_force_degraded {
 /// Test-only seam to simulate `group::wait_empty` timing out for commands run in a specific directory.
 #[cfg(test)]
 pub(crate) mod test_wait_empty_timeout {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    static FORCED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+    pub(crate) struct Guard(PathBuf);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            FORCED.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+        }
+    }
+
+    fn key(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    pub(crate) fn force_for(dir: &Path) -> Guard {
+        let k = key(dir);
+        FORCED.lock().unwrap_or_else(|p| p.into_inner()).insert(k.clone());
+        Guard(k)
+    }
+
+    pub(super) fn is_forced(dir: &Path) -> bool {
+        let k = key(dir);
+        FORCED.lock().unwrap_or_else(|p| p.into_inner()).contains(&k)
+    }
+}
+
+/// Test-only seam to simulate `Tree::release()` returning `leader_only` (unconfirmed) even when
+/// `degraded == false` and `waited_empty == true` (AM13).
+#[cfg(test)]
+pub(crate) mod test_force_release_unconfirmed {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};

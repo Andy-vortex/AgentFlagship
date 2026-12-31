@@ -1238,3 +1238,39 @@ fn only_a_tree_that_was_held_is_confirmed() {
         assert_eq!(tree.release(), crate::containment::ReleaseOutcome::unconfirmed(None));
     }
 }
+
+/// AM13: When `release()` returns unconfirmed (including `leader_only`), `Finished.tree_confirmed_empty`
+/// must be `false` even if `!degraded && waited_empty`.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_am13_release_unconfirmed_sets_tree_confirmed_empty_false() {
+    #[cfg(windows)]
+    {
+        // 1. Degraded / no-Job containment on Windows: release() is leader_only -> tree_confirmed_empty == false.
+        let _denied = crate::containment::denied::deny();
+        let degraded_done = run(node("0", &[])).await.unwrap();
+        assert!(degraded_done.degraded, "denied containment must be degraded");
+        assert!(!degraded_done.tree_confirmed_empty, "AM13: degraded no-Job run must have tree_confirmed_empty == false");
+        drop(_denied);
+
+        // 2. Non-degraded Job with waited_empty == true, but release() forced to leader_only (unconfirmed):
+        // isolates the `released.confirmed` term in `!degraded && waited_empty && released.confirmed`.
+        let dir = crate::util::test_dir("acc-am13-win");
+        let _unconfirmed = test_force_release_unconfirmed::force_for(&dir);
+        let done = run(node("0", &[]).cwd(&*dir)).await.unwrap();
+        assert!(!done.degraded, "non-degraded Job run must have degraded == false");
+        assert!(!done.tree_confirmed_empty, "AM13: release() returning leader_only (unconfirmed) must yield tree_confirmed_empty == false");
+    }
+
+    #[cfg(unix)]
+    {
+        // On Unix without pipe shim (`contain_subtree == false`, the exact path git uses),
+        // containment is `Group` (`degraded == false`), `wait_empty` succeeds, and `release()`
+        // returns `ReleaseOutcome::leader_only()` (`confirmed == false`).
+        let done = run(node("0", &[])).await.unwrap();
+        assert!(!done.degraded, "Unix group containment is not degraded");
+        assert!(
+            !done.tree_confirmed_empty,
+            "AM13 (Unix): non-shim child returns leader_only on release and must NEVER report tree_confirmed_empty == true"
+        );
+    }
+}

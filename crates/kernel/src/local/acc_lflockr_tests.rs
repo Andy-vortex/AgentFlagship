@@ -55,7 +55,7 @@ async fn acc_q1_killed_locks_identity_spoof_resisted() {
     let pre = killed_locks::prepare_before_git(&mirror).unwrap();
     fs::write(&index_lock, b"identical-payload").unwrap();
     let orig_mtime = fs::metadata(&index_lock).unwrap().modified().unwrap();
-    killed_locks::record_orphan_after_kill(&mirror, true, &pre);
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
     let saved_rec = fs::read(base.join(LOCK_RECORD_FILE)).unwrap();
 
     // Attempt 1: delete + recreate with identical bytes + same mtime
@@ -74,6 +74,7 @@ async fn acc_q1_killed_locks_identity_spoof_resisted() {
     fs::rename(&other, &index_lock).unwrap();
     killed_locks::clear_orphan_locks(&mirror);
     assert!(index_lock.is_file(), "Q1: renamed-over lock must NOT be deleted");
+    assert!(!base.join(LOCK_RECORD_FILE).exists(), "Q1: record must be invalidated after rename-over mismatch");
 
     // Attempt 3: hard link `index.lock` to a brand new file with identical bytes + same mtime
     fs::write(base.join(LOCK_RECORD_FILE), &saved_rec).unwrap();
@@ -84,6 +85,7 @@ async fn acc_q1_killed_locks_identity_spoof_resisted() {
     fs::hard_link(&decoy, &index_lock).unwrap();
     killed_locks::clear_orphan_locks(&mirror);
     assert!(index_lock.is_file(), "Q1: hardlink to different file must NOT be deleted");
+    assert!(!base.join(LOCK_RECORD_FILE).exists(), "Q1: record must be invalidated after hardlink mismatch");
     let _ = fs::remove_file(&index_lock);
     let _ = fs::remove_file(&decoy);
 }
@@ -109,12 +111,12 @@ async fn acc_q2_hardlink_recognition_and_cleanup() {
     #[cfg(windows)]
     {
         let _open = File::open(&sibling).unwrap();
-        killed_locks::record_orphan_after_kill(&mirror, true, &pre);
+        killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
         assert!(!base.join(LOCK_RECORD_FILE).exists(), "Q2: hardlink must not be recorded while sibling name is open");
     }
 
     // Case B: sibling is NOT open -> recognized, then cleanup deletes ONLY `index.lock`, sibling intact
-    killed_locks::record_orphan_after_kill(&mirror, true, &pre);
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
     assert!(base.join(LOCK_RECORD_FILE).is_file(), "Q2: closed hardlink is recorded");
     killed_locks::clear_orphan_locks(&mirror);
     assert!(!index_lock.exists(), "Q2: index.lock link name is removed");
@@ -149,17 +151,17 @@ async fn acc_q4_record_file_adversarial() {
     with_bom.extend_from_slice(valid_json.as_bytes());
     fs::write(&rec_path, &with_bom).unwrap();
     killed_locks::clear_orphan_locks(&mirror);
-    eprintln!("[Q4] BOM: lock_still_exists={}, rec_still_exists={}", index_lock.is_file(), rec_path.exists());
     assert!(index_lock.is_file(), "BOM record must be rejected");
+    assert!(!rec_path.exists(), "BOM record file must be invalidated");
 
     // 2. Duplicate JSON key `locks`
     let rec_one = serde_json::to_string(&valid_rec).unwrap();
     let dup_key = format!(r#"{{"locks":[],"locks":[{rec_one}]}}"#);
     fs::write(&rec_path, &dup_key).unwrap();
     killed_locks::clear_orphan_locks(&mirror);
-    eprintln!("[Q4] duplicate top-level key `locks`: lock_still_exists={}", index_lock.is_file());
     // Note: serde_json rejects duplicate struct fields! Verify it!
     assert!(index_lock.is_file(), "duplicate JSON key `locks` must be rejected");
+    assert!(!rec_path.exists(), "duplicate JSON key `locks` record must be invalidated");
 
     // 3. Duplicate JSON key `lockName` inside record
     let dup_field = format!(
@@ -169,8 +171,8 @@ async fn acc_q4_record_file_adversarial() {
     );
     fs::write(&rec_path, &dup_field).unwrap();
     killed_locks::clear_orphan_locks(&mirror);
-    eprintln!("[Q4] duplicate field `lockName`: lock_still_exists={}", index_lock.is_file());
     assert!(index_lock.is_file(), "duplicate field `lockName` must be rejected");
+    assert!(!rec_path.exists(), "duplicate field `lockName` record must be invalidated");
 
     // 4. Unicode lookalike / zero-width / fullwidth `lockName`
     for (label, name) in [
@@ -219,19 +221,18 @@ async fn acc_q4_record_file_adversarial() {
     fs::write(&other_file, b"{not json").unwrap();
     fs::hard_link(&other_file, &rec_path).unwrap();
     killed_locks::clear_orphan_locks(&mirror);
-    eprintln!("[Q4] hardlinked record: rec_exists={}, other_exists={}", rec_path.exists(), other_file.is_file());
+    assert!(!rec_path.exists(), "invalid hardlinked record name must be removed");
     assert!(other_file.is_file(), "sibling of hardlinked record must survive");
     assert!(index_lock.is_file());
     let _ = fs::remove_file(&other_file);
 
-    // 8. Record file held open by another handle (Windows: share_mode(0) blocks read, FILE_SHARE_READ allows read but blocks delete)
+    // 8. Record file held open by another handle (Windows: share_mode(0) blocks read)
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         fs::write(&rec_path, &valid_json).unwrap();
         let _excl = OpenOptions::new().read(true).share_mode(0).open(&rec_path).unwrap();
         killed_locks::clear_orphan_locks(&mirror);
-        eprintln!("[Q4] record open share_mode(0): lock_exists={}", index_lock.is_file());
         assert!(index_lock.is_file(), "unreadable record file must not delete lock");
         drop(_excl);
         let _ = fs::remove_file(&rec_path);
@@ -299,7 +300,18 @@ async fn acc_q5_wiring_and_member_worktree_lock_audit() {
             }
         }
     }
-    eprintln!("[Q5] All process::git::spec / -C / --git-dir / --work-tree sites in product code:\n{}", hits.join("\n"));
+    // Every direct `process::git::spec` site outside `worktree.rs` must be one of the audited
+    // non-mirror callers (`orchestrator/coverage.rs`, `orchestrator/preflight.rs`).
+    let unexpected_spec_sites: Vec<&String> = hits
+        .iter()
+        .filter(|line| {
+            (line.contains("process::git::spec") || line.contains("git::spec("))
+                && !line.starts_with("worktree.rs:")
+                && !line.starts_with("orchestrator/coverage.rs:")
+                && !line.starts_with("orchestrator/preflight.rs:")
+        })
+        .collect();
+    assert!(unexpected_spec_sites.is_empty(), "unexpected direct git::spec sites: {unexpected_spec_sites:?}");
 
     // Part B: Test `active_git_on` with different path spellings + member worktree real git ops
     let mut w = world("acc-q5").await;
@@ -323,16 +335,13 @@ async fn acc_q5_wiring_and_member_worktree_lock_audit() {
         assert!(std::time::Instant::now() < deadline, "active_git_on did not see git in mirror/.git");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    // Check uppercase / dotdot spelling of `mirror`
-    let upper_mirror = PathBuf::from(mirror.to_string_lossy().to_uppercase());
+    // Check uppercase (case-insensitive volumes) / dotdot spelling of `mirror`
     let dotdot_mirror = base.join("mirror").join("..").join("mirror");
-    eprintln!(
-        "[Q5] active_git_on(mirror)={}, active_git_on(UPPER)={}, active_git_on(dotdot)={}",
-        worktree::active_git_on(&mirror),
-        worktree::active_git_on(&upper_mirror),
-        worktree::active_git_on(&dotdot_mirror)
-    );
-    assert!(worktree::active_git_on(&upper_mirror) >= 1, "case variant must match via realpath");
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let upper_mirror = PathBuf::from(mirror.to_string_lossy().to_uppercase());
+        assert!(worktree::active_git_on(&upper_mirror) >= 1, "case variant must match via realpath");
+    }
     assert!(worktree::active_git_on(&dotdot_mirror) >= 1, "dotdot variant must match via realpath");
     bg.abort();
     let _ = bg.await;
@@ -350,7 +359,7 @@ async fn acc_q5_wiring_and_member_worktree_lock_audit() {
     fs::write(&main_index_lock, b"sentinel").unwrap();
 
     let r_add_wt = worktree::git(&mirror, &["worktree", "add", "-b", "agentoffice/q5wt", wt_dir.to_str().unwrap(), "HEAD"]).await;
-    eprintln!("[Q5] worktree add with main index.lock present: ok={} stderr={:?}", r_add_wt.ok, r_add_wt.stderr);
+    assert!(r_add_wt.ok, "worktree add with main index.lock present failed: {r_add_wt:?}");
 
     put(&wt_dir, "b.txt", b"wt-change\n");
     let r_add = worktree::git(&wt_dir, &["add", "b.txt"]).await;
@@ -362,11 +371,17 @@ async fn acc_q5_wiring_and_member_worktree_lock_audit() {
     let r_gc = worktree::git(&wt_dir, &["gc", "--quiet"]).await;
     let r_rm_wt = worktree::git(&mirror, &["worktree", "remove", "--force", wt_dir.to_str().unwrap()]).await;
 
-    eprintln!(
-        "[Q5] member worktree ops with main index.lock present: add={}, commit={}, stash={}, checkout={}, reset={}, gc={}, worktree_remove={}",
-        r_add.ok, r_commit.ok, r_stash.ok, r_checkout.ok, r_reset.ok, r_gc.ok, r_rm_wt.ok
+    assert!(
+        r_add.ok && r_commit.ok && r_stash.ok && r_checkout.ok && r_reset.ok && r_gc.ok && r_rm_wt.ok,
+        "member worktree ops with main index.lock present failed: add={} commit={} stash={} checkout={} reset={} gc={} rm={}",
+        r_add.ok,
+        r_commit.ok,
+        r_stash.ok,
+        r_checkout.ok,
+        r_reset.ok,
+        r_gc.ok,
+        r_rm_wt.ok
     );
-    assert!(r_add_wt.ok && r_add.ok && r_commit.ok && r_stash.ok && r_checkout.ok && r_reset.ok && r_gc.ok && r_rm_wt.ok);
     assert_eq!(fs::read(&main_index_lock).unwrap(), b"sentinel");
     let _ = fs::remove_file(&main_index_lock);
 }
@@ -415,12 +430,11 @@ async fn acc_q7_concurrent_interleaving_real_git() {
     // Clean up Git A
     let _ = crate::process::Registry::global().stop_in(&mirror, Duration::from_secs(5)).await;
     let out_a = handle_a.await.unwrap();
-    eprintln!(
-        "[Q7] Ordering 1: Git B ended={:?}, Git A ended={:?}, record_after_A={}",
-        out_b.ended,
-        out_a.ended,
-        base.join(LOCK_RECORD_FILE).exists()
-    );
+    assert_eq!(out_a.ended, Ended::Stopped, "Git A should be stopped: {out_a:?}");
+    #[cfg(windows)]
+    assert!(base.join(LOCK_RECORD_FILE).is_file(), "Q7: after stopping Git A on Windows with confirmed empty tree, its lock is recorded");
+    #[cfg(unix)]
+    assert!(!base.join(LOCK_RECORD_FILE).exists(), "Q7: Unix git without shim never confirms empty tree, so must not record");
     let _ = fs::remove_file(&attrs);
     let _ = fs::remove_file(&index_lock);
     let _ = fs::remove_file(base.join(LOCK_RECORD_FILE));
@@ -444,15 +458,15 @@ async fn acc_q8_explain_lock_error_adversarial() {
     let outside_in_mirror = put(&mirror, "outside.lock", b"user-data");
     let dotdot_err = format!("fatal: Unable to create '{}\\..\\outside.lock': File exists.", git_dir.display());
     let res_dotdot = killed_locks::explain_lock_error(&mirror, &dotdot_err);
-    eprintln!("[Q8-1 dotdot outside .git] input={dotdot_err}\n  result={res_dotdot:?}");
+    assert_eq!(res_dotdot, None, "Q8-1: path with `..` escaping .git must return None");
     let _ = fs::remove_file(&outside_in_mirror);
 
-    // Case 2: Named path is a DIRECTORY (e.g. `<mirror>/.git/dir.lock`)
+    // Case 2: Named path is a DIRECTORY (e.g. `<mirror>/.git/dir.lock`) — previously Blocker 1!
     let dir_lock = git_dir.join("dir.lock");
     fs::create_dir(&dir_lock).unwrap();
     let dir_err = format!("fatal: Unable to create '{}': File exists.", dir_lock.display());
     let res_dir = killed_locks::explain_lock_error(&mirror, &dir_err);
-    eprintln!("[Q8-2 directory named dir.lock] input={dir_err}\n  result={res_dir:?}");
+    assert_eq!(res_dir, None, "Q8-2: directory named dir.lock must return None (Blocker 1 fixed)");
     let _ = fs::remove_dir(&dir_lock);
 
     // Case 3: Named lock is a SYMLINK pointing outside `.git` to user's file (and junction subdir)
@@ -465,12 +479,10 @@ async fn acc_q8_explain_lock_error_adversarial() {
     if sym_ok {
         let sym_err = format!("fatal: Unable to create '{}': File exists.", sym_lock.display());
         let res_sym = killed_locks::explain_lock_error(&mirror, &sym_err);
-        eprintln!("[Q8-3a symlink lock pointing to user file] input={sym_err}\n  result={res_sym:?}");
+        assert_eq!(res_sym, None, "Q8-3a: symlink lock pointing outside .git must return None");
         let _ = fs::remove_file(&sym_lock);
-    } else {
-        eprintln!("[Q8-3a] symlink_file privilege unavailable, testing directory junction instead");
     }
-    // Also test a directory junction inside `.git/sub` pointing to `user`!
+    // Also test a directory junction / symlink inside `.git/sub` pointing to `user`!
     let sub_junc = git_dir.join("sub");
     #[cfg(windows)]
     {
@@ -484,12 +496,17 @@ async fn acc_q8_explain_lock_error_adversarial() {
             .unwrap();
         assert!(out.status.success());
     }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&user, &sub_junc).unwrap();
     let junc_err = format!("fatal: Unable to create '{}': File exists.", sub_junc.join("secret.lock").display());
     let res_junc = killed_locks::explain_lock_error(&mirror, &junc_err);
-    eprintln!("[Q8-3b junction subdir inside .git] input={junc_err}\n  result={res_junc:?}");
+    assert_eq!(res_junc, None, "Q8-3b: lock behind junction/symlink dir inside .git must return None");
+    #[cfg(windows)]
     let _ = fs::remove_dir(&sub_junc);
+    #[cfg(unix)]
+    let _ = fs::remove_file(&sub_junc);
 
-    // Case 4: Stderr names TWO locks (first missing, second existing; and both existing)
+    // Case 4: Stderr names TWO locks
     let real_lock = git_dir.join("index.lock");
     fs::write(&real_lock, b"x").unwrap();
     let missing_lock = git_dir.join("HEAD.lock");
@@ -499,8 +516,26 @@ async fn acc_q8_explain_lock_error_adversarial() {
         real_lock.display()
     );
     let res_two_a = killed_locks::explain_lock_error(&mirror, &two_first_missing);
-    eprintln!("[Q8-4a two locks, first missing] result={res_two_a:?}");
+    assert!(
+        res_two_a.as_deref().is_some_and(|m| m.contains("index.lock")),
+        "Q8-4a: when first named lock is missing and second exists, must name the second lock, got {res_two_a:?}"
+    );
 
+    // Case 4c: First named lock is a directory, second is a plain file -> must name the second lock
+    fs::create_dir(&dir_lock).unwrap();
+    let two_first_dir = format!(
+        "fatal: Unable to create '{}': File exists.\nfatal: Unable to create '{}': File exists.",
+        dir_lock.display(),
+        real_lock.display()
+    );
+    let res_two_c = killed_locks::explain_lock_error(&mirror, &two_first_dir);
+    assert!(
+        res_two_c.as_deref().is_some_and(|m| m.contains("index.lock") && !m.contains("dir.lock")),
+        "Q8-4c: when first named lock is a directory and second is a plain file, must name the second lock, got {res_two_c:?}"
+    );
+    let _ = fs::remove_dir(&dir_lock);
+
+    // Case 4b: Both locks exist -> must name the first lock
     fs::write(&missing_lock, b"y").unwrap();
     let two_both_exist = format!(
         "fatal: Unable to create '{}': File exists.\nfatal: Unable to create '{}': File exists.",
@@ -508,23 +543,30 @@ async fn acc_q8_explain_lock_error_adversarial() {
         real_lock.display()
     );
     let res_two_b = killed_locks::explain_lock_error(&mirror, &two_both_exist);
-    eprintln!("[Q8-4b two locks, both exist] result={res_two_b:?}");
+    assert!(
+        res_two_b.as_deref().is_some_and(|m| m.contains("HEAD.lock")),
+        "Q8-4b: when both locks exist, must name the first lock, got {res_two_b:?}"
+    );
 
     // Case 5: User project `yarn.lock`
     let yarn_in_mirror = put(&mirror, "yarn.lock", b"yarn");
     let yarn_err_1 = "error: open(\"yarn.lock\"): Permission denied";
     let yarn_err_2 = format!("fatal: Unable to create '{}': File exists.", yarn_in_mirror.display());
-    eprintln!("[Q8-5a yarn.lock open] result={:?}", killed_locks::explain_lock_error(&mirror, yarn_err_1));
-    eprintln!("[Q8-5b yarn.lock Unable to create] result={:?}", killed_locks::explain_lock_error(&mirror, &yarn_err_2));
+    assert_eq!(killed_locks::explain_lock_error(&mirror, yarn_err_1), None, "Q8-5a: yarn.lock open error must return None");
+    assert_eq!(killed_locks::explain_lock_error(&mirror, &yarn_err_2), None, "Q8-5b: yarn.lock outside .git must return None");
 
-    // Case 6: Print exact user-facing messages for the 3 manual-handling scenarios (report section 9)
+    // Case 6: Verify exact user-facing wording for manual-handling scenarios
     let packed_lock = git_dir.join("packed-refs.lock");
     fs::write(&packed_lock, b"shared").unwrap();
     let msg_shared =
-        killed_locks::explain_lock_error(&mirror, &format!("fatal: Unable to create '{}': File exists.", packed_lock.display()));
-    let msg_index = killed_locks::explain_lock_error(&mirror, &format!("fatal: Unable to create '{}': File exists.", real_lock.display()));
-    eprintln!("[Q8-manual-1 shared lock] {msg_shared:?}");
-    eprintln!("[Q8-manual-2/3 index.lock (no file_id / unconfirmed tree)] {msg_index:?}");
+        killed_locks::explain_lock_error(&mirror, &format!("fatal: Unable to create '{}': File exists.", packed_lock.display())).unwrap();
+    let msg_index =
+        killed_locks::explain_lock_error(&mirror, &format!("fatal: Unable to create '{}': File exists.", real_lock.display())).unwrap();
+    for (label, msg, expected_name) in [("shared", &msg_shared, "packed-refs.lock"), ("index", &msg_index, "index.lock")] {
+        assert!(msg.contains(expected_name), "Q8-6 ({label}): must name {expected_name}: {msg}");
+        assert!(msg.contains("程序无法确认它的来源"), "Q8-6 ({label}): must state origin is unconfirmed: {msg}");
+        assert!(!msg.contains("我们留下的") && !msg.contains("删除这个项目"), "Q8-6 ({label}): forbidden wording in {msg}");
+    }
 
     let _ = fs::remove_file(&real_lock);
     let _ = fs::remove_file(&missing_lock);
@@ -562,7 +604,7 @@ async fn acc_q10_crash_recovery_states() {
     fs::remove_file(&index_lock).unwrap();
     let pre2 = killed_locks::prepare_before_git(&mirror).unwrap();
     fs::write(&index_lock, b"temp-lock").unwrap();
-    killed_locks::record_orphan_after_kill(&mirror, true, &pre2);
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre2);
     assert!(rec_path.is_file());
     fs::remove_file(&index_lock).unwrap(); // user manually deleted lock
     let status = worktree::git(&mirror, &["status", "--porcelain"]).await;
@@ -615,4 +657,476 @@ async fn acc_d_exec_git_non_mirror_parity() {
     let out3 =
         worktree::git_with_env(&dir, &["rev-parse", "--is-inside-work-tree"], Duration::from_secs(10), &[("GIT_DIR", "/bogus")]).await;
     assert!(out3.ok && out3.stdout.trim() == "true", "{out3:?}");
+}
+
+#[cfg(windows)]
+fn make_dir_junction(parent: &Path, link_name: &str, target: &Path) {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J", link_name, target.to_str().unwrap()])
+        .current_dir(parent)
+        .stdin(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[cfg(unix)]
+fn make_dir_junction(parent: &Path, link_name: &str, target: &Path) {
+    std::os::unix::fs::symlink(target, parent.join(link_name)).unwrap();
+}
+
+#[cfg(windows)]
+fn remove_dir_junction(path: &Path) {
+    let _ = fs::remove_dir(path);
+}
+
+#[cfg(unix)]
+fn remove_dir_junction(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+/// AM1: On case-insensitive volumes (Windows / macOS), a real uppercase `INDEX.lock` on disk paired
+/// with a record naming `"index.lock"` (with matching full identity) must NOT be deleted because
+/// `has_exact_entry` requires a byte-for-byte directory entry match.
+/// (Skipped on Linux / case-sensitive volumes via `#[cfg(any(windows, target_os = "macos"))]`, where
+/// opening `index.lock` cannot alias `INDEX.lock`.)
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_am1_case_alias_index_lock_not_deleted() {
+    let mut w = world("acc-am1").await;
+    let user = util::test_dir("acc-am1-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let upper_lock = mirror.join(".git").join("INDEX.lock");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+
+    fs::write(&upper_lock, b"uppercase-case-alias").unwrap();
+    let id_upper = identity_of(&upper_lock);
+    let mirror_norm = registry::normalize(&mirror).to_string_lossy().into_owned();
+    let rec = json!({
+        "locks": [KilledLockRecord {
+            lock_name: "index.lock".into(),
+            mirror_path: mirror_norm,
+            killed_at_ms: 1,
+            identity: id_upper,
+        }]
+    });
+    fs::write(&rec_path, rec.to_string()).unwrap();
+
+    killed_locks::clear_orphan_locks(&mirror);
+    assert!(upper_lock.is_file(), "AM1: uppercase INDEX.lock on disk must NOT be deleted by an index.lock record");
+    assert!(!rec_path.exists(), "AM1: unmatched record must be invalidated");
+    let _ = fs::remove_file(&upper_lock);
+}
+
+/// AM2: `<data_dir>/local/<id>` replaced with a directory junction / symlink pointing elsewhere ->
+/// neither recognized nor cleared, and the pointed-to target is never touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_am2_base_junction_rejected() {
+    let mut w = world("acc-am2").await;
+    let user = util::test_dir("acc-am2-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let local_dir = w.data.join("local");
+    let base = local_dir.join(&id);
+    let decoy = util::test_dir("acc-am2-decoy");
+    let decoy_base = decoy.join("real-base");
+    fs::rename(&base, &decoy_base).unwrap();
+    make_dir_junction(&local_dir, &id, &decoy_base);
+
+    let mirror = base.join("mirror");
+    let decoy_lock = decoy_base.join("mirror").join(".git").join("index.lock");
+    let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+    fs::write(&decoy_lock, b"decoy-lock-bytes").unwrap();
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+    assert!(!decoy_base.join(LOCK_RECORD_FILE).exists(), "AM2: must NOT record lock when base is a junction");
+
+    // Also plant a valid record inside the decoy base and call clear_orphan_locks.
+    let id_lock = identity_of(&decoy_lock);
+    let rec = json!({
+        "locks": [KilledLockRecord {
+            lock_name: "index.lock".into(),
+            mirror_path: registry::normalize(&mirror).to_string_lossy().into_owned(),
+            killed_at_ms: 1,
+            identity: id_lock,
+        }]
+    });
+    fs::write(decoy_base.join(LOCK_RECORD_FILE), rec.to_string()).unwrap();
+    killed_locks::clear_orphan_locks(&mirror);
+    assert!(decoy_lock.is_file(), "AM2: must NOT delete lock when base is a junction");
+    assert!(decoy_base.join(LOCK_RECORD_FILE).is_file(), "AM2: must NOT touch decoy record when base is a junction");
+
+    remove_dir_junction(&base);
+    let _ = fs::remove_dir_all(&decoy);
+}
+
+/// AM3: `<mirror>/.git` replaced with a directory junction / symlink pointing elsewhere ->
+/// neither recognized nor cleared, and the pointed-to target is never touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_am3_git_dir_junction_rejected() {
+    let mut w = world("acc-am3").await;
+    let user = util::test_dir("acc-am3-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let git_dir = mirror.join(".git");
+    let decoy = util::test_dir("acc-am3-decoy");
+    let decoy_git = decoy.join("real-git");
+    fs::rename(&git_dir, &decoy_git).unwrap();
+    make_dir_junction(&mirror, ".git", &decoy_git);
+
+    let decoy_lock = decoy_git.join("index.lock");
+    let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+    fs::write(&decoy_lock, b"decoy-git-lock").unwrap();
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+    assert!(!base.join(LOCK_RECORD_FILE).exists(), "AM3: must NOT record lock when .git is a junction");
+
+    // Plant a matching record in `base` and call clear_orphan_locks.
+    let id_lock = identity_of(&decoy_lock);
+    let rec = json!({
+        "locks": [KilledLockRecord {
+            lock_name: "index.lock".into(),
+            mirror_path: registry::normalize(&mirror).to_string_lossy().into_owned(),
+            killed_at_ms: 1,
+            identity: id_lock,
+        }]
+    });
+    fs::write(base.join(LOCK_RECORD_FILE), rec.to_string()).unwrap();
+    killed_locks::clear_orphan_locks(&mirror);
+    assert!(decoy_lock.is_file(), "AM3: must NOT delete lock behind .git junction");
+    assert!(base.join(LOCK_RECORD_FILE).is_file(), "AM3: stands_copy must bail before touching record when .git is a junction");
+
+    remove_dir_junction(&git_dir);
+    let _ = fs::remove_file(base.join(LOCK_RECORD_FILE));
+    let _ = fs::remove_dir_all(&decoy);
+}
+
+/// AM4: Lock file larger than `MAX_HASH_BYTES` (1 MiB) -> never recorded on recognition; on
+/// cleanup, even with a matching forged record, record is invalidated and lock file is untouched.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_am4_oversized_lock_rejected_on_record_and_clear() {
+    let mut w = world("acc-am4").await;
+    let user = util::test_dir("acc-am4-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+
+    let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+    let oversized = vec![b'X'; 1024 * 1024 + 1];
+    fs::write(&index_lock, &oversized).unwrap();
+
+    // 1. Recognition must refuse oversized lock.
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+    assert!(!rec_path.exists(), "AM4: lock > 1 MiB must NOT be recorded");
+
+    // 2. Cleanup with matching record must invalidate record and leave lock untouched.
+    let id_big = identity_of(&index_lock);
+    assert_eq!(id_big.len, 1024 * 1024 + 1);
+    let rec = json!({
+        "locks": [KilledLockRecord {
+            lock_name: "index.lock".into(),
+            mirror_path: registry::normalize(&mirror).to_string_lossy().into_owned(),
+            killed_at_ms: 1,
+            identity: id_big,
+        }]
+    });
+    fs::write(&rec_path, rec.to_string()).unwrap();
+    killed_locks::clear_orphan_locks(&mirror);
+    assert!(index_lock.is_file(), "AM4: lock > 1 MiB must NOT be deleted on cleanup");
+    assert!(!rec_path.exists(), "AM4: record pointing to oversized lock must be invalidated");
+    let _ = fs::remove_file(&index_lock);
+}
+
+/// AM5 / AM6 / AM7: Mutate the SAME file in place (no delete/recreate, `file_id` stays identical):
+/// - AM5: change content only (same length, restore mtime & ctime) -> must NOT delete;
+/// - AM6: change mtime only (same content, same ctime) -> must NOT delete;
+/// - AM7 (Windows): change ctime only via `SetFileTime` (`FileTimesExt::set_created`) -> must NOT delete.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_am5_am6_am7_in_place_mutations_preserve_file_id_and_reject_clear() {
+    use std::io::{Seek, Write};
+
+    let mut w = world("acc-am567").await;
+    let user = util::test_dir("acc-am567-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+
+    let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+    fs::write(&index_lock, b"aaaa").unwrap();
+    let orig_meta = fs::metadata(&index_lock).unwrap();
+    let orig_mtime = orig_meta.modified().unwrap();
+    #[cfg(windows)]
+    let orig_ctime = orig_meta.created().unwrap();
+    let orig_id = identity_of(&index_lock);
+
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+    let saved_rec = fs::read(&rec_path).unwrap();
+
+    // Helper: set timestamps in place on the open file handle.
+    let set_times = |path: &Path, mtime: SystemTime, ctime: Option<SystemTime>| {
+        let f = OpenOptions::new().write(true).open(path).unwrap();
+        let mut times = fs::FileTimes::new().set_modified(mtime);
+        #[cfg(windows)]
+        if let Some(ct) = ctime {
+            use std::os::windows::fs::FileTimesExt;
+            times = times.set_created(ct);
+        }
+        #[cfg(not(windows))]
+        let _ = ctime;
+        f.set_times(times).unwrap();
+    };
+
+    // AM5: change content in place (same length, restore mtime & ctime so ONLY sha256 differs)
+    {
+        let mut f = OpenOptions::new().write(true).open(&index_lock).unwrap();
+        f.rewind().unwrap();
+        f.write_all(b"bbbb").unwrap();
+        f.flush().unwrap();
+    }
+    #[cfg(windows)]
+    set_times(&index_lock, orig_mtime, Some(orig_ctime));
+    #[cfg(not(windows))]
+    set_times(&index_lock, orig_mtime, None);
+    let after_am5 = identity_of(&index_lock);
+    assert_eq!(after_am5.file_id, orig_id.file_id, "AM5: file_id must be unchanged");
+    assert_eq!(after_am5.len, orig_id.len, "AM5: len must be unchanged");
+    assert_eq!(after_am5.modified_ns, orig_id.modified_ns, "AM5: modified_ns must be unchanged");
+    assert_eq!(after_am5.created_ns, orig_id.created_ns, "AM5: created_ns must be unchanged");
+    assert_ne!(after_am5.sha256, orig_id.sha256, "AM5: sha256 must differ");
+
+    fs::write(&rec_path, &saved_rec).unwrap();
+    killed_locks::clear_orphan_locks(&mirror);
+    assert!(index_lock.is_file(), "AM5: in-place content change (sha256 mismatch) must NOT delete lock");
+    assert!(!rec_path.exists(), "AM5: record must be invalidated");
+
+    // AM6: restore content, change modified_ns only (same file_id, len, sha256, created_ns)
+    {
+        let mut f = OpenOptions::new().write(true).open(&index_lock).unwrap();
+        f.rewind().unwrap();
+        f.write_all(b"aaaa").unwrap();
+        f.flush().unwrap();
+    }
+    let shifted_mtime = orig_mtime + Duration::from_secs(10);
+    #[cfg(windows)]
+    set_times(&index_lock, shifted_mtime, Some(orig_ctime));
+    #[cfg(not(windows))]
+    set_times(&index_lock, shifted_mtime, None);
+    let after_am6 = identity_of(&index_lock);
+    assert_eq!(after_am6.file_id, orig_id.file_id, "AM6: file_id must be unchanged");
+    assert_eq!(after_am6.sha256, orig_id.sha256, "AM6: sha256 must be unchanged");
+    assert_eq!(after_am6.created_ns, orig_id.created_ns, "AM6: created_ns must be unchanged");
+    assert_ne!(after_am6.modified_ns, orig_id.modified_ns, "AM6: modified_ns must differ");
+
+    fs::write(&rec_path, &saved_rec).unwrap();
+    killed_locks::clear_orphan_locks(&mirror);
+    assert!(index_lock.is_file(), "AM6: in-place mtime change (modified_ns mismatch) must NOT delete lock");
+    assert!(!rec_path.exists(), "AM6: record must be invalidated");
+
+    // AM7 (Windows): restore mtime, change created_ns only via SetFileTime (same MFT file ID, len, sha256, modified_ns).
+    // Note: on Windows `contain::volume::file_identity_of` embeds `<mft_id>-<created_ns>`, so shifting
+    // creation time also shifts the suffix of `file_id` while keeping the MFT ID unchanged. We verify
+    // BOTH (a) real `SetFileTime` in-place creation-time change is rejected, AND (b) a record whose
+    // `file_id`/`len`/`modified_ns`/`sha256` match the file on disk while `created_ns` is `None` is
+    // rejected (isolating the `created_ns` field itself so hardcoding `created_ns: None` turns red).
+    #[cfg(windows)]
+    {
+        let shifted_ctime = orig_ctime + Duration::from_secs(10);
+        set_times(&index_lock, orig_mtime, Some(shifted_ctime));
+        let after_am7 = identity_of(&index_lock);
+        assert_eq!(
+            after_am7.file_id.split('-').next(),
+            orig_id.file_id.split('-').next(),
+            "AM7: MFT file ID must be unchanged after SetFileTime"
+        );
+        assert_eq!(after_am7.sha256, orig_id.sha256, "AM7: sha256 must be unchanged");
+        assert_eq!(after_am7.modified_ns, orig_id.modified_ns, "AM7: modified_ns must be unchanged");
+        assert_ne!(after_am7.created_ns, orig_id.created_ns, "AM7: created_ns must differ");
+
+        fs::write(&rec_path, &saved_rec).unwrap();
+        killed_locks::clear_orphan_locks(&mirror);
+        assert!(index_lock.is_file(), "AM7a: in-place ctime change via SetFileTime must NOT delete lock");
+        assert!(!rec_path.exists(), "AM7a: record must be invalidated");
+
+        // AM7b: record with matching `file_id`/`len`/`modified_ns`/`sha256` but `created_ns: None`
+        // must NOT match the real file (whose `created_ns` is `Some(...)`).
+        let mut id_no_ctime = after_am7.clone();
+        id_no_ctime.created_ns = None;
+        let rec_no_ctime = json!({
+            "locks": [KilledLockRecord {
+                lock_name: "index.lock".into(),
+                mirror_path: registry::normalize(&mirror).to_string_lossy().into_owned(),
+                killed_at_ms: 1,
+                identity: id_no_ctime,
+            }]
+        });
+        fs::write(&rec_path, rec_no_ctime.to_string()).unwrap();
+        killed_locks::clear_orphan_locks(&mirror);
+        assert!(index_lock.is_file(), "AM7b: record with created_ns=None must NOT delete file whose created_ns is Some");
+        assert!(!rec_path.exists(), "AM7b: record must be invalidated");
+    }
+
+    let _ = fs::remove_file(&index_lock);
+}
+
+/// AM9: Hand-crafted record with empty `file_id`, `modified_ns`, or `sha256` must be rejected at
+/// record-validation time (before touching the lock), invalidating the whole record file while
+/// leaving the lock untouched.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_am9_empty_identity_fields_rejected() {
+    let mut w = world("acc-am9").await;
+    let user = util::test_dir("acc-am9-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+    let mirror_norm = registry::normalize(&mirror).to_string_lossy().into_owned();
+
+    fs::write(&index_lock, b"keep-me").unwrap();
+    let base_id = identity_of(&index_lock);
+
+    // On Windows, hold `index.lock` with share_mode(0) so that if `read_and_validate_records`
+    // failed to reject the empty field, `verify_and_remove_open_handle` would return `KeepRecord`
+    // and leave the record file behind — proving rejection happens in `read_and_validate_records`.
+    #[cfg(windows)]
+    let _excl = {
+        use std::os::windows::fs::OpenOptionsExt;
+        OpenOptions::new().read(true).share_mode(0).open(&index_lock).unwrap()
+    };
+
+    for (label, mut bad_id) in [("empty_file_id", base_id.clone()), ("empty_modified_ns", base_id.clone()), ("empty_sha256", base_id)] {
+        match label {
+            "empty_file_id" => bad_id.file_id.clear(),
+            "empty_modified_ns" => bad_id.modified_ns.clear(),
+            "empty_sha256" => bad_id.sha256.clear(),
+            _ => unreachable!(),
+        }
+        let rec = json!({
+            "locks": [KilledLockRecord {
+                lock_name: "index.lock".into(),
+                mirror_path: mirror_norm.clone(),
+                killed_at_ms: 1,
+                identity: bad_id,
+            }]
+        });
+        fs::write(&rec_path, rec.to_string()).unwrap();
+        killed_locks::clear_orphan_locks(&mirror);
+        assert!(index_lock.is_file(), "AM9 ({label}): lock must NOT be deleted");
+        assert!(!rec_path.exists(), "AM9 ({label}): record with empty identity field must be rejected and invalidated immediately");
+    }
+
+    #[cfg(windows)]
+    drop(_excl);
+    let _ = fs::remove_file(&index_lock);
+}
+
+/// AM10: Another kernel git enters `ActiveGitGuard` right between the first `active_git_on` check
+/// and the second `active_git_on` re-check inside `record_orphan_after_kill` -> must NOT record.
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_am10_concurrent_git_arrives_between_active_checks() {
+    let mut w = world("acc-am10").await;
+    let user = util::test_dir("acc-am10-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+
+    let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+    fs::write(&index_lock, b"race-lock").unwrap();
+
+    let held_guard: Arc<Mutex<Option<worktree::ActiveGitGuard>>> = Arc::new(Mutex::new(None));
+    let held_clone = held_guard.clone();
+    let mirror_clone = mirror.clone();
+    let _hook = killed_locks::test_between_active_checks::arm(&mirror, move || {
+        *held_clone.lock().unwrap() = Some(worktree::ActiveGitGuard::enter(&mirror_clone));
+    });
+
+    killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
+    assert!(held_guard.lock().unwrap().is_some(), "AM10: test seam hook must have executed");
+    assert!(!base.join(LOCK_RECORD_FILE).exists(), "AM10: git arriving between the two active_git_on checks must prevent recording");
+
+    drop(held_guard.lock().unwrap().take());
+    let _ = fs::remove_file(&index_lock);
+}
+
+/// Q4.1 minimal reproduction: `active_git_on` is in-process only. While this process runs a git on
+/// `<mirror>` that times out and confirms its own process tree empty, an external process (e.g.,
+/// `--mcp-stdio`, a second kernel since there is no single-instance lock, or a CLI with tools)
+/// creates `<mirror>/.git/index.lock` and closes its handle right before `rename(index.lock -> index)`.
+/// All 7 conditions (A1–A7) pass in this process, so the external process's live lock is wrongly
+/// recorded as an orphan (awaiting planner ruling before touching product code).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_q4_1_cross_process_close_to_rename_window_repro() {
+    let mut w = world("acc-q41").await;
+    let user = util::test_dir("acc-q41-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+
+    // External process creates index.lock AFTER our git starts, closes its handle (modeling git's
+    // `close_lock_file_gently()` before `rename()`), and stays alive.
+    let lock_for_spawn = index_lock.clone();
+    let mirror_for_wait = mirror.clone();
+    let ext_task = tokio::spawn(async move {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while worktree::active_git_on(&mirror_for_wait) == 0 {
+            assert!(std::time::Instant::now() < deadline, "our git never became active");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let script = "const fs=require('fs'); fs.writeFileSync(process.argv[1], 'external-proc-lock'); setInterval(()=>{}, 1000);";
+        let child = std::process::Command::new("node")
+            .args(["-e", script, lock_for_spawn.to_str().unwrap()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !lock_for_spawn.is_file() {
+            assert!(std::time::Instant::now() < deadline, "external process never created index.lock");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        child
+    });
+
+    // Our git starts when index.lock is absent, times out, and its own Job tree IS confirmed empty.
+    let out =
+        worktree::git_limited(&mirror, &["-c", "alias.hang=!node -e \"setInterval(()=>{},1000)\"", "hang"], Duration::from_millis(1200))
+            .await;
+    assert_eq!(out.ended, Ended::TimedOut, "{out:?}");
+
+    let mut ext_child = ext_task.await.unwrap();
+    let recorded = base.join(LOCK_RECORD_FILE).is_file();
+    let _ = ext_child.kill();
+    let _ = ext_child.wait();
+    let _ = fs::remove_file(&index_lock);
+    let _ = fs::remove_file(base.join(LOCK_RECORD_FILE));
+
+    // Documents the Q4.1 finding: with current A1–A7 (in-process `active_git_on` only), the
+    // external process's lock IS recorded as an orphan during the close-to-rename window.
+    assert!(recorded, "Q4.1 repro expected current A1-A7 to misclassify external process's lock as orphan");
 }
