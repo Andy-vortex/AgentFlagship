@@ -441,37 +441,75 @@ function removeDirTree(dir: string): void {
 }
 
 /**
- * 按换行符增量重组子进程 stdout/stderr 的行，并用 StringDecoder 处理跨 chunk 的多字节 UTF-8 字符。
- * 避免 Rust 未缓冲 stderr（如 eprintln! 分多次 write 写出前缀与正文）在高负载下被拆成残缺行。
+ * 单行拼行缓冲上限（按 JS UTF-16 码元数计，64 * 1024 = 65536 个码元）。
+ * 按 V8 字符串内部表示，单行缓冲上限约 64 KiB（拉丁/ASCII）至 128 KiB（UTF-16）。
  */
-function createLineSplitter(onLine: (line: string) => void): {
+export const MAX_LINE_BUFFER_CHARS = 64 * 1024;
+
+export interface LineSplitter {
   push: (chunk: Buffer | string) => void;
   flush: () => void;
-} {
+  /** 当前尚未交出的缓冲长度（UTF-16 码元数），只读 */
+  pendingLength: () => number;
+}
+
+/**
+ * 按换行符增量重组子进程 stdout/stderr 的行，并用 StringDecoder 处理跨 chunk 的多字节 UTF-8 字符。
+ * 避免 Rust 未缓冲 stderr（如 eprintln! 分多次 write 写出前缀与正文）在高负载下被拆成残缺行。
+ * 当连续无换行的内容超过 maxChars（默认 MAX_LINE_BUFFER_CHARS）时，按上限切分并交出，
+ * 且切分点绝不落在 UTF-16 代理对（surrogate pair）中间，保证不丢内容、不产生乱码。
+ */
+export function createLineSplitter(
+  onLine: (line: string) => void,
+  maxChars: number = MAX_LINE_BUFFER_CHARS,
+): LineSplitter {
+  const limit = Math.max(2, Math.floor(maxChars));
   const decoder = new StringDecoder('utf8');
   let pending = '';
-  const emit = (raw: string) => {
+  const emitLine = (raw: string) => {
     const trimmed = raw.replace(/\r$/, '').trimEnd();
     if (trimmed) onLine(trimmed);
+  };
+  const emitForcedChunk = (raw: string) => {
+    if (raw) onLine(raw);
+  };
+  const drain = () => {
+    while (pending.length > 0) {
+      const newlineIdx = pending.indexOf('\n');
+      if (newlineIdx !== -1 && newlineIdx <= limit) {
+        emitLine(pending.slice(0, newlineIdx));
+        pending = pending.slice(newlineIdx + 1);
+        continue;
+      }
+      if (pending.length > limit) {
+        let cut = limit;
+        // 切点前一个码元若是高代理（0xD800–0xDBFF），退回 1 个码元避免把代理对拦腰切断
+        const lastCode = pending.charCodeAt(cut - 1);
+        if (cut > 1 && lastCode >= 0xd800 && lastCode <= 0xdbff) {
+          cut -= 1;
+        }
+        emitForcedChunk(pending.slice(0, cut));
+        pending = pending.slice(cut);
+        continue;
+      }
+      break;
+    }
   };
   return {
     push(chunk: Buffer | string) {
       pending += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-      let newlineIdx = pending.indexOf('\n');
-      while (newlineIdx !== -1) {
-        emit(pending.slice(0, newlineIdx));
-        pending = pending.slice(newlineIdx + 1);
-        newlineIdx = pending.indexOf('\n');
-      }
+      drain();
     },
     flush() {
       const rest = decoder.end();
       if (rest) pending += rest;
+      drain();
       if (!pending) return;
-      for (const part of pending.split('\n')) {
-        emit(part);
-      }
+      emitLine(pending);
       pending = '';
+    },
+    pendingLength() {
+      return pending.length;
     },
   };
 }

@@ -18,8 +18,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   KERNEL_EXIT_ALREADY_RUNNING,
+  MAX_LINE_BUFFER_CHARS,
   KernelLauncher,
   buildRustKernelPlan,
+  createLineSplitter,
   defaultKernelTimings,
   describeRustStartFailure,
   extractKernelAlreadyRunningMessage,
@@ -1592,4 +1594,155 @@ test('KX20F 真内核：数据目录已被第一个内核占用且第二个内�
   assert.equal(secondLauncher.getPid(), undefined, '不残留第二个内核进程');
   assert.equal(isAlive(firstPid), true, '第一个内核仍在运行');
   assert.equal(await getStatus(first.port, '/api/health', firstToken), 200);
+});
+
+test('KX20FR：拼行器喂入 1 MiB 不带换行的分片内容时，pending 始终不超过上限且交出的各行首尾相接等于原内容', async t => {
+  assert.equal(MAX_LINE_BUFFER_CHARS, 64 * 1024, '默认单行缓冲上限应为 64 KiB 码元');
+
+  // 1) 直接测 createLineSplitter：喂入 1 MiB（1024 * 1024 个字符）无换行内容，分很多片
+  const pattern = '0123456789abcdef日志内容';
+  const targetChars = 1024 * 1024;
+  const original = pattern.repeat(Math.ceil(targetChars / pattern.length)).slice(0, targetChars);
+  const fullBytes = Buffer.from(original, 'utf8');
+
+  const lines = [];
+  let maxObservedPending = 0;
+  const splitter = createLineSplitter((line) => {
+    lines.push(line);
+  });
+
+  // 按非对齐片长（4093 字节）分片喂入，同时检验跨 chunk UTF-8 与上限控制
+  const chunkSize = 4093;
+  for (let offset = 0; offset < fullBytes.length; offset += chunkSize) {
+    splitter.push(fullBytes.subarray(offset, offset + chunkSize));
+    const currentPending = splitter.pendingLength();
+    if (currentPending > maxObservedPending) maxObservedPending = currentPending;
+    assert.ok(
+      currentPending <= MAX_LINE_BUFFER_CHARS,
+      `任意时刻 pending 长度（${currentPending}）不得超过上限 ${MAX_LINE_BUFFER_CHARS}`,
+    );
+  }
+  splitter.flush();
+  assert.equal(splitter.pendingLength(), 0, 'flush 后 pending 必须清空');
+  assert.ok(lines.length >= Math.ceil(targetChars / MAX_LINE_BUFFER_CHARS), `应按上限切成多行，实际 ${lines.length} 行`);
+  for (const line of lines) {
+    assert.ok(line.length <= MAX_LINE_BUFFER_CHARS, `单行长度 ${line.length} 不得超过上限 ${MAX_LINE_BUFFER_CHARS}`);
+    assert.equal(line.includes('\uFFFD'), false, '切分不得产生替换字符');
+  }
+  assert.equal(lines.join(''), original, '交出的各行首尾相接必须等于原内容');
+  assert.ok(maxObservedPending <= MAX_LINE_BUFFER_CHARS);
+
+  // 2) 端到端通过 KernelLauncher 的 stderr 喂入超长无换行内容：完整进日志、按上限切成多行、不丢内容
+  const root = tempRoot(t);
+  const longStderr = 'S'.repeat(MAX_LINE_BUFFER_CHARS * 2 + 123);
+  const longBytes = Buffer.from(longStderr, 'utf8');
+  const stderrLogs = [];
+  const fakeSpawn = () => {
+    const proc = Object.assign(new EventEmitter(), {
+      pid: 94001,
+      killed: false,
+      exitCode: null,
+      signalCode: null,
+      stdin: Object.assign(new EventEmitter(), { end() {} }),
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill() { this.killed = true; return true; },
+    });
+    setTimeout(() => {
+      for (let offset = 0; offset < longBytes.length; offset += 8192) {
+        proc.stderr.emit('data', longBytes.subarray(offset, offset + 8192));
+      }
+      proc.stderr.emit('end');
+      proc.exitCode = 1;
+      proc.emit('exit', 1, null);
+      proc.emit('close', 1, null);
+    }, 5);
+    return proc;
+  };
+  const launcher = new KernelLauncher({
+    log: (_level, scope, message) => {
+      if (scope === 'STDERR') stderrLogs.push(message);
+    },
+    tmpDir: root,
+    spawn: fakeSpawn,
+  });
+  await assert.rejects(
+    launcher.start({
+      preferredPort: 3001,
+      plan: () => ({ command: 'fake-kernel', args: [], cwd: root, env: {}, logDetail: { mode: 'rust' } }),
+    }),
+    /Kernel 进程意外退出/,
+  );
+  assert.equal(stderrLogs.length, 3, '2 * 上限 + 123 字符应被切成 3 行进入 STDERR 日志');
+  for (const line of stderrLogs) {
+    assert.ok(line.length <= MAX_LINE_BUFFER_CHARS);
+  }
+  assert.equal(stderrLogs.join(''), longStderr, '进入日志的各行拼接应等于原始超长 stderr');
+});
+
+test('KX20FR：拼行缓冲上限恰好落在多字节字符或代理对上时，不出现替换字符且拼回等于原内容', () => {
+  const hasLoneSurrogate = (text) => {
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) return true;
+        i += 1;
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 情形 A：默认 64 KiB 上限恰好落在 UTF-16 代理对（'🚀' = \uD83D\uDE80，UTF-8 4 字节）中间
+  {
+    const prefix = 'a'.repeat(MAX_LINE_BUFFER_CHARS - 1);
+    const emoji = '🚀'; // 2 UTF-16 code units, 4 UTF-8 bytes
+    const suffix = '尾段中文🌟结束';
+    const original = prefix + emoji + suffix;
+    const bytes = Buffer.from(original, 'utf8');
+
+    const lines = [];
+    const splitter = createLineSplitter((line) => lines.push(line));
+    // 故意在代理对的 UTF-8 字节中间切 chunk，叠加测试 StringDecoder 与上限代理对保护
+    const emojiUtf8Start = Buffer.byteLength(prefix, 'utf8');
+    splitter.push(bytes.subarray(0, emojiUtf8Start + 2));
+    assert.ok(splitter.pendingLength() <= MAX_LINE_BUFFER_CHARS);
+    splitter.push(bytes.subarray(emojiUtf8Start + 2));
+    assert.ok(splitter.pendingLength() <= MAX_LINE_BUFFER_CHARS);
+    splitter.flush();
+
+    assert.equal(lines.length, 2, '上限退 1 码元避开代理对，应切成 2 行');
+    assert.equal(lines[0].length, MAX_LINE_BUFFER_CHARS - 1);
+    assert.equal(lines[1], emoji + suffix);
+    for (const line of lines) {
+      assert.equal(line.includes('\uFFFD'), false, '不得出现替换字符 \\uFFFD');
+      assert.equal(hasLoneSurrogate(line), false, '不得出现孤立代理码元');
+      assert.equal(Buffer.from(line, 'utf8').toString('utf8'), line, '每行经 UTF-8 往返编码不得产生替换字符');
+    }
+    assert.equal(lines.join(''), original, '拼回去必须严格等于原内容');
+  }
+
+  // 情形 B：多字节中文（3 字节 UTF-8）与连续代理对跨多个上限边界
+  {
+    const original = '汉'.repeat(MAX_LINE_BUFFER_CHARS - 1) + '🎉'.repeat(10) + '字'.repeat(MAX_LINE_BUFFER_CHARS);
+    const bytes = Buffer.from(original, 'utf8');
+    const lines = [];
+    const splitter = createLineSplitter((line) => lines.push(line));
+    for (let offset = 0; offset < bytes.length; offset += 10007) {
+      splitter.push(bytes.subarray(offset, offset + 10007));
+      assert.ok(splitter.pendingLength() <= MAX_LINE_BUFFER_CHARS);
+    }
+    splitter.flush();
+
+    assert.ok(lines.length >= 2);
+    for (const line of lines) {
+      assert.ok(line.length <= MAX_LINE_BUFFER_CHARS);
+      assert.equal(line.includes('\uFFFD'), false, '不得出现替换字符 \\uFFFD');
+      assert.equal(hasLoneSurrogate(line), false, '不得出现孤立代理码元');
+      assert.equal(Buffer.from(line, 'utf8').toString('utf8'), line);
+    }
+    assert.equal(lines.join(''), original);
+  }
 });
