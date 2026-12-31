@@ -420,7 +420,6 @@ test('Rust 路径：父进程（桌面端）死掉时内核跟着退出', async 
   const cleanup = getTestCleanup(t);
   const parent = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   cleanup.trackChild('launcher-parent', parent);
-  cleanup.trackPid('nested-fake-kernel', () => readEvents(eventsFile).find(e => e.event === 'start')?.pid);
   await new Promise((resolve, reject) => {
     parent.stdout.on('data', d => { if (String(d).includes('ready')) resolve(); });
     parent.once('exit', code => reject(new Error('launcher process exited early: ' + code)));
