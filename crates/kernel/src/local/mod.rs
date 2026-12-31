@@ -21,6 +21,7 @@ pub(crate) mod names;
 mod notes;
 mod over;
 pub mod publish;
+pub mod purge;
 mod receipt;
 pub mod registry;
 mod removal;
