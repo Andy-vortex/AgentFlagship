@@ -19,7 +19,14 @@ import {
   resolveKernelRecoveryAction,
   shouldQuitOnWindowAllClosed,
 } from './boot-failure';
-import { KernelRestarter, MANUAL_RETRY_REASON, type KernelRestartStatus } from './kernel-restart';
+import {
+  KernelRestarter,
+  RESTART_MENU_LABEL,
+  RETRY_HINT,
+  formatGiveUpDialogText,
+  formatKernelNoticeText,
+  type KernelRestartStatus,
+} from './kernel-restart';
 import { isExternalWebUrl, isMainWindowSender, mainWindowIpc } from './ipc-sender';
 import { appendDesktopLog, getDesktopLogDir, type DesktopLogLevel } from './logger';
 import { guardNavigation, guardPermissions } from './web-guards';
@@ -50,21 +57,6 @@ interface KernelUserNotice {
   message: string;
 }
 
-function kernelNoticeText(status: KernelRestartStatus): string {
-  if (status.state === 'restarting') {
-    if (status.reason === MANUAL_RETRY_REASON) return '正在重新启动后台服务，请稍候，暂时无法操作。';
-    return `后台服务意外停止，正在自动重新启动（第 ${status.attempt} 次，最多 ${status.maxAttempts} 次）。请稍候，暂时无法操作。`;
-  }
-  if (status.state === 'restarted') {
-    // 不保证“任务已中断”：内核被强杀或原生崩溃时，执行进程及其子进程可能还活着、还在改工作区。
-    return '后台服务已重新启动，界面已重新连接。之前正在执行的任务可能没有正常结束，个别执行进程也可能仍在后台运行；请先检查相关会话和工作区，再决定是否继续。停止前已自动保存的输入还在，之后输入的内容可能没有保存。';
-  }
-  return `后台服务多次意外停止，已暂停自动重启。${RETRY_HINT}也可以打开日志目录，把 kernel.log 和 desktop-kernel.log 发给维护者；或退出后重新打开 AgentFlagship。`;
-}
-
-// 放弃后能再试的入口：状态条和弹框上的“重试”按钮、菜单“视图 → 重新启动后台服务”。
-const RESTART_MENU_LABEL = '重新启动后台服务';
-const RETRY_HINT = `可以点“重试”，或在菜单“视图 → ${RESTART_MENU_LABEL}”中再启动一次；`;
 const SESSION_END_NOTICE = `系统正在注销或关机，后台服务已停止，不会自动重新启动。如果系统并没有注销或关机，${RETRY_HINT.replace(/；$/, '。')}`;
 
 // Windows 注销或关机时，系统会先后发出 query-session-end 和 session-end，并可能在应用退出前
@@ -118,7 +110,7 @@ function requestKernelRetry(source: string): boolean {
 function handleKernelStatus(status: KernelRestartStatus, result?: KernelStartResult): void {
   logMain(status.state === 'restarted' ? 'INFO' : 'WARN', 'KERNEL', `内核重启状态: ${status.state}`, status);
   updateRestartMenuItem();
-  const notice: KernelUserNotice = { state: status.state, message: kernelNoticeText(status) };
+  const notice: KernelUserNotice = { state: status.state, message: formatKernelNoticeText(status) };
   if (status.state === 'restarted' && result) {
     // 新内核有新的会话凭据（端口尽量沿用原来的），重新加载页面让界面从 preload 取到新凭据。
     targetUrl = result.baseUrl;
@@ -127,14 +119,14 @@ function handleKernelStatus(status: KernelRestartStatus, result?: KernelStartRes
     return;
   }
   sendKernelNotice(notice);
-  if (status.state === 'gave-up') void askAfterGivingUp(notice.message);
+  if (status.state === 'gave-up') void askAfterGivingUp(status);
 }
 
-async function askAfterGivingUp(message: string): Promise<void> {
+async function askAfterGivingUp(status: Extract<KernelRestartStatus, { state: 'gave-up' }>): Promise<void> {
   const controller = new AbortController();
   giveUpDialog = controller;
   try {
-    await showGiveUpDialog(message, controller.signal);
+    await showGiveUpDialog(status, controller.signal);
   } finally {
     if (giveUpDialog === controller) giveUpDialog = null;
   }
@@ -199,13 +191,17 @@ const bootRunner = new KernelBootRunner<KernelStartResult>({
   log: logMain,
 });
 
-async function showGiveUpDialog(message: string, signal: AbortSignal): Promise<void> {
+async function showGiveUpDialog(
+  status: Extract<KernelRestartStatus, { state: 'gave-up' }>,
+  signal: AbortSignal,
+): Promise<void> {
+  const dialogText = formatGiveUpDialogText(status);
   for (;;) {
     if (signal.aborted) return;
     const { options, actions } = buildKernelRecoveryDialog({
-      title: 'AgentFlagship 后台服务已停止',
-      message: '后台服务多次意外停止',
-      detail: message,
+      title: dialogText.title,
+      message: dialogText.message,
+      detail: dialogText.detail,
       retryLabel: '重试',
       quitLabel: '退出 AgentFlagship',
       allowLater: true,

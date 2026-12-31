@@ -3,6 +3,7 @@
  * 不依赖 Electron，全部外部能力由调用方注入，便于在无桌面环境下做单元测试。
  */
 
+import { isKernelAlreadyRunningError } from './kernel-launch.ts';
 import type { DesktopLogLevel } from './logger';
 
 export type KernelRecoveryAction = 'retry' | 'open-logs' | 'quit' | 'later';
@@ -36,12 +37,16 @@ export interface BuildKernelRecoveryDialogParams {
 }
 
 export interface BootFailureStage {
+  /** 对话框标题（省略时使用 BOOT_FAILURE_DIALOG_TITLE） */
+  dialogTitle?: string;
   /** 框正文里写的步骤名（人话，不写函数名） */
   stepLabel: string;
   /** 框主提示（人话） */
   message: string;
   /** 框正文首行说明 */
   summary: string;
+  /** 框正文里原因那一行的前缀（省略时默认“失败原因”） */
+  reasonLabel?: string;
   /** 这一步重做是否有意义（决定是否显示“再试一次”按钮） */
   allowRetry: boolean;
 }
@@ -165,6 +170,28 @@ export const START_KERNEL_STAGE: BootFailureStage = {
   allowRetry: true,
 };
 
+export const ALREADY_RUNNING_DIALOG_TITLE = 'AgentFlagship 未能启动';
+export const ALREADY_RUNNING_DIALOG_MESSAGE = '这个数据目录已经有一个 AgentFlagship 内核在运行';
+export const OWN_PREVIOUS_EXITING_DIALOG_MESSAGE = '上一次的后台服务还没有完全退出';
+
+export const ALREADY_RUNNING_STAGE: BootFailureStage = {
+  dialogTitle: ALREADY_RUNNING_DIALOG_TITLE,
+  stepLabel: '启动本地调度内核',
+  message: ALREADY_RUNNING_DIALOG_MESSAGE,
+  summary: '这个数据目录已经有一个 AgentFlagship 内核在运行，所以这次没有启动。\n请先关掉另一个 AgentFlagship 之后点“再试一次”，或者点“退出”。',
+  reasonLabel: '内核说明',
+  allowRetry: true,
+};
+
+export const OWN_PREVIOUS_EXITING_STAGE: BootFailureStage = {
+  dialogTitle: ALREADY_RUNNING_DIALOG_TITLE,
+  stepLabel: '启动本地调度内核',
+  message: OWN_PREVIOUS_EXITING_DIALOG_MESSAGE,
+  summary: '上一次的后台服务还没有完全退出，所以这次没有启动。\n请稍等片刻后点“再试一次”，或者点“退出”。',
+  reasonLabel: '内核说明',
+  allowRetry: true,
+};
+
 export const CREATE_WINDOW_STAGE: BootFailureStage = {
   stepLabel: '打开主窗口',
   message: '无法打开主窗口',
@@ -243,17 +270,20 @@ export function formatBootFailureDetail(
   reason: string,
   logDir: string,
   openLogError?: string | null,
-  stage: Pick<BootFailureStage, 'stepLabel' | 'summary'> = START_KERNEL_STAGE,
+  stage: Pick<BootFailureStage, 'stepLabel' | 'summary' | 'reasonLabel'> = START_KERNEL_STAGE,
 ): string {
   const lines = [
     stage.summary,
     `失败步骤：${stage.stepLabel}`,
-    '',
-    `失败原因：${reason}`,
+  ];
+  if (reason) {
+    lines.push('', `${stage.reasonLabel ?? '失败原因'}：${reason}`);
+  }
+  lines.push(
     '',
     `运行日志目录：${logDir}`,
     '可查看其中的 desktop-main.log、desktop-kernel.log 或 kernel.log。',
-  ];
+  );
   if (openLogError) {
     lines.push('', `打开日志目录失败：${openLogError}（请手动前往上述目录查看日志）。`);
   }
@@ -472,6 +502,24 @@ export class KernelBootRunner<T> {
         started = await this.deps.startKernel();
         break;
       } catch (err) {
+        if (isKernelAlreadyRunningError(err)) {
+          const ownExiting = err.ownPreviousStillExiting;
+          this.deps.log(
+            'WARN',
+            'BOOT',
+            ownExiting
+              ? '上一次的后台服务还没有完全退出，本次未启动'
+              : '数据目录已有另一个 AgentFlagship 内核在运行，本次未启动',
+            err,
+          );
+          if (this.deps.isQuitting()) return null;
+          const kernelText = err.kernelMessage ? formatErrorReason(err.kernelMessage) : '';
+          const stage = ownExiting ? OWN_PREVIOUS_EXITING_STAGE : ALREADY_RUNNING_STAGE;
+          const outcome = await this.askUserAfterFailure(kernelText, stage);
+          if (outcome === 'retry') continue;
+          if (outcome === 'quit' || outcome === 'user-closed' || !this.deps.isQuitting()) this.deps.quit();
+          return null;
+        }
         this.deps.log('ERROR', 'BOOT', 'AgentFlagship 启动失败', err);
         if (this.deps.isQuitting()) return null;
         const reason = formatErrorReason(err);
@@ -577,7 +625,7 @@ export class KernelBootRunner<T> {
       const controller = new AbortController();
       this.dialogController = controller;
       const { options, actions } = buildKernelRecoveryDialog({
-        title: BOOT_FAILURE_DIALOG_TITLE,
+        title: stage.dialogTitle ?? BOOT_FAILURE_DIALOG_TITLE,
         message: stage.message,
         detail,
         allowRetry: stage.allowRetry,
