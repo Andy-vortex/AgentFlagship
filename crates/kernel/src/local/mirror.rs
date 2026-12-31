@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::json;
 
 use super::scan::{self, Admission, CLOUD_ATTRIBUTES, Entry, Probe, ScanError, ScanOptions, ScanReport, Skipped, UserApproval};
-use super::{files, mirror_config, registry};
+use super::{files, lock, mirror_config, registry, work};
 use crate::logging;
 use crate::worktree::{self, Ended, NoAnswer};
 use aside::Known;
@@ -1003,6 +1003,45 @@ fn copy_all(
     Ok(done)
 }
 
+/// Extracts `(data_dir, project_id)` when `area.base()` has the standard `<data_dir>/local/<12-hex-id>` layout.
+fn project_lock_owner(area: &Area) -> Option<(&Path, &str)> {
+    let base = area.base();
+    let id = base.file_name()?.to_str()?;
+    let valid_id = id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !valid_id {
+        return None;
+    }
+    let local_dir = base.parent()?;
+    if local_dir.file_name()?.to_str()? != "local" {
+        return None;
+    }
+    let data_dir = local_dir.parent()?;
+    Some((data_dir, id))
+}
+
+/// Defense-in-depth write guard at `mirror::import` and `mirror::sync`: refuses if any reader
+/// (in this process or another) or supervisor CLI is currently reading the internal copy.
+fn ensure_no_readers(area: &Area) -> Result<Option<(lock::FileLock, lock::FileLock)>, MirrorError> {
+    let Some((data_dir, id)) = project_lock_owner(area) else {
+        return Ok(None);
+    };
+    if work::has_local_readers(data_dir, id) {
+        let who = work::describe_local_readers(data_dir, id).map_or_else(|| "有程序正在读取程序里保存的那一份".to_string(), |r| r.who());
+        return Err(MirrorError::Blocked(format!("{who}，现在不能更新程序里保存的那一份。请等它结束后再试。")));
+    }
+    if work::holds_no_readers(data_dir, id) {
+        return Ok(None);
+    }
+    let Some(no_readers) = lock::no_readers(data_dir, id).map_err(|e| io_error("核对有没有程序正在读取内部副本", e))? else {
+        return Err(MirrorError::Blocked("另一个进程正在读取程序里保存的那一份，现在不能更新。请等它结束后再试。".into()));
+    };
+    let Some(no_cli) = lock::try_no_cli(data_dir, id).map_err(|e| io_error("核对有没有主控命令行正在读取内部副本", e))?
+    else {
+        return Err(MirrorError::Blocked("主控命令行正在读取程序里保存的那一份，现在不能更新。请等它结束后再试。".into()));
+    };
+    Ok(Some((no_readers, no_cli)))
+}
+
 /// First import of the user's folder: scan, check the user's approval (`scan::admit`), build the
 /// mirror in `<base>/mirror.partial-<random>`, record one commit on `main`, then move it to
 /// `<base>/mirror`. On any error the partial folder is removed and nothing is left behind.
@@ -1014,6 +1053,7 @@ pub async fn import(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Phase, u64, u64),
 ) -> Result<Outcome, MirrorError> {
+    let _no_readers = ensure_no_readers(area)?;
     let report = scan_and_admit(area, options, source, approval, cancel, progress)?;
     let mirror = area.mirror();
     if is_link(&mirror)? {
@@ -1110,6 +1150,7 @@ pub async fn sync(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Phase, u64, u64),
 ) -> Result<Outcome, MirrorError> {
+    let _no_readers = ensure_no_readers(area)?;
     let mirror = area.mirror();
     if is_link(&mirror)? {
         return Err(MirrorError::Linked(mirror));

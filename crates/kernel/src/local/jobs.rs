@@ -541,6 +541,12 @@ pub fn in_use() -> ApiError {
     )
 }
 
+/// Someone is actively reading the internal copy (planning, compacting, indexing, or another process).
+pub fn reading_in_use(readers: &work::ReadersBusy, deleting: bool) -> ApiError {
+    let action = if deleting { "移除" } else { "刷新或导入" };
+    ApiError::conflict(format!("{}，现在不能{}。请等它结束后再试，你的文件夹没有动过", readers.who(), action), Some("LOCAL_PROJECT_IN_USE"))
+}
+
 /// A run waits for the user's decision (`work::undecided`): a refresh would make it impossible to merge.
 pub fn undecided(goals: &[String]) -> ApiError {
     ApiError::conflict(

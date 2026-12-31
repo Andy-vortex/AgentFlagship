@@ -114,7 +114,7 @@ pub async fn compact_session(state: &Shared, session_id: &str, force: bool, unat
         .collect::<Vec<_>>()
         .join("\n\n");
         let workspace = str_of(&session, "workspacePath");
-        let refined = match crate::local::work::reading_folder(state, &workspace).await {
+        let refined = match crate::local::work::reading_folder_as(state, &workspace, crate::local::work::ReaderKind::Compact).await {
             Ok((folder, _kept)) => {
                 fast_inference(state, session_id, &folder, &supervisor, (CHECKPOINT_SYSTEM_PROMPT, &user), unattended).await
             }
@@ -169,6 +169,8 @@ pub async fn fast_inference(
         return None;
     }
     let executable = supervisor["executablePath"].as_str().filter(|p| !p.is_empty())?;
+    let _reading =
+        crate::local::work::reading_mirror(std::path::Path::new(workspace), crate::local::work::ReaderKind::Compact).await.ok()?;
     let id = str_of(&supervisor, "id");
     let prompt = format!("{system}\n\n{user}");
     let mcp = memory::supervisor_mcp_config(state);

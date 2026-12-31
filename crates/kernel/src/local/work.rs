@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use chrono::TimeZone;
 use serde_json::{Map, Value, json};
@@ -41,12 +41,249 @@ pub const WRITE_BACK_READY: bool = true;
 
 /// How long a planning waits for someone else who has the project before it plans on the copy as it is.
 const PLANNING_WAIT: Duration = Duration::from_secs(20);
+/// How long an automatic write (dispatch sync, write-back, undo) waits for active readers before refusing.
+const READERS_WAIT: Duration = Duration::from_secs(5);
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 const LOCK_PAUSE: Duration = Duration::from_millis(50);
-/// Whoever only looks whether a copy could be deleted keeps readers out for a moment.
+/// Whoever only looks whether a copy could be deleted or updated keeps readers out for a moment.
 const READING_ATTEMPTS: u32 = 40;
 /// More of this program's own commits than this after a delivery are not looked through.
 const MAX_SYNCS: usize = 1_000;
+
+/// What kind of reader currently reads inside a project's internal copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReaderKind {
+    Planning,
+    Compact,
+    CodeIndex,
+    ConflictView,
+    Other,
+}
+
+impl ReaderKind {
+    fn label(self) -> &'static str {
+        match self {
+            ReaderKind::Planning => "正在规划",
+            ReaderKind::Compact => "正在整理对话摘要",
+            ReaderKind::CodeIndex => "正在建立或读取代码索引",
+            ReaderKind::ConflictView => "正在查看写回冲突",
+            ReaderKind::Other => "正在读取程序里保存的那一份",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct ReaderCounts {
+    planning: usize,
+    compact: usize,
+    code_index: usize,
+    conflict_view: usize,
+    other: usize,
+}
+
+impl ReaderCounts {
+    fn slot(&mut self, kind: ReaderKind) -> &mut usize {
+        match kind {
+            ReaderKind::Planning => &mut self.planning,
+            ReaderKind::Compact => &mut self.compact,
+            ReaderKind::CodeIndex => &mut self.code_index,
+            ReaderKind::ConflictView => &mut self.conflict_view,
+            ReaderKind::Other => &mut self.other,
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.planning + self.compact + self.code_index + self.conflict_view + self.other
+    }
+
+    fn labels(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for (count, kind) in [
+            (self.planning, ReaderKind::Planning),
+            (self.compact, ReaderKind::Compact),
+            (self.code_index, ReaderKind::CodeIndex),
+            (self.conflict_view, ReaderKind::ConflictView),
+            (self.other, ReaderKind::Other),
+        ] {
+            if count > 0 {
+                out.push(kind.label());
+            }
+        }
+        out
+    }
+}
+
+/// Truthful description of who is currently reading an internal copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadersBusy {
+    /// Registered readers in this process.
+    Local(Vec<&'static str>),
+    /// A tool-enabled supervisor CLI (`direct.rs::run_cli`) holds `<project>.cli.lock`.
+    DirectCli,
+    /// Another process (e.g. `--mcp-stdio`) holds `<project>.reading.lock`.
+    OtherProcess,
+}
+
+impl ReadersBusy {
+    pub fn who(&self) -> String {
+        match self {
+            ReadersBusy::Local(labels) => format!("当前{}", labels.join("、")),
+            ReadersBusy::DirectCli => "主控命令行正在读取程序里保存的那一份".into(),
+            ReadersBusy::OtherProcess => "另一个进程正在读取程序里保存的那一份".into(),
+        }
+    }
+}
+
+static ACTIVE_READERS: LazyLock<StdMutex<HashMap<(String, String), ReaderCounts>>> = LazyLock::new(StdMutex::default);
+static HELD_NO_READERS: LazyLock<StdMutex<HashMap<(String, String), usize>>> = LazyLock::new(StdMutex::default);
+
+fn data_dir_key(data_dir: &Path) -> String {
+    let norm = registry::normalize(data_dir);
+    let raw = norm.to_string_lossy();
+    #[cfg(windows)]
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    #[cfg(not(windows))]
+    let stripped = raw.into_owned();
+
+    #[cfg(windows)]
+    let mut out = stripped.replace('/', "\\");
+    #[cfg(not(windows))]
+    let mut out = stripped;
+
+    #[cfg(windows)]
+    {
+        while out.len() > 3 && out.ends_with('\\') {
+            out.pop();
+        }
+        out.to_lowercase()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        while out.len() > 1 && out.ends_with('/') {
+            out.pop();
+        }
+        out.to_lowercase()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        while out.len() > 1 && out.ends_with('/') {
+            out.pop();
+        }
+        out
+    }
+}
+
+fn reader_key(data_dir: &Path, project_id: &str) -> (String, String) {
+    (data_dir_key(data_dir), project_id.to_string())
+}
+
+/// Whether this process currently has any registered reader on `(data_dir, project_id)`.
+pub(super) fn has_local_readers(data_dir: &Path, project_id: &str) -> bool {
+    let key = reader_key(data_dir, project_id);
+    ACTIVE_READERS.lock().unwrap_or_else(|p| p.into_inner()).get(&key).is_some_and(|c| c.total() > 0)
+}
+
+/// Truthful description of this process's active readers on `(data_dir, project_id)`, if any.
+pub(super) fn describe_local_readers(data_dir: &Path, project_id: &str) -> Option<ReadersBusy> {
+    let key = reader_key(data_dir, project_id);
+    let table = ACTIVE_READERS.lock().unwrap_or_else(|p| p.into_inner());
+    let labels = table.get(&key)?.labels();
+    (!labels.is_empty()).then_some(ReadersBusy::Local(labels))
+}
+
+/// Whether this process's outer `Turn` already holds exclusive `no_readers` + `try_no_cli`.
+pub(super) fn holds_no_readers(data_dir: &Path, project_id: &str) -> bool {
+    let key = reader_key(data_dir, project_id);
+    HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner()).get(&key).is_some_and(|&n| n > 0)
+}
+
+/// Cross-process exclusive guard keeping all readers and direct CLIs out while a writer mutates the copy.
+#[derive(Debug)]
+struct NoReadersGuard {
+    key: (String, String),
+    _no_cli: FileLock,
+    _no_readers: FileLock,
+}
+
+impl Drop for NoReadersGuard {
+    fn drop(&mut self) {
+        let mut table = HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(count) = table.get_mut(&self.key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                table.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn try_no_readers_now(data_dir: &Path, project_id: &str) -> Result<Result<NoReadersGuard, ReadersBusy>, String> {
+    if let Some(local) = describe_local_readers(data_dir, project_id) {
+        return Ok(Err(local));
+    }
+    let Some(no_readers) = lock::no_readers(data_dir, project_id).map_err(|e| no_lock(&e))? else {
+        return Ok(Err(describe_local_readers(data_dir, project_id).unwrap_or(ReadersBusy::OtherProcess)));
+    };
+    let Some(no_cli) = lock::try_no_cli(data_dir, project_id).map_err(|e| no_lock(&e))? else {
+        return Ok(Err(describe_local_readers(data_dir, project_id).unwrap_or(ReadersBusy::DirectCli)));
+    };
+    let key = reader_key(data_dir, project_id);
+    *HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner()).entry(key.clone()).or_insert(0) += 1;
+    Ok(Ok(NoReadersGuard { key, _no_cli: no_cli, _no_readers: no_readers }))
+}
+
+fn readers_wait_limit(_project_id: &str) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = test_hooks::readers_wait(_project_id) {
+        return limit;
+    }
+    READERS_WAIT
+}
+
+async fn wait_no_readers(state: &Shared, project: &LocalProject) -> Result<NoReadersGuard, String> {
+    let deadline = Instant::now() + readers_wait_limit(&project.id);
+    loop {
+        match try_no_readers_now(&state.data_dir, &project.id)? {
+            Ok(guard) => return Ok(guard),
+            Err(busy) => {
+                if state.orchestrator.shutting_down() {
+                    return Err("程序正在退出，没有开始。".into());
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!("{}，等待超时仍未结束，这次没有继续。你的文件夹没有改动，请等它结束后再试。", busy.who()));
+                }
+                tokio::time::sleep(LOCK_PAUSE).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test_hooks {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Duration;
+
+    static READERS_WAIT_OVERRIDE: LazyLock<Mutex<HashMap<String, Duration>>> = LazyLock::new(Mutex::default);
+
+    pub fn set_readers_wait(project_id: &str, limit: Duration) {
+        READERS_WAIT_OVERRIDE.lock().unwrap().insert(project_id.to_string(), limit);
+    }
+
+    pub fn clear_readers_wait(project_id: &str) {
+        READERS_WAIT_OVERRIDE.lock().unwrap().remove(project_id);
+    }
+
+    pub fn readers_wait(project_id: &str) -> Option<Duration> {
+        READERS_WAIT_OVERRIDE.lock().unwrap().get(project_id).copied()
+    }
+}
 
 /// `WRITE_BACK_READY`, which a test can take back for one project.
 fn write_back_ready(_project: &LocalProject) -> bool {
@@ -147,7 +384,8 @@ pub fn turn(mirror: &Path) -> Arc<Mutex<()>> {
 /// dispatch until its run is registered.
 #[derive(Debug)]
 pub struct Turn {
-    // In this order: the next in line here finds the file free.
+    // In this order: reader exclusivity is released first, then the project file lock, then the in-process mutex.
+    no_readers: Option<NoReadersGuard>,
     _file: FileLock,
     _here: OwnedMutexGuard<()>,
 }
@@ -194,7 +432,7 @@ async fn take(state: &Shared, project: &LocalProject) -> Result<Turn, String> {
     let here = turn(&project.mirror_path).lock_owned().await;
     loop {
         if let Some(file) = lock::project(&state.data_dir, &project.id).map_err(|e| no_lock(&e))? {
-            let turn = Turn { _file: file, _here: here };
+            let turn = Turn { no_readers: None, _file: file, _here: here };
             has_its_name(state, project).await?;
             return Ok(turn);
         }
@@ -224,11 +462,12 @@ pub async fn lock_for(state: &Shared, mirror: &Path) -> Result<Option<(LocalProj
     }
 }
 
-/// The project's lock for a refresh or a deletion: refused at once (`jobs::in_use`) while someone
-/// else has it or a run of the project works, in this process or another. A run that waits for the
-/// user's decision keeps a refresh out too; a deletion asks the user about it first (`undecided`).
+/// The project's lock for a refresh or a deletion: refused at once (`jobs::in_use` /
+/// `jobs::reading_in_use`) while someone else has it, anyone reads in the copy, or a run of the
+/// project works, in this process or another. A run that waits for the user's decision keeps a
+/// refresh out too; a deletion asks the user about it first (`undecided`).
 pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> ApiResult<Turn> {
-    let (turn, busy) = idle(state, project).await?;
+    let (turn, busy) = idle(state, project, deleting).await?;
     // Who deletes it looks for it under both names. A run that waits for the user needs it under its own as well.
     if !deleting {
         with_its_name(state, project).await.map_err(|why| ApiError::conflict(why, Some("LOCAL_PROJECT_IN_USE")))?;
@@ -242,20 +481,25 @@ pub async fn claim(state: &Shared, project: &LocalProject, deleting: bool) -> Ap
 
 /// The same for work the user did not ask for: refused as for a refresh, and the copy keeps the name it has.
 pub async fn claim_unasked(state: &Shared, project: &LocalProject) -> ApiResult<Turn> {
-    let (turn, busy) = idle(state, project).await?;
+    let (turn, busy) = idle(state, project, false).await?;
     busy.map_or(Ok(turn), |goals| Err(jobs::undecided(&goals)))
 }
 
-/// The lock of a project nobody works on, and the goals of the runs that wait for the user.
-async fn idle(state: &Shared, project: &LocalProject) -> ApiResult<(Turn, Option<Vec<String>>)> {
+/// The lock of a project nobody works on and nobody reads, and the goals of the runs that wait for the user.
+async fn idle(state: &Shared, project: &LocalProject, deleting: bool) -> ApiResult<(Turn, Option<Vec<String>>)> {
     let here = turn(&project.mirror_path).try_lock_owned().map_err(|_| jobs::in_use())?;
     let file = lock::project(&state.data_dir, &project.id).map_err(|e| ApiError::internal(no_lock(&e)))?;
-    let turn = Turn { _file: file.ok_or_else(jobs::in_use)?, _here: here };
-    match busy(state, project).await.map_err(ApiError::internal)? {
-        None => Ok((turn, None)),
-        Some(Busy::Working) => Err(jobs::in_use()),
-        Some(Busy::Undecided(goals)) => Ok((turn, Some(goals))),
-    }
+    let mut turn = Turn { no_readers: None, _file: file.ok_or_else(jobs::in_use)?, _here: here };
+    let busy_state = match busy(state, project).await.map_err(ApiError::internal)? {
+        None => None,
+        Some(Busy::Working) => return Err(jobs::in_use()),
+        Some(Busy::Undecided(goals)) => Some(goals),
+    };
+    let guard = try_no_readers_now(&state.data_dir, &project.id)
+        .map_err(ApiError::internal)?
+        .map_err(|readers| jobs::reading_in_use(&readers, deleting))?;
+    turn.no_readers = Some(guard);
+    Ok((turn, busy_state))
 }
 
 /// Marks a run as working on the project for every other process, until the lock is dropped. Every run
@@ -287,12 +531,17 @@ pub struct Hold {
 
 /// Holds the project at `folder`; `None` when it is not a local folder project (see `find`). A
 /// project that is gone once the wait is over is an error: its folder must never pass for a Git one.
+/// Waits up to `READERS_WAIT` for active readers to finish so the copy is never mutated under them.
 pub async fn hold(state: &Shared, folder: &str) -> Result<Option<Hold>, String> {
     let Some(project) = find(state, folder).await? else { return Ok(None) };
-    let turn = Arc::new(take(state, &project).await?);
+    let mut turn = take(state, &project).await?;
     // The row may have changed while this waited.
     match find_as(state, folder, true).await? {
-        Some(now) if now.id == project.id => Ok(Some(Hold { project: now, turn })),
+        Some(now) if now.id == project.id => {
+            let guard = wait_no_readers(state, &now).await?;
+            turn.no_readers = Some(guard);
+            Ok(Some(Hold { project: now, turn: Arc::new(turn) }))
+        }
         _ => {
             lock::forget_project(&state.data_dir, &project.id);
             Err("这个本地文件夹项目刚刚被删除或换掉了，没有派工。请重新打开它。".into())
@@ -359,30 +608,84 @@ pub struct Planning {
     pub reading: Reading,
 }
 
-/// Somebody reads in an internal copy: nobody deletes it meanwhile, in this process or another. Nothing for any other
-/// folder.
 #[derive(Debug)]
-#[must_use = "the copy may be deleted as soon as this is dropped"]
-pub struct Reading(#[allow(dead_code)] Option<FileLock>);
+struct HeldReading {
+    key: (String, String),
+    kind: ReaderKind,
+    _file: FileLock,
+}
 
-async fn begin_reading(state: &Shared, project: &LocalProject) -> Result<Reading, String> {
+impl Drop for HeldReading {
+    fn drop(&mut self) {
+        let mut table = ACTIVE_READERS.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(counts) = table.get_mut(&self.key) {
+            let slot = counts.slot(self.kind);
+            *slot = slot.saturating_sub(1);
+            if counts.total() == 0 {
+                table.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// Somebody reads in an internal copy: nobody changes or deletes it meanwhile, in this process or
+/// another. Nothing for any other folder.
+#[derive(Debug)]
+#[must_use = "the copy may be changed or deleted as soon as this is dropped"]
+pub struct Reading(Option<HeldReading>);
+
+fn reading_refused_message(project_id: &str) -> String {
+    match jobs::live(project_id).running {
+        Some(r) if r.status == "DELETING" => "这个本地文件夹项目正在被移除，没有读取。".into(),
+        Some(_) => "这个本地文件夹项目正在导入或刷新，现在不能读取，请等刷新结束后再试。".into(),
+        None => "程序正在更新或移除这个本地文件夹项目里保存的那一份，现在不能读取，请稍后再试。".into(),
+    }
+}
+
+async fn begin_reading_in(data_dir: &Path, project_id: &str, kind: ReaderKind) -> Result<Reading, String> {
     for attempt in 0..READING_ATTEMPTS {
         if attempt > 0 {
             tokio::time::sleep(LOCK_PAUSE).await;
         }
-        if let Some(held) = lock::reading(&state.data_dir, &project.id).map_err(|e| no_lock(&e))? {
-            return Ok(Reading(Some(held)));
+        if let Some(held) = lock::reading(data_dir, project_id).map_err(|e| no_lock(&e))? {
+            let key = reader_key(data_dir, project_id);
+            {
+                let mut table = ACTIVE_READERS.lock().unwrap_or_else(|p| p.into_inner());
+                *table.entry(key.clone()).or_default().slot(kind) += 1;
+            }
+            return Ok(Reading(Some(HeldReading { key, kind, _file: held })));
         }
     }
-    Err("这个本地文件夹项目正在被移除，没有读取。".into())
+    Err(reading_refused_message(project_id))
+}
+
+async fn begin_reading(state: &Shared, project: &LocalProject, kind: ReaderKind) -> Result<Reading, String> {
+    begin_reading_in(&state.data_dir, &project.id, kind).await
+}
+
+/// Acquires a shared [`Reading`] lock when `mirror` is a registered internal copy's mirror path;
+/// returns `Ok(Reading(None))` without touching disk for any other folder.
+pub async fn reading_mirror(mirror: &Path, kind: ReaderKind) -> Result<Reading, String> {
+    let Some(base) = super::killed_locks::mirror_base(mirror) else {
+        return Ok(Reading(None));
+    };
+    let (Some(id), Some(data_dir)) = (base.file_name().and_then(|n| n.to_str()), base.parent().and_then(Path::parent)) else {
+        return Ok(Reading(None));
+    };
+    begin_reading_in(data_dir, id, kind).await
 }
 
 /// The folder the supervisor may read for the project at `folder`, and the right to read there. The user's own folder
 /// of a local folder project is never it: what was left out of the copy is kept from every member.
 pub async fn reading_folder(state: &Shared, folder: &str) -> Result<(String, Reading), String> {
+    reading_folder_as(state, folder, ReaderKind::Other).await
+}
+
+/// [`reading_folder`] recording a specific [`ReaderKind`] for truthful user messages.
+pub async fn reading_folder_as(state: &Shared, folder: &str, kind: ReaderKind) -> Result<(String, Reading), String> {
     let Some(project) = registered(state, folder).await? else { return Ok((folder.to_string(), Reading(None))) };
     ready(state, &project, false).await?;
-    let reading = begin_reading(state, &project).await?;
+    let reading = begin_reading(state, &project, kind).await?;
     // It may have been removed right before.
     match registered(state, folder).await? {
         Some(now) if now.id == project.id => Ok((copy_of(state, &now, false).await?, reading)),
@@ -391,7 +694,7 @@ pub async fn reading_folder(state: &Shared, folder: &str) -> Result<(String, Rea
 }
 
 /// Read-locks the registered local folder project that `run` belongs to, verifying the internal copy
-/// matches `run["workspace"]` and still exists. Nothing removes the copy while `Reading` is held.
+/// matches `run["workspace"]` and still exists. Nothing changes or removes the copy while `Reading` is held.
 pub(super) async fn reading_project(state: &Shared, run: &Value) -> Result<(LocalProject, Reading), String> {
     let folder = run["workspaceKey"].as_str().unwrap_or_default();
     let copy = run["workspace"].as_str().unwrap_or_default();
@@ -399,7 +702,7 @@ pub(super) async fn reading_project(state: &Shared, run: &Value) -> Result<(Loca
         return Err("找不到这个本地文件夹项目的登记记录。".into());
     };
     ready(state, &project, false).await?;
-    let reading = begin_reading(state, &project).await?;
+    let reading = begin_reading(state, &project, ReaderKind::ConflictView).await?;
     match registered(state, folder).await? {
         Some(now)
             if now.id == project.id
@@ -422,14 +725,12 @@ async fn copy_of(state: &Shared, project: &LocalProject, mine: bool) -> Result<S
 }
 
 /// `reading_folder` for a planning that starts now: the copy is brought up to date first unless a run
-/// works on it, someone keeps it for long, or the user has to be asked; then it is used as it is.
+/// works on it, someone else reads or keeps it for long, or the user has to be asked; then it is used as it is.
 pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> {
     let Some(project) = registered(state, folder).await? else {
         return Ok(Planning { folder: folder.to_string(), note: None, aside: None, reading: Reading(None) });
     };
     ready(state, &project, false).await?;
-    // Before the copy is brought up to date: from then on it is there until the planning is over.
-    let reading = begin_reading(state, &project).await?;
     let taken = tokio::time::timeout(PLANNING_WAIT, take(state, &project)).await;
     // The row may have changed while this waited. A project deleted meanwhile must not be taken for a
     // folder nobody registered: that one is read where it is.
@@ -437,11 +738,45 @@ pub async fn planning(state: &Shared, folder: &str) -> Result<Planning, String> 
         Some(now) if now.id == project.id => now,
         _ => return Err("这个本地文件夹项目刚刚被删除或换掉了，没有规划。请重新打开它。".into()),
     };
-    let copy = copy_of(state, &project, matches!(taken, Ok(Ok(_)))).await?;
-    let synced = match taken {
-        Ok(Ok(turn)) => Hold { project: project.clone(), turn: Arc::new(turn) }.update(state).await.map(|_| ()),
-        Ok(Err(why)) => Err(why),
-        Err(_) => Err("这个文件夹正在导入、刷新或派工，或者程序正在整理保存的那一份。".into()),
+    let (copy, reading, synced) = match taken {
+        Ok(Ok(mut turn)) => {
+            let copy = copy_of(state, &project, true).await?;
+            match try_no_readers_now(&state.data_dir, &project.id) {
+                Ok(Ok(guard)) => {
+                    turn.no_readers = Some(guard);
+                    let hold = Hold { project: project.clone(), turn: Arc::new(turn) };
+                    let synced = hold.update(state).await.map(|_| ());
+                    // Hand off seamlessly while still holding `<project>.lock`: release exclusive
+                    // reader lock, acquire shared `Reading`, then release `<project>.lock`.
+                    let mut turn = Arc::try_unwrap(hold.turn).expect("update completed");
+                    turn.no_readers = None;
+                    let reading = begin_reading(state, &project, ReaderKind::Planning).await?;
+                    drop(turn);
+                    (copy, reading, synced)
+                }
+                Ok(Err(readers)) => {
+                    let reading = begin_reading(state, &project, ReaderKind::Planning).await?;
+                    drop(turn);
+                    (copy, reading, Err(format!("{}，为免影响正在读取的内容，没有先刷新。", readers.who())))
+                }
+                Err(why) => {
+                    let reading = begin_reading(state, &project, ReaderKind::Planning).await?;
+                    drop(turn);
+                    (copy, reading, Err(why))
+                }
+            }
+        }
+        Ok(Err(why)) => {
+            let reading = begin_reading(state, &project, ReaderKind::Planning).await?;
+            let copy = copy_of(state, &project, false).await?;
+            (copy, reading, Err(why))
+        }
+        Err(_) => {
+            let why = "这个文件夹正在导入、刷新或派工，或者程序正在整理保存的那一份。".into();
+            let reading = begin_reading(state, &project, ReaderKind::Planning).await?;
+            let copy = copy_of(state, &project, false).await?;
+            (copy, reading, Err(why))
+        }
     };
     let note = synced.err().map(|why| {
         let at = project.last_sync_at.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
@@ -684,3 +1019,7 @@ fn told(error: &MirrorError) -> String {
         e => format!("更新程序里保存的那一份没有成功：{e}。你的文件夹没有改动，请重试。"),
     }
 }
+
+#[cfg(test)]
+#[path = "read_guard_tests.rs"]
+mod read_guard_tests;
