@@ -136,3 +136,19 @@ test('world-operations.json is refused when it disagrees with world.ts or with i
   assert.throws(broken(ops => { ops[1].events = ['NO_SUCH_SERVER_EVENT']; }), /unknown event NO_SUCH_SERVER_EVENT/);
   assert.throws(broken(ops => { ops[0].description = ''; }), /description/);
 });
+
+test('openapi.yaml declares revision and 409 LAYOUT_CONFLICT on every /api/world/layout write route', () => {
+  const doc = requireFrom('kernel-conformance')('yaml').parse(readFileSync(path.join(contractDir, 'openapi.yaml'), 'utf8'));
+  const placements = doc.paths['/api/world/layout/placements/{ownedId}'];
+  const decor = doc.paths['/api/world/layout/decor/{slot}'];
+  assert.equal(placements.put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/PlaceFurnitureRequest');
+  assert.equal(decor.put.requestBody.content['application/json'].schema.$ref, '#/components/schemas/ChooseDecorRequest');
+  for (const [label, op] of [['DELETE placements', placements.delete], ['DELETE decor', decor.delete]]) {
+    const rev = (op.parameters ?? []).find(p => p.name === 'revision' && p.in === 'query');
+    assert.ok(rev && rev.required === true, `${label} must declare required query parameter revision in openapi.yaml`);
+  }
+  for (const [label, op] of [['PUT placements', placements.put], ['DELETE placements', placements.delete], ['PUT decor', decor.put], ['DELETE decor', decor.delete]]) {
+    const codes = op.responses?.['409']?.content?.['application/json']?.schema?.['x-codes'] ?? [];
+    assert.ok(codes.includes('LAYOUT_CONFLICT'), `${label} must declare 409 LAYOUT_CONFLICT in openapi.yaml`);
+  }
+});

@@ -188,7 +188,7 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   INVALID_LAYOUT: { reason: '这次布置的内容无效', hint: '刷新后再摆一次。' },
   NOT_PLACEABLE: { reason: '只有公司买下的家具能摆进办公室', hint: '换一件家具。' },
   DECOR_SLOT_MISMATCH: { reason: '这件装修不能用在这个位置', hint: '换一件，或换一个位置。' },
-  LAYOUT_CONFLICT: { reason: '办公室的布置刚在别处改过', hint: '看过最新的样子再摆一次。' },
+  LAYOUT_CONFLICT: { reason: '办公室的布置刚在别处改过', hint: '看过最新的样子再改一次。' },
   PLACEMENT_OUT_OF_ROOM: { reason: '这里放不下', hint: '换一个没有桌椅、墙和走道的地方。' },
   PLACEMENT_LIMIT: { reason: '办公室里的家具已经摆满了', hint: '最多摆 120 件，先收起别的。' },
   // What the user says to a member at work (POST /api/threads/{id}/intervene, action input). The words stay beside the line

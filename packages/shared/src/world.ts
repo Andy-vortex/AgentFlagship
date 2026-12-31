@@ -488,6 +488,18 @@ export interface EquipRequest {
   ownedId: string;
 }
 
+export interface ChooseDecorRequest {
+  ownedId: string;
+  /** WorldLayout.revision the client has seen; another one is 409 LAYOUT_CONFLICT. */
+  revision: number;
+}
+
+/** Query of DELETE /api/world/layout/placements/{ownedId} and DELETE /api/world/layout/decor/{slot}. */
+export interface LayoutRevisionQuery {
+  /** WorldLayout.revision the client has seen; another one is 409 LAYOUT_CONFLICT. */
+  revision: number;
+}
+
 export interface PlaceFurnitureRequest {
   col: number;
   row: number;

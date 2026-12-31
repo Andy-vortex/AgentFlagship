@@ -70,10 +70,10 @@ fn a_piece_is_placed_moved_turned_and_put_away_with_one_revision_per_real_change
     let (moved, changed) = place(&mut conn, &piece, &at(1, 11, 90, 1)).unwrap();
     assert_eq!((moved["placements"].clone(), moved["revision"].clone(), changed), (spot(1, 11, 90), json!(2), true));
 
-    let (away, changed) = put_away(&mut conn, &piece).unwrap();
+    let (away, changed) = put_away(&mut conn, &piece, 2).unwrap();
     assert_eq!((away["placements"].clone(), away["revision"].clone(), changed), (json!([]), json!(3), true));
-    assert_eq!(put_away(&mut conn, &piece).unwrap(), (away.clone(), false));
-    assert_eq!(put_away(&mut conn, "own_00000000000000ff").unwrap(), (away, false), "an item nobody owns stands nowhere");
+    assert_eq!(put_away(&mut conn, &piece, 2).unwrap(), (away.clone(), false), "already in storage: retry with stale revision succeeds");
+    assert_eq!(put_away(&mut conn, "own_00000000000000ff", 0).unwrap(), (away, false), "an item nobody owns stands nowhere");
 }
 
 #[test]
@@ -121,7 +121,8 @@ fn refusals_have_their_codes_and_change_nothing() {
     for (id, body, status, expected) in cases {
         assert_eq!(code(place(&mut conn, id, &body)), (status, expected), "{id} {body}");
     }
-    assert_eq!(code(put_away(&mut conn, "own_XYZ")), (400, INVALID));
+    assert_eq!(code(put_away(&mut conn, "own_XYZ", 0)), (400, INVALID));
+    assert_eq!(code(put_away(&mut conn, &piece, -1)), (400, INVALID));
     assert_eq!(layout(&conn).unwrap(), json!({ "level": 0, "placements": [], "decor": {}, "revision": 0 }));
 }
 
@@ -156,7 +157,7 @@ fn a_piece_the_bigger_room_has_no_place_for_stays_until_it_is_put_away() {
     assert_eq!((grown["level"].clone(), grown["revision"].clone()), (json!(1), json!(1)), "a room raises the level, not the revision");
     assert_eq!((grown["placements"][0]["col"].clone(), grown["placements"][0]["row"].clone()), (json!(col), json!(row)));
     assert_eq!(code(place(&mut conn, &piece, &at(col, row, 90, 1))), (409, "PLACEMENT_OUT_OF_ROOM"));
-    put_away(&mut conn, &piece).unwrap();
+    put_away(&mut conn, &piece, 1).unwrap();
     assert_eq!(code(place(&mut conn, &piece, &at(col, row, 0, 2))), (409, "PLACEMENT_OUT_OF_ROOM"));
 }
 
@@ -174,7 +175,7 @@ fn at_most_120_pieces_stand_and_a_full_office_can_still_be_rearranged() {
     let one_more = own(&conn, 1001, furniture(1, 1), TREASURY);
     assert_eq!(code(place(&mut conn, &one_more, &at(2, 10, 0, 2))), (409, "PLACEMENT_LIMIT"));
     place(&mut conn, &first, &at(3, 10, 0, 2)).expect("moving is no new piece");
-    put_away(&mut conn, &last).unwrap();
+    put_away(&mut conn, &last, 3).unwrap();
     place(&mut conn, &one_more, &at(2, 10, 0, 4)).expect("one was put away");
 }
 
@@ -185,36 +186,124 @@ fn decor_is_chosen_replaced_and_cleared_per_place() {
     let wall = own(&conn, 3, decor(DecorSlot::Wall, 0), TREASURY);
     let plant = own(&conn, 4, furniture(1, 1), TREASURY);
     let members = own(&conn, 5, decor(DecorSlot::Floor, 0), "member:codex");
-    let wear = |id: &str| json!({ "ownedId": id });
+    let wear = |id: &str, rev: i64| json!({ "ownedId": id, "revision": rev });
 
-    let (one, changed) = choose_decor(&mut conn, "floor", &wear(&floors[0])).unwrap();
+    let (one, changed) = choose_decor(&mut conn, "floor", &wear(&floors[0], 0)).unwrap();
     let item = catalog::entry(decor(DecorSlot::Floor, 0)).unwrap();
     assert!(changed);
     assert_eq!(one["decor"], json!({ "floor": { "ownedId": floors[0], "itemId": item.id, "assetKey": item.asset_key } }));
-    assert_eq!(choose_decor(&mut conn, "floor", &wear(&floors[0])).unwrap(), (one, false), "the same floor again");
-    choose_decor(&mut conn, "wall", &wear(&wall)).unwrap();
-    let (two, _) = choose_decor(&mut conn, "floor", &wear(&floors[1])).unwrap();
+    assert_eq!(
+        choose_decor(&mut conn, "floor", &wear(&floors[0], 0)).unwrap(),
+        (one, false),
+        "the same floor again, even with stale revision"
+    );
+    choose_decor(&mut conn, "wall", &wear(&wall, 1)).unwrap();
+    let (two, _) = choose_decor(&mut conn, "floor", &wear(&floors[1], 2)).unwrap();
     assert_eq!((two["decor"]["floor"]["ownedId"].clone(), two["revision"].clone()), (json!(floors[1]), json!(3)));
     assert_eq!(two["decor"]["wall"]["ownedId"], json!(wall), "the wall is kept");
 
     for (slot, body, status, expected) in [
-        ("floor", wear(&wall), 400, "DECOR_SLOT_MISMATCH"),
-        ("floor", wear(&plant), 400, "DECOR_SLOT_MISMATCH"),
-        ("floor", wear(&members), 400, "DECOR_SLOT_MISMATCH"),
-        ("floor", wear("own_00000000000000ff"), 404, "OWNED_ITEM_NOT_FOUND"),
-        ("floor", wear("own_XYZ"), 400, INVALID),
+        ("floor", wear(&wall, 3), 400, "DECOR_SLOT_MISMATCH"),
+        ("floor", wear(&plant, 3), 400, "DECOR_SLOT_MISMATCH"),
+        ("floor", wear(&members, 3), 400, "DECOR_SLOT_MISMATCH"),
+        ("floor", wear("own_00000000000000ff", 3), 404, "OWNED_ITEM_NOT_FOUND"),
+        ("floor", wear("own_XYZ", 3), 400, INVALID),
         ("floor", json!({}), 400, INVALID),
-        ("ceiling", wear(&floors[0]), 400, INVALID),
+        ("floor", json!({ "ownedId": floors[0] }), 400, INVALID),
+        ("floor", json!({ "ownedId": floors[0], "revision": -1 }), 400, INVALID),
+        ("floor", json!({ "ownedId": floors[0], "revision": 1.5 }), 400, INVALID),
+        ("floor", json!({ "ownedId": floors[0], "revision": "3" }), 400, INVALID),
+        ("floor", wear(&floors[0], 2), 409, "LAYOUT_CONFLICT"),
+        ("floor", wear(&floors[0], 4), 409, "LAYOUT_CONFLICT"),
+        ("ceiling", wear(&floors[0], 3), 400, INVALID),
     ] {
         assert_eq!(code(choose_decor(&mut conn, slot, &body)), (status, expected), "{slot} {body}");
     }
-    assert_eq!(code(clear_decor(&mut conn, "ceiling")), (400, INVALID));
+    assert_eq!(code(clear_decor(&mut conn, "ceiling", 3)), (400, INVALID));
+    assert_eq!(code(clear_decor(&mut conn, "floor", -1)), (400, INVALID));
+    assert_eq!(code(clear_decor(&mut conn, "floor", 2)), (409, "LAYOUT_CONFLICT"));
+    assert_eq!(code(clear_decor(&mut conn, "floor", 4)), (409, "LAYOUT_CONFLICT"));
     assert_eq!(layout(&conn).unwrap(), two);
 
-    let (cleared, changed) = clear_decor(&mut conn, "floor").unwrap();
+    let (cleared, changed) = clear_decor(&mut conn, "floor", 3).unwrap();
     assert!(changed);
     assert_eq!((cleared["decor"].as_object().unwrap().len(), cleared["revision"].clone()), (1, json!(4)));
-    assert_eq!(clear_decor(&mut conn, "floor").unwrap(), (cleared, false));
+    assert_eq!(clear_decor(&mut conn, "floor", 3).unwrap(), (cleared, false), "already default: retry with stale revision succeeds");
+}
+
+#[test]
+fn query_revision_requires_non_negative_integer() {
+    let parse = |entries: &[(&str, &str)]| {
+        let map: HashMap<String, String> = entries.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
+        query_revision(&map)
+    };
+    assert_eq!(parse(&[("revision", "0")]).unwrap(), 0);
+    assert_eq!(parse(&[("revision", "42")]).unwrap(), 42);
+    for bad in [
+        &[][..],
+        &[("revision", "")][..],
+        &[("revision", "-1")][..],
+        &[("revision", "1.5")][..],
+        &[("revision", "abc")][..],
+        &[("revision", "+1")][..],
+        &[("revision", " 1")][..],
+        &[("revision", "99999999999999999999999")][..],
+    ] {
+        let err = parse(bad).expect_err("must be refused");
+        assert_eq!((err.status.as_u16(), err.code), (400, Some(INVALID)), "{bad:?}");
+    }
+}
+
+#[test]
+fn late_put_away_choose_decor_and_clear_decor_are_refused_without_side_effects() {
+    let mut conn = office("layout-late-changes");
+    let piece = own(&conn, 1, furniture(1, 1), TREASURY);
+    let other_piece = own(&conn, 2, furniture(1, 1), TREASURY);
+    let floor_a = own(&conn, 3, decor(DecorSlot::Floor, 0), TREASURY);
+    let floor_b = own(&conn, 4, decor(DecorSlot::Floor, 1), TREASURY);
+    let wall = own(&conn, 5, decor(DecorSlot::Wall, 0), TREASURY);
+
+    let ledger_count = |c: &Connection| -> i64 { c.query_row("SELECT count(*) FROM world_ledger", [], |r| r.get(0)).unwrap() };
+    let milestone_ids = |c: &Connection| -> Vec<String> {
+        let mut stmt = c.prepare("SELECT milestone_id FROM world_milestones ORDER BY milestone_id").unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    };
+
+    // 1. Late put_away: A sees revision 1 (piece stands at (0,10)), B moves piece to (1,10) -> rev 2.
+    // A's late put_away(rev 1) must be 409 LAYOUT_CONFLICT; piece stays at (1,10) and rev stays 2.
+    place(&mut conn, &piece, &at(0, 10, 0, 0)).unwrap();
+    let seen_by_a = layout(&conn).unwrap()["revision"].as_i64().unwrap();
+    assert_eq!(seen_by_a, 1);
+    let after_b_move = place(&mut conn, &piece, &at(1, 10, 90, seen_by_a)).unwrap().0;
+    let (ledger_before, ms_before) = (ledger_count(&conn), milestone_ids(&conn));
+    assert_eq!(code(put_away(&mut conn, &piece, seen_by_a)), (409, "LAYOUT_CONFLICT"));
+    assert_eq!(layout(&conn).unwrap(), after_b_move);
+    assert_eq!((ledger_count(&conn), milestone_ids(&conn)), (ledger_before, ms_before));
+
+    // 2. Late choose_decor: A sees rev 2 (no decor yet), B places other_piece -> rev 3.
+    // A's late choose_decor(rev 2) must be 409 LAYOUT_CONFLICT, and MUST NOT trigger `first-decor` milestone or ledger writes.
+    let seen_before_decor = after_b_move["revision"].as_i64().unwrap();
+    let after_b_place = place(&mut conn, &other_piece, &at(2, 10, 0, seen_before_decor)).unwrap().0;
+    let (ledger_before, ms_before) = (ledger_count(&conn), milestone_ids(&conn));
+    assert!(!ms_before.contains(&"first-decor".to_string()));
+    assert_eq!(
+        code(choose_decor(&mut conn, "floor", &json!({ "ownedId": floor_a, "revision": seen_before_decor }))),
+        (409, "LAYOUT_CONFLICT")
+    );
+    assert_eq!(layout(&conn).unwrap(), after_b_place);
+    assert_eq!((ledger_count(&conn), milestone_ids(&conn)), (ledger_before, ms_before));
+
+    // 3. Late clear_decor: B chooses floor_a (rev 4), A sees rev 4, B replaces with floor_b (rev 5) and adds wall (rev 6).
+    // A's late clear_decor(rev 4) must be 409 LAYOUT_CONFLICT; floor_b and wall stay, rev stays 6.
+    let rev_4 = choose_decor(&mut conn, "floor", &json!({ "ownedId": floor_a, "revision": 3 })).unwrap().0["revision"].as_i64().unwrap();
+    assert_eq!(rev_4, 4);
+    choose_decor(&mut conn, "floor", &json!({ "ownedId": floor_b, "revision": rev_4 })).unwrap();
+    let after_b_decor = choose_decor(&mut conn, "wall", &json!({ "ownedId": wall, "revision": 5 })).unwrap().0;
+    assert_eq!(after_b_decor["revision"], 6);
+    let (ledger_before, ms_before) = (ledger_count(&conn), milestone_ids(&conn));
+    assert_eq!(code(clear_decor(&mut conn, "floor", rev_4)), (409, "LAYOUT_CONFLICT"));
+    assert_eq!(layout(&conn).unwrap(), after_b_decor);
+    assert_eq!((ledger_count(&conn), milestone_ids(&conn)), (ledger_before, ms_before));
 }
 
 #[test]

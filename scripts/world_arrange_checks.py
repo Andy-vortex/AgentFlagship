@@ -303,7 +303,8 @@ def check_arrange_endings(browser, url, tmp, out):
         line.write = None
 
         # Another page put it away meanwhile: it is not here any more, nothing is selected, and it is not put out again.
-        world.call('DELETE', f'/api/world/layout/placements/{piece}')
+        rev = world.call('GET', '/api/world')['layout']['revision']
+        world.call('DELETE', f'/api/world/layout/placements/{piece}?revision={rev}')
         turn.click()
         foot('布置刚在别处改过，已换成最新的样子', '已经不在办公室里了，没挪成', never=('转了 90°。',))
         page.screenshot(path=str(out / 'arrange-overtaken.png'))

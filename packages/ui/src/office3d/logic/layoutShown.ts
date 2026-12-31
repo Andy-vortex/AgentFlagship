@@ -85,9 +85,15 @@ export function refusalLines(refused: readonly LayoutRefusal[], nameOf: (itemId:
   const overtaken = refused.filter(r => r.conflict);
   if (overtaken.length) {
     const gone = (r: LayoutRefusal) => !!r.moving && r.change.kind === 'place' && !now.stands(r.change.ownedId);
-    const told = [[overtaken.filter(r => !r.moving), '没摆上'], [overtaken.filter(r => r.moving && !gone(r)), '没挪成'],
-      [overtaken.filter(gone), '已经不在办公室里了，没挪成']] as const;
-    lines.push(`布置刚在别处改过，${LATEST[now.reading]}；${told.filter(([list]) => list.length).map(([list, what]) => piecesText(list.map(name)) + what).join('，')}，看一眼再摆。`);
+    const told = [
+      [overtaken.filter(r => r.change.kind === 'place' && !r.moving), '没摆上'],
+      [overtaken.filter(r => r.change.kind === 'place' && r.moving && !gone(r)), '没挪成'],
+      [overtaken.filter(gone), '已经不在办公室里了，没挪成'],
+      [overtaken.filter(r => r.change.kind === 'putAway'), '没收回'],
+      [overtaken.filter(r => r.change.kind === 'chooseDecor' || r.change.kind === 'clearDecor'), '没换上'],
+    ] as const;
+    const onlyPlace = overtaken.every(r => r.change.kind === 'place');
+    lines.push(`布置刚在别处改过，${LATEST[now.reading]}；${told.filter(([list]) => list.length).map(([list, what]) => piecesText(list.map(name)) + what).join('，')}，看一眼再${onlyPlace ? '摆' : '改'}。`);
   }
   for (const r of refused.filter(x => !x.conflict)) {
     const what = r.change.kind === 'place' ? (r.moving ? '没挪成' : '没摆上') : r.change.kind === 'putAway' ? '没收回' : '没换上';

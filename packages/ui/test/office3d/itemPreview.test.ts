@@ -54,7 +54,7 @@ test('V2: decor bought and chosen is in the room at once, after a reload and in 
   await store().load();
   assert.equal(room().wall?.key, wall.assetKey);
   // Another window takes it down; this one hears of it by the event.
-  await createHttpWorldAdapter(fx.fetch).clearDecor('wall');
+  await createHttpWorldAdapter(fx.fetch).clearDecor('wall', fx.snapshot().layout.revision);
   assert.equal(room(), DEFAULT_DECOR);
 });
 

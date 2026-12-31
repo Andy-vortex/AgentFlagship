@@ -76,6 +76,15 @@ test('overtaken: a piece that is gone is said to be gone, and the newest office 
   assert.deepEqual(say('read'), ['布置刚在别处改过，已换成最新的样子；「i.a」没挪成，「i.b」已经不在办公室里了，没挪成，看一眼再摆。']);
   assert.match(say('reading')[0], /^布置刚在别处改过，正在读最新的样子；/);
   assert.match(say('failed')[0], /^布置刚在别处改过，最新的样子还没读到；/);
+  const conflict = { kind: 'world', status: 409, code: 'LAYOUT_CONFLICT', message: '' } as const;
+  const nonPlace: LayoutRefusal[] = [
+    { change: away('a'), conflict: true, error: conflict },
+    { change: wall, conflict: true, error: conflict },
+    { change: { kind: 'clearDecor', slot: 'floor' }, conflict: true, error: conflict },
+  ];
+  assert.deepEqual(refusalLines(nonPlace, String, String, { reading: 'read', stands: () => true }), [
+    '布置刚在别处改过，已换成最新的样子；「i.a」没收回，「i.w」「默认装修」没换上，看一眼再改。',
+  ]);
 });
 
 test('one press does one thing: a second one on what slid under it does not count, on the same button it does', () => {

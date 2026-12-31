@@ -7,6 +7,7 @@
 // (its re-exports name .js files), while the subpath resolves directly to world.ts.
 import type {
   ApiErrorResponse,
+  ChooseDecorRequest,
   DecorSlot,
   EquipmentSlot,
   LedgerPage,
@@ -90,9 +91,9 @@ export interface WorldAdapter {
   getLedger(query: LedgerQuery): Promise<WorldResult<LedgerPage>>;
   purchase(body: PurchaseRequest): Promise<WorldResult<PurchaseResponse>>;
   placeFurniture(ownedId: string, body: PlaceFurnitureRequest): Promise<WorldResult<WorldLayoutResponse>>;
-  putAwayFurniture(ownedId: string): Promise<WorldResult<WorldLayoutResponse>>;
-  chooseDecor(slot: DecorSlot, ownedId: string): Promise<WorldResult<WorldLayoutResponse>>;
-  clearDecor(slot: DecorSlot): Promise<WorldResult<WorldLayoutResponse>>;
+  putAwayFurniture(ownedId: string, revision: number): Promise<WorldResult<WorldLayoutResponse>>;
+  chooseDecor(slot: DecorSlot, ownedId: string, revision: number): Promise<WorldResult<WorldLayoutResponse>>;
+  clearDecor(slot: DecorSlot, revision: number): Promise<WorldResult<WorldLayoutResponse>>;
   markMilestonesSeen(body: MarkMilestonesSeenRequest): Promise<WorldResult<MilestonesSeenResponse>>;
   /**
    * Only the fake kernel has this: it delivers its own events. The real kernel's events come
@@ -164,9 +165,12 @@ export function createHttpWorldAdapter(fetchImpl: WorldFetch = kernelFetch): Wor
     getLedger: (query) => call(R.getLedger.path + ledgerSearch(query), R.getLedger.method),
     purchase: (body) => call(R.purchase.path, R.purchase.method, body),
     placeFurniture: (ownedId, body) => call(fillPath(R.placeFurniture.path, { ownedId }), R.placeFurniture.method, body),
-    putAwayFurniture: (ownedId) => call(fillPath(R.putAwayFurniture.path, { ownedId }), R.putAwayFurniture.method),
-    chooseDecor: (slot, ownedId) => call(fillPath(R.chooseDecor.path, { slot }), R.chooseDecor.method, { ownedId }),
-    clearDecor: (slot) => call(fillPath(R.clearDecor.path, { slot }), R.clearDecor.method),
+    putAwayFurniture: (ownedId, revision) =>
+      call(`${fillPath(R.putAwayFurniture.path, { ownedId })}?revision=${encodeURIComponent(String(revision))}`, R.putAwayFurniture.method),
+    chooseDecor: (slot, ownedId, revision) =>
+      call(fillPath(R.chooseDecor.path, { slot }), R.chooseDecor.method, { ownedId, revision } satisfies ChooseDecorRequest),
+    clearDecor: (slot, revision) =>
+      call(`${fillPath(R.clearDecor.path, { slot })}?revision=${encodeURIComponent(String(revision))}`, R.clearDecor.method),
     markMilestonesSeen: (body) => call(R.markMilestonesSeen.path, R.markMilestonesSeen.method, body),
   };
 }
