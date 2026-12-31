@@ -190,19 +190,62 @@ pub fn prompt(thread: &Value, task: &Value, level: Level, preface: &str, revisio
         } else {
             "当前阶段首次交付：按执行规范完成本阶段内容，后续里程碑不是本次任务。"
         };
-        suffix.push(format!("[本次执行] {mode} 现在就使用文件编辑工具在当前工作树内完成修改，先写入并回读目标文件再回复。若执行规范明确分阶段，先交当前阶段的可检查产物，不要因最终验收标准不同而等候或跳步。无法执行则具体说明阻塞。"));
+        suffix.push(format!("[本次执行] {mode} 现在就使用文件编辑工具在当前工作树内完成修改，先写入并回读目标文件再回复。请只修改工作树文件，不要自己 git commit、不要换分支、不要改写历史。若执行规范明确分阶段，先交当前阶段的可检查产物，不要因最终验收标准不同而等候或跳步。无法执行则具体说明阻塞。"));
     }
     [prefix.join("\n\n"), "---".into(), suffix.join("\n\n")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
-/// `collectDiff` of worktree-manager.ts: the files a work tree changed against HEAD. `Err` when git
-/// gave no complete answer: that is not "no file changed".
-async fn collect_files(ctx: &Context) -> Result<Vec<Value>, NoAnswer> {
+enum Collected {
+    Files(Vec<Value>),
+    /// Member switched branches, detached HEAD, or rewrote history so `base_commit` is no longer an ancestor.
+    Drift(String),
+}
+
+/// `collectDiff` of worktree-manager.ts: the files a work tree changed against `ctx.base_commit`
+/// (or `HEAD` when there is no base commit). `Err(NoAnswer)` when git gave no complete answer;
+/// `Ok(Collected::Drift)` when the member switched branches or rewrote history.
+async fn collect_files(ctx: &Context) -> Result<Collected, NoAnswer> {
     let dir = &ctx.execution_path;
     if !ctx.is_git_worktree || !dir.exists() {
-        return Ok(vec![]);
+        return Ok(Collected::Files(vec![]));
     }
     let answers = Answers::never_reused();
+    let base = ctx.base_commit.as_deref().filter(|b| !b.is_empty());
+    if let Some(base) = base {
+        let expected = ctx.branch_name.as_deref().unwrap_or_default();
+        match answers.place(dir).await? {
+            worktree::Place::Branch { branch, sha, .. } => {
+                let actual = branch.strip_prefix("refs/heads/").unwrap_or(&branch);
+                if !expected.is_empty() && actual != expected {
+                    return Ok(Collected::Drift(format!(
+                        "成员把工作树切到了分支 `{actual}`（派工分支是 `{expected}`），已停止核验且未自动重做，工作树 `{}` 和分支原样保留，请人工核对。",
+                        dir.display()
+                    )));
+                }
+                if sha != base && !answers.contains(dir, &sha, base).await? {
+                    return Ok(Collected::Drift(format!(
+                        "成员改写了提交历史（当前提交 `{}` 不再包含派工起点 `{}`），已停止核验且未自动重做，工作树 `{}` 和分支 `{actual}` 原样保留，请人工核对。",
+                        super::text::js_head(&sha, 12),
+                        super::text::js_head(base, 12),
+                        dir.display()
+                    )));
+                }
+            }
+            worktree::Place::Detached { sha } => {
+                return Ok(Collected::Drift(format!(
+                    "成员让工作树处于游离 HEAD（提交 `{}`，离开了派工分支 `{expected}`），已停止核验且未自动重做，工作树 `{}` 原样保留，请人工核对。",
+                    super::text::js_head(&sha, 12),
+                    dir.display()
+                )));
+            }
+            _ => {
+                return Ok(Collected::Drift(format!(
+                    "成员工作树的 Git 分支状态已偏离派工起点，已停止核验且未自动重做，工作树 `{}` 原样保留，请人工核对。",
+                    dir.display()
+                )));
+            }
+        }
+    }
     let shared = |p: &str| ctx.shared_links.iter().any(|l| p == l || p.starts_with(&format!("{l}/")));
     let mut out = Vec::new();
     // Only a file Git was told of is in its lists; one it did not take is still a new file.
@@ -221,19 +264,24 @@ async fn collect_files(ctx: &Context) -> Result<Vec<Value>, NoAnswer> {
             Err(why) => return Err(why),
         }
     }
-    let counts = answers.line_counts(dir).await?;
-    let kinds = answers.kinds(dir).await?;
+    let (counts, kinds) = match base {
+        Some(base) => (answers.line_counts_from(dir, base).await?, answers.kinds_from(dir, base).await?),
+        None => (answers.line_counts(dir).await?, answers.kinds(dir).await?),
+    };
     for (more, less, path) in counts.into_iter().filter(|(_, _, path)| !shared(path)) {
         let kind = match kinds.get(&path).map(|k| &k[..1]) {
             Some("A") => "added",
             Some("D") => "deleted",
             _ => "modified",
         };
-        let diff = answers.patch_of(dir, &path).await?;
+        let diff = match base {
+            Some(base) => answers.patch_of_from(dir, base, &path).await?,
+            None => answers.patch_of(dir, &path).await?,
+        };
         let diff = super::text::js_head(&diff, 20_000);
         out.push(json!({"path": path, "additions": more.unwrap_or(0), "deletions": less.unwrap_or(0), "status": kind, "diff": diff}));
     }
-    Ok(out)
+    Ok(Collected::Files(out))
 }
 
 /// Structured failure code emitted on a thread's execution receipt when the worker command line
@@ -422,9 +470,13 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         }
         return r;
     }
-    let (files, unread) = match input.ctx {
-        Some(ctx) => collect_files(ctx).await.map_or_else(|silent| (vec![], Some(silent)), |files| (files, None)),
-        None => (vec![], None),
+    let (collected, unread) = match input.ctx {
+        Some(ctx) => collect_files(ctx).await.map_or_else(|silent| (Collected::Files(vec![]), Some(silent)), |c| (c, None)),
+        None => (Collected::Files(vec![]), None),
+    };
+    let (files, drift) = match collected {
+        Collected::Files(files) => (files, None),
+        Collected::Drift(why) => (vec![], Some(why)),
     };
     let additions: i64 = files.iter().map(|f| f["additions"].as_i64().unwrap_or(0)).sum();
     let deletions: i64 = files.iter().map(|f| f["deletions"].as_i64().unwrap_or(0)).sum();
@@ -505,6 +557,11 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     }
     // Security audit #17: read timeout seconds from structured worker config, never regex over worker log.
     let label = format!("{}s", if meta.timeout_s > 0 { meta.timeout_s } else { 600 });
+    if let Some(why) = drift {
+        let mut r = base("FAILED", why);
+        r["testOutput"] = json!(tail);
+        return r;
+    }
     // Nothing is known about what was delivered: neither accepted nor sent back to the member, and the
     // folder stays as it is.
     if let Some(silent) = unread {
@@ -1201,5 +1258,228 @@ mod tests {
         // A member that ran may print the same line; then it is only its output.
         let (_, summary) = receipt(1, true).await;
         assert!(summary.starts_with("第 1 次执行未通过验收"), "{summary}");
+    }
+
+    async fn run_git_ok(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = crate::worktree::git(dir, args).await;
+        assert!(out.ok, "git {args:?} failed: {}", out.stderr);
+        out.stdout.trim().to_string()
+    }
+
+    async fn setup_member_worktree(tag: &str) -> (crate::util::TestDir, crate::util::TestDir, Context, String) {
+        let ws = crate::util::test_dir(&format!("{tag}-ws"));
+        run_git_ok(&ws, &["init", "-b", "main"]).await;
+        run_git_ok(&ws, &["config", "user.name", "Test"]).await;
+        run_git_ok(&ws, &["config", "user.email", "test@example.invalid"]).await;
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(ws.join("src/a.txt"), "init\n").unwrap();
+        run_git_ok(&ws, &["add", "--", "src/a.txt"]).await;
+        run_git_ok(&ws, &["commit", "-m", "init"]).await;
+        std::fs::write(ws.join("src/a.txt"), "second\n").unwrap();
+        run_git_ok(&ws, &["add", "--", "src/a.txt"]).await;
+        run_git_ok(&ws, &["commit", "-m", "second"]).await;
+        let base = run_git_ok(&ws, &["rev-parse", "HEAD"]).await;
+        let wt_root = crate::util::test_dir(&format!("{tag}-wt"));
+        let wt_path = wt_root.join("worktrees").join("s1").join("t1");
+        let branch = format!("agentoffice/{tag}");
+        run_git_ok(&ws, &["worktree", "add", "-b", &branch, &wt_path.to_string_lossy(), &base]).await;
+        let ctx = Context {
+            is_git_worktree: true,
+            workspace_path: ws.to_path_buf(),
+            execution_path: wt_path,
+            branch_name: Some(branch),
+            base_commit: Some(base.clone()),
+            shared_links: vec![],
+            setup_notes: vec![],
+        };
+        (ws, wt_root, ctx, base)
+    }
+
+    #[tokio::test]
+    async fn member_self_commit_is_collected_and_passes_receipt() {
+        let (_ws, wt_root, ctx, _base) = setup_member_worktree("self-commit-ok").await;
+        std::fs::write(ctx.execution_path.join("src/a.txt"), "updated by member\n").unwrap();
+        run_git_ok(&ctx.execution_path, &["add", "--", "src/a.txt"]).await;
+        run_git_ok(&ctx.execution_path, &["commit", "-m", "member self commit"]).await;
+        let worktrees = Worktrees::new(&wt_root);
+        let thread = json!({"id": "th-self-ok", "title": "修改 a.txt", "attempt": 1, "maxAttempts": 6});
+        let task = json!({"id": "t1", "role": "implement", "writeScope": ["src"], "targetFiles": ["src/a.txt"]});
+        let exit = Exit { code: Some(0), timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: Some(&ctx),
+                exit: &exit,
+                log: "done",
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 100,
+                agent: "codex",
+                goal: "修改 a.txt",
+                prior: &[],
+                assistant: "已修改 src/a.txt",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, ..Default::default() },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("PASSED"), "member self-commit must pass receipt: {rec}");
+        assert_eq!(rec["filesChanged"], json!(1), "must collect committed file change: {rec}");
+        assert_eq!(rec["files"][0]["path"], json!("src/a.txt"));
+    }
+
+    #[tokio::test]
+    async fn member_self_commit_empty_diff_is_still_refused() {
+        let (_ws, wt_root, ctx, _base) = setup_member_worktree("self-commit-empty").await;
+        run_git_ok(&ctx.execution_path, &["commit", "--allow-empty", "-m", "empty commit"]).await;
+        let worktrees = Worktrees::new(&wt_root);
+        let thread = json!({"id": "th-self-empty", "title": "修改 a.txt", "attempt": 1, "maxAttempts": 6});
+        let task = json!({"id": "t1", "role": "implement", "writeScope": ["src"], "targetFiles": ["src/a.txt"]});
+        let exit = Exit { code: Some(0), timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: Some(&ctx),
+                exit: &exit,
+                log: "done",
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 100,
+                agent: "codex",
+                goal: "修改 a.txt",
+                prior: &[],
+                assistant: "已完成",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, ..Default::default() },
+        )
+        .await;
+        assert_ne!(rec["status"], json!("PASSED"), "empty self-commit must still be refused: {rec}");
+    }
+
+    #[tokio::test]
+    async fn member_self_commit_out_of_scope_is_still_refused() {
+        let (_ws, wt_root, ctx, _base) = setup_member_worktree("self-commit-oos").await;
+        std::fs::write(ctx.execution_path.join("outside.txt"), "unauthorized\n").unwrap();
+        run_git_ok(&ctx.execution_path, &["add", "--", "outside.txt"]).await;
+        run_git_ok(&ctx.execution_path, &["commit", "-m", "out of scope commit"]).await;
+        let worktrees = Worktrees::new(&wt_root);
+        let thread = json!({"id": "th-self-oos", "title": "修改 src", "attempt": 1, "maxAttempts": 6});
+        let task = json!({"id": "t1", "role": "implement", "writeScope": ["src"], "targetFiles": []});
+        let exit = Exit { code: Some(0), timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: Some(&ctx),
+                exit: &exit,
+                log: "done",
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 100,
+                agent: "codex",
+                goal: "修改 src",
+                prior: &[],
+                assistant: "已完成",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, ..Default::default() },
+        )
+        .await;
+        assert_ne!(rec["status"], json!("PASSED"), "out-of-scope self-commit must still be refused: {rec}");
+        let summary = rec["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains("outside.txt") && summary.contains("超出本次授权写入范围"), "must name out-of-scope file: {summary}");
+    }
+
+    #[tokio::test]
+    async fn member_switched_branch_fails_without_rework_and_keeps_worktree() {
+        let (_ws, wt_root, ctx, _base) = setup_member_worktree("switch-branch").await;
+        run_git_ok(&ctx.execution_path, &["checkout", "-b", "member-own-branch"]).await;
+        std::fs::write(ctx.execution_path.join("src/a.txt"), "on another branch\n").unwrap();
+        let worktrees = Worktrees::new(&wt_root);
+        let thread = json!({"id": "th-switch", "title": "修改 a.txt", "attempt": 1, "maxAttempts": 6});
+        let task = json!({"id": "t1", "role": "implement", "writeScope": ["src"], "targetFiles": ["src/a.txt"]});
+        let exit = Exit { code: Some(0), timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: Some(&ctx),
+                exit: &exit,
+                log: "done",
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 100,
+                agent: "codex",
+                goal: "修改 a.txt",
+                prior: &[],
+                assistant: "",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, ..Default::default() },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("FAILED"), "switched branch must fail without rework: {rec}");
+        assert!(ctx.execution_path.is_dir(), "worktree must be kept intact");
+        let summary = rec["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains("member-own-branch"), "must name current branch: {summary}");
+        assert!(summary.contains(&ctx.execution_path.to_string_lossy().to_string()), "must name worktree path: {summary}");
+    }
+
+    #[tokio::test]
+    async fn member_rewrote_history_fails_without_rework_and_keeps_worktree() {
+        let (_ws, wt_root, ctx, _base) = setup_member_worktree("rewrite-hist").await;
+        // Reset back one commit so base_commit is no longer an ancestor of HEAD.
+        run_git_ok(&ctx.execution_path, &["reset", "--hard", "HEAD~1"]).await;
+        std::fs::write(ctx.execution_path.join("src/a.txt"), "rewritten\n").unwrap();
+        let worktrees = Worktrees::new(&wt_root);
+        let thread = json!({"id": "th-rewrite", "title": "修改 a.txt", "attempt": 1, "maxAttempts": 6});
+        let task = json!({"id": "t1", "role": "implement", "writeScope": ["src"], "targetFiles": ["src/a.txt"]});
+        let exit = Exit { code: Some(0), timed_out: false, started: true };
+        let rec = receipt_with(
+            ReceiptInput {
+                thread: &thread,
+                task: &task,
+                ctx: Some(&ctx),
+                exit: &exit,
+                log: "done",
+                aborted: false,
+                checkpoint: false,
+                started_at: util::now_ms() - 100,
+                agent: "codex",
+                goal: "修改 a.txt",
+                prior: &[],
+                assistant: "",
+            },
+            &worktrees,
+            ReceiptMeta { timeout_s: 600, ..Default::default() },
+        )
+        .await;
+        assert_eq!(rec["status"], json!("FAILED"), "rewritten history must fail without rework: {rec}");
+        assert!(ctx.execution_path.is_dir(), "worktree must be kept intact");
+        let summary = rec["summary"].as_str().unwrap_or_default();
+        assert!(summary.contains("改写了提交历史"), "must explain rewritten history: {summary}");
+        assert!(summary.contains(&ctx.execution_path.to_string_lossy().to_string()), "must name worktree path: {summary}");
+    }
+
+    #[tokio::test]
+    async fn cleanup_preserving_pins_member_commit_and_drop_cleans_it() {
+        let (ws, wt_root, ctx, _base) = setup_member_worktree("preserve-commit").await;
+        std::fs::write(ctx.execution_path.join("src/a.txt"), "pinned commit\n").unwrap();
+        run_git_ok(&ctx.execution_path, &["add", "--", "src/a.txt"]).await;
+        run_git_ok(&ctx.execution_path, &["commit", "-m", "member commit to pin"]).await;
+        let commit_sha = run_git_ok(&ctx.execution_path, &["rev-parse", "HEAD"]).await;
+        let worktrees = Worktrees::new(&wt_root);
+        worktrees.cleanup_preserving(&ctx, "run-pin-1", "att-pin-1").await;
+        assert!(!ctx.execution_path.exists(), "worktree should be removed");
+        let branch = ctx.branch_name.as_deref().unwrap();
+        let answers = Answers::never_reused();
+        assert_eq!(answers.tip(&ws, &format!("refs/heads/{branch}")).await.unwrap(), None, "member branch deleted");
+        let kept = crate::worktree::kept_ref_name("run-pin-1", "att-pin-1");
+        assert_eq!(answers.tip(&ws, &kept).await.unwrap().as_deref(), Some(commit_sha.as_str()), "commit must stay pinned");
+        crate::worktree::drop_kept_refs(&ws, "run-pin-1").await;
+        assert_eq!(answers.tip(&ws, &kept).await.unwrap(), None, "kept ref cleaned when run finishes");
     }
 }

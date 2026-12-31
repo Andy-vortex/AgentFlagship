@@ -105,7 +105,7 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
         "INTERRUPTED" => live.is_none() || (settled && feedback && (!live_cancelled || has_refused)),
         "REVIEWED" => (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER || held(run)) && (live.is_none() || settled),
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
-        "BLOCKED" | "NEEDS_REWORK" => sent_back(run),
+        "BLOCKED" | "NEEDS_REWORK" => sent_back(run) || has_stage_refused(run),
         _ => false,
     }
 }
@@ -116,6 +116,32 @@ fn sent_back(run: &Value) -> bool {
     carry_on::open(run) || run["dismissed"] != true && reviewed && !has_ended_task(run)
 }
 
+/// Whether an ordinary (non-position-refused) run has a completed delivery that failed to stage into the candidate.
+fn stage_refused_tasks(run: &Value) -> Vec<String> {
+    if s(run, "phase") != "BLOCKED" || run["settled"] != true || run["cancelled"] == true || run["dismissed"] == true || has_ended_task(run)
+    {
+        return vec![];
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for a in arr(&run["attempts"]) {
+        let task_id = s(&a, "taskId").to_string();
+        if task_id.is_empty() || ids.contains(&task_id) {
+            continue;
+        }
+        if let Some(last) = last_attempt(run, &task_id)
+            && last["invalidated"] != true
+            && carry_on::stage_refused_note(&last).is_some()
+        {
+            ids.push(task_id);
+        }
+    }
+    ids
+}
+
+fn has_stage_refused(run: &Value) -> bool {
+    !stage_refused_tasks(run).is_empty()
+}
+
 /// Whether a stored run on a local folder still waits for its user: its result can be merged, or the
 /// rest of it continued, only while the target stays where the run began.
 pub fn undecided(run: &Value) -> bool {
@@ -124,7 +150,7 @@ pub fn undecided(run: &Value) -> bool {
     }
     match s(run, "phase") {
         "INTERRUPTED" | "REVIEWED" => true,
-        "BLOCKED" | "NEEDS_REWORK" => sent_back(run),
+        "BLOCKED" | "NEEDS_REWORK" => sent_back(run) || has_stage_refused(run),
         _ => false,
     }
 }
@@ -472,7 +498,11 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         }
         return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![], None);
     }
+    let has_stage_refusal = !has_refused && !active && has_stage_refused(run);
     if !present(run, "planId") {
+        if has_stage_refusal {
+            return inspect_planless_stage_refused(run, &facts, answers, preview, rows, unread).await;
+        }
         if !has_refused || active {
             for row in &mut rows {
                 set(row, "blocked", "仅有历史记录");
@@ -491,7 +521,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
     // A run on a local folder can always be ended: until then it keeps the copy where it is.
-    if !active && (!reviewing || local) {
+    if !active && (!reviewing || local || has_stage_refusal) {
         actions.push("end");
     }
     // The user ended one of its tasks: that is not offered again, and without it nothing is merged.
@@ -508,6 +538,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     // Tasks their member's position holds, those another member has by now, and what only has to be said.
     let (mut held, mut moved, mut to_tell): (Vec<ByPosition>, Vec<String>, Vec<ByPosition>) = (vec![], vec![], vec![]);
     let mut delivered: Vec<(String, String, Vec<String>)> = vec![];
+    let mut stage_refused_notes: Vec<String> = vec![];
     let mut exit_models: HashMap<String, String> = HashMap::new();
     // The first task positions let nobody go on with, and why.
     let mut halted: Option<(String, String)> = None;
@@ -525,7 +556,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     let checked: Result<Option<&str>, String> = async {
         let approved = facts.approved.clone()?;
         let base = git_base(run)?;
-        if !active && (prepare || !reviewing) {
+        if !active && (prepare || !reviewing || has_stage_refusal) {
             crate::git_version::need(&state.data_dir).await?;
             let (head, unclean) = match git_run::check_target_in(answers, &base).await {
                 Ok(head) => (head, None),
@@ -805,6 +836,32 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                         exit_models.insert(id.clone(), s(cp, "model").into());
                         row["reason"] = json!("未交付，旧工作树仅供核对。续做从已核对的候选开始。");
                     }
+                } else if let Some(note) = carry_on::stage_refused_note(&attempt) {
+                    row["worktree"] = attempt["path"].clone();
+                    let inspect_note = match git_run::inspect_attempt(
+                        answers,
+                        &base,
+                        Path::new(s(&attempt, "path")),
+                        s(&attempt, "branch"),
+                        s(&attempt, "input"),
+                    )
+                    .await
+                    {
+                        Ok((files, diff)) => {
+                            row["files"] = json!(files);
+                            row["diff"] = json!(diff);
+                            None
+                        }
+                        Err(error) => Some(format!("（工作树核对未完成：{error}）")),
+                    };
+                    let row_reason = match inspect_note {
+                        Some(extra) => format!("{note}{extra}"),
+                        None => note.clone(),
+                    };
+                    set(row, "blocked", &row_reason);
+                    let title = s(&task, "title");
+                    let label = if title.is_empty() { id.as_str() } else { title };
+                    stage_refused_notes.push(format!("“{label}”：{note}"));
                 } else {
                     return Err("交付记录不完整，不能判定是否已集成".into());
                 }
@@ -880,6 +937,12 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     actions.push("end");
                 }
                 preview["reason"] = json!("这一轮已被中止，不会再继续，也不会合入。可以结束这一轮。");
+            } else if !stage_refused_notes.is_empty() {
+                if !actions.contains(&"end") {
+                    actions.push("end");
+                }
+                preview["reason"] =
+                    json!(format!("{}。确认处理或取用后，可以在恢复区点“保留现场并结束”收掉这一轮。", stage_refused_notes.join("；")));
             } else if rows.iter().any(|r| r["status"] == "blocked") {
                 preview["reason"] = json!("有任务无法安全续做，请核对现场");
             } else if tasks.iter().any(|t| {
@@ -1069,6 +1132,103 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         }
     }
     finish(preview, rows, actions, integration, halted.map(|(_, why)| why), halted_by_task, unread, delivered, unrecorded_head)
+}
+
+/// Inspects a planless ordinary run whose completed delivery failed to stage into the candidate:
+/// shows the retained worktree folder, branch, refusal reason, and offers `end` only.
+async fn inspect_planless_stage_refused(
+    run: &Value,
+    facts: &Facts,
+    answers: &Answers,
+    mut preview: Value,
+    mut rows: Vec<Value>,
+    unread: Option<(String, Option<&'static str>)>,
+) -> ApiResult<Inspection> {
+    let refused_ids = stage_refused_tasks(run);
+    let mut tasks = arr(&run["tasks"]);
+    if rows.is_empty() {
+        let mut ids: Vec<String> = Vec::new();
+        if let Some(map) = run["taskThreads"].as_object() {
+            for k in map.keys() {
+                if !ids.contains(k) {
+                    ids.push(k.clone());
+                }
+            }
+        }
+        for id in &refused_ids {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        for id in ids {
+            let tid = s(&run["taskThreads"], &id);
+            let th = facts.threads.get(tid);
+            let attempts = attempts_of(run, &id);
+            let last = attempts.last();
+            let title = th
+                .and_then(|t| t["title"].as_str())
+                .filter(|t| !t.is_empty())
+                .or_else(|| run["goal"].as_str().filter(|g| !g.is_empty()))
+                .unwrap_or(&id)
+                .to_string();
+            let agent = last
+                .map(|l| l["agentId"].clone())
+                .or_else(|| th.map(|t| t["agentId"].clone()))
+                .filter(|v| v.is_string())
+                .unwrap_or_else(|| json!(""));
+            tasks.push(json!({"id": id, "title": title, "agentId": agent}));
+            rows.push(json!({
+                "id": id, "title": title, "status": "blocked", "agentId": agent,
+                "attempts": attempts.len(), "remaining": 0, "files": [], "reason": ""
+            }));
+        }
+    }
+    let base = git_base(run).ok();
+    let mut notes: Vec<String> = Vec::new();
+    for row in rows.iter_mut() {
+        let id = s(row, "id").to_string();
+        if refused_ids.contains(&id)
+            && let Some(attempt) = last_attempt(run, &id)
+            && let Some(note) = carry_on::stage_refused_note(&attempt)
+        {
+            row["worktree"] = attempt["path"].clone();
+            let inspect_note = if let Some(ref base) = base {
+                match git_run::inspect_attempt(answers, base, Path::new(s(&attempt, "path")), s(&attempt, "branch"), s(&attempt, "input"))
+                    .await
+                {
+                    Ok((files, diff)) => {
+                        row["files"] = json!(files);
+                        row["diff"] = json!(diff);
+                        None
+                    }
+                    Err(error) => Some(format!("（工作树核对未完成：{error}）")),
+                }
+            } else {
+                Some("（未核对工作树：缺少 Git 基线信息）".to_string())
+            };
+            let row_reason = match inspect_note {
+                Some(extra) => format!("{note}{extra}"),
+                None => note.clone(),
+            };
+            set(row, "blocked", &row_reason);
+            let title = tasks.iter().find(|t| t["id"] == id.as_str()).map_or(id.as_str(), |t| s(t, "title"));
+            notes.push(format!("“{title}”：{note}"));
+        } else {
+            set(row, "blocked", "未交付，不会继续");
+        }
+    }
+    preview["reason"] = json!(format!("{}。确认处理或取用后，可以在恢复区点“保留现场并结束”收掉这一轮。", notes.join("；")));
+    preview["tasks"] = json!(rows);
+    preview["actions"] = json!(["end"]);
+    Ok(Inspection {
+        preview,
+        integration: None,
+        resume_refused: None,
+        halted_by_task: HashMap::new(),
+        unread,
+        delivered: vec![],
+        unrecorded_head: None,
+    })
 }
 
 /// Inspects a run without a `planId` (e.g. `@member` direct dispatch or MCP `dispatch_worker`) that has

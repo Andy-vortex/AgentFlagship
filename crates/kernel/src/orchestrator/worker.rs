@@ -952,7 +952,8 @@ where
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }
-        worktrees.cleanup(&ctx).await;
+        let run_id = run_ref.lock().await.run_id.clone();
+        worktrees.cleanup_preserving(&ctx, &run_id, &attempt_id).await;
         *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
         return Ok(Some(retry.unwrap_or(current)));
     }

@@ -214,7 +214,12 @@ fn not_asked() -> Found {
 pub async fn why_refused(candidate: &RunIntegration, error: &GitError) -> String {
     // A look of its own: a folder that is gone is no silent Git, and a silent Git is no candidate that is gone.
     if candidate.is_there().await == Found::Changed {
-        return "续做另开的候选分支或它的工作树对不上了，可能被别的操作删掉或改过".into();
+        return if candidate.origin().is_some() {
+            "续做另开的候选分支或它的工作树对不上了，可能被别的操作删掉或改过"
+        } else {
+            "候选分支或它的工作树对不上了，可能被别的操作删掉或改过"
+        }
+        .into();
     }
     match error {
         // Nothing is known then of the candidate, and nothing is wrong with the delivery.
@@ -228,6 +233,22 @@ pub async fn why_refused(candidate: &RunIntegration, error: &GitError) -> String
             format!("没有放行，原因是“{}”；先处理好它，不然下次也收不进来", js_head(&said, 200))
         }
     }
+}
+
+/// Truthful summary for an ordinary-run attempt that completed its delivery but could not be staged
+/// into the candidate (non-position refusal). Shared by `finish.rs` and `recovery.rs`.
+pub fn stage_refused_note(attempt: &Value) -> Option<String> {
+    if attempt["receipt"] != "PASSED"
+        || attempt.get("after").is_some_and(|v| !v.is_null())
+        || attempt[super::position_limits::REFUSED].is_object()
+    {
+        return None;
+    }
+    let why = attempt[REFUSED].as_str().filter(|w| !w.is_empty())?;
+    let path = s(attempt, "path");
+    let branch = s(attempt, "branch");
+    let branch_part = if branch.is_empty() { String::new() } else { format!("（分支 `{branch}`）") };
+    Some(format!("成员已完成改动，但没能收进候选：{why}。成果留在工作树 `{path}`{branch_part}，可直接从该目录取用"))
 }
 
 /// `attempts` of goes that came to nothing, as they stay on record: each is a try that was used. One whose member was

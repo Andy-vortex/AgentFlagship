@@ -262,7 +262,7 @@ mod tests {
              [前置工程纪律: 先读后写]\n\n[项目架构蓝图 (精简)]\n技术栈: pnpm\n\n---\n\n\
              [交付落地验收要求]\n写入磁盘\n\n[最近对话记忆]\n无\n\n[任务精准上下文包]\nsrc/core.ts\n\n任务标题: 实现 core\n\n目标文件: src/core.ts\n\n\
              本阶段缺项：缺少导出\n\n[上轮回执，仅作证据] {{\"summary\":\"上次只写了注释\",\"checks\":\"1 failing\"}}\n\n执行规范:\n在 src/core.ts 导出 core 常量。\n\n\
-             [本次执行] 本阶段补交：上次交付未成立，继续完成原阶段，不切换版本。 现在就使用文件编辑工具在当前工作树内完成修改，先写入并回读目标文件再回复。若执行规范明确分阶段，先交当前阶段的可检查产物，不要因最终验收标准不同而等候或跳步。无法执行则具体说明阻塞。"
+             [本次执行] 本阶段补交：上次交付未成立，继续完成原阶段，不切换版本。 现在就使用文件编辑工具在当前工作树内完成修改，先写入并回读目标文件再回复。请只修改工作树文件，不要自己 git commit、不要换分支、不要改写历史。若执行规范明确分阶段，先交当前阶段的可检查产物，不要因最终验收标准不同而等候或跳步。无法执行则具体说明阻塞。"
         );
         let default_tone = tone(None, "default", "", "");
         assert_eq!(default_tone, "");
@@ -599,6 +599,6 @@ mod tests {
         let utf16 = super::super::text::js_len(&built);
         println!("O3 large-task worker prompt: chars={chars}, utf16={utf16}, bytes={}", built.len());
         assert!(utf16 > 32_767, "expected large-task prompt to exceed Windows 32,767 UTF-16 limit, got {utf16}");
-        assert_eq!(chars, 61_370 + 2 + longest_duty, "pinned current assembled char count for large-task sample");
+        assert_eq!(chars, 61_409 + 2 + longest_duty, "pinned current assembled char count for large-task sample");
     }
 }

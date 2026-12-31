@@ -365,7 +365,7 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         for id in &exits {
             let saved = get_thread(state, run.thread_of(id).unwrap_or_default()).await.and_then(|t| t["maxAttempts"].as_i64());
             let tries = attempts.iter().filter(|a| a["taskId"] == id.as_str()).count() as i64;
-            exhausted |= tries >= super::managed::attempt_limit(saved).min(3);
+            exhausted |= relay_exhausted(tries, saved);
         }
         let not_begun =
             format!("读不到成员和路由设置，有 {} 项没有派工，未合入。可以在恢复区点“继续剩余任务”接着做，或结束这一轮。", unread.len());
@@ -391,7 +391,15 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             let titles = run.tasks.iter().filter(|t| ended.iter().any(|e| t["id"] == e.as_str())).map(|t| format!("“{}”", s(t, "title")));
             limits.push(format!("你中止了{}，所以这一轮不会合入。", titles.collect::<Vec<_>>().join("、")));
         }
+        let mut stage_refused = false;
         for id in failed.iter().filter(|id| !ended.contains(id)) {
+            if let Some(last) = attempts.iter().rev().find(|a| a["taskId"] == id.as_str() && a["invalidated"] != true)
+                && let Some(note) = carry_on::stage_refused_note(last)
+            {
+                limits.push(format!("{id}：{note}，也可以在恢复区查看并结束这一轮。"));
+                stage_refused = true;
+                continue;
+            }
             if let Some(t) = get_thread(state, run.thread_of(id).unwrap_or_default()).await
                 && (position_limits::told(&t).is_some() || t["attempt"].as_i64() >= t["maxAttempts"].as_i64())
             {
@@ -407,7 +415,7 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             phase: "BLOCKED",
             result: format!("本轮存在未完成或未交付任务，未合入。{}", limits.join("；")),
             reviewed: false,
-            keep: changed,
+            keep: changed || stage_refused,
         })
     } else if !changed {
         let files: Vec<String> = run
@@ -669,6 +677,9 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     let (session, run_id) = (run.session_id.clone(), run.run_id.clone());
     recompute(state, &session, Some((&run_id, success))).await;
     if success {
+        if let Some(c) = &candidate {
+            crate::worktree::drop_kept_refs(&c.workspace, &run_id).await;
+        }
         if !run.aborted() {
             super::stages::offer_next(state, &session, &run_id, sha).await;
         }
@@ -706,9 +717,28 @@ async fn get_line(state: &Shared, thread: &Value) -> String {
     }
 }
 
+/// Whether a relay task has truly used up its attempt budget (same limit source as `managed::attempt_limit`).
+fn relay_exhausted(tries: i64, saved_max: Option<i64>) -> bool {
+    tries >= super::managed::attempt_limit(saved_max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_budget_is_not_exhausted_before_attempt_limit() {
+        let limit = super::super::managed::attempt_limit(None);
+        assert_eq!(limit, super::super::managed::MAX_ATTEMPTS);
+        // 3 tries out of 6 (e.g. one CLI exit after 2 prior attempts) must NOT be called exhausted.
+        assert!(!relay_exhausted(3, None), "3/{limit} must not be reported as exhausted");
+        assert!(!relay_exhausted(3, Some(limit)), "3/{limit} with saved maxAttempts must not be exhausted");
+        assert!(!relay_exhausted(limit - 1, Some(limit)), "one try remaining must not be exhausted");
+        assert!(relay_exhausted(limit, Some(limit)), "reaching the limit must be exhausted");
+        assert!(relay_exhausted(limit, None), "reaching default limit must be exhausted");
+        assert!(relay_exhausted(4, Some(4)), "reaching a lower saved maxAttempts must be exhausted");
+        assert!(!relay_exhausted(3, Some(4)), "below saved maxAttempts=4 must not be exhausted");
+    }
 
     #[test]
     fn only_a_planned_eligible_run_missing_a_dependency_keeps_its_candidate() {

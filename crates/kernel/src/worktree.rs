@@ -853,6 +853,41 @@ impl Worktrees {
         }
     }
 
+    /// Like [`Worktrees::cleanup`], but before deleting a member branch that has commits beyond `base_commit`,
+    /// pins that commit under `refs/agentoffice/kept/<safe_run_id>/<safe_attempt_id>` inside the metadata queue
+    /// lock (`in_turn`), so no member-made commit is ever left unreferenced.
+    pub async fn cleanup_preserving(&self, context: &Context, run_id: &str, attempt_id: &str) {
+        if context.is_git_worktree
+            && is_inside(&context.execution_path, &self.base)
+            && let Some(branch) = &context.branch_name
+        {
+            match Answers::never_reused().tip(&context.workspace_path, &format!("refs/heads/{branch}")).await {
+                Ok(Some(tip)) if context.base_commit.as_deref() != Some(tip.as_str()) => {
+                    let keep_ref = kept_ref_name(run_id, attempt_id);
+                    let pinned = in_turn(
+                        &context.workspace_path,
+                        &["update-ref", "--end-of-options", &keep_ref, &tip],
+                        GIT_TIME_LIMIT,
+                        git_env(&[]),
+                    )
+                    .await;
+                    if let Err(why) = pinned.done() {
+                        let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": why.to_string() });
+                        crate::logging::warn("WORKTREE", "没能为成员提交保留引用，工作树与分支留着", detail);
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(silent) => {
+                    let detail = serde_json::json!({ "branch": branch, "error": silent.to_string() });
+                    crate::logging::warn("WORKTREE", "没能核对成员分支提交，工作树与分支留着", detail);
+                    return;
+                }
+            }
+        }
+        self.cleanup(context).await;
+    }
+
     /// Thread folders of a session that hold a work tree.
     pub fn list(&self, session_id: &str) -> Vec<PathBuf> {
         if !valid_id(session_id) {
@@ -932,6 +967,37 @@ pub(crate) async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<
         notes.push(note);
     }
     notes
+}
+
+fn safe_ref_segment(raw: &str) -> String {
+    let clean: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).take(64).collect();
+    if clean.is_empty() { "item".into() } else { clean }
+}
+
+/// Product-private ref prefix for member commits pinned before a rework deletes the member branch.
+pub fn kept_ref_prefix(run_id: &str) -> String {
+    format!("refs/agentoffice/kept/{}/", safe_ref_segment(run_id))
+}
+
+/// Full ref name pinning one attempt's member commit outside `refs/heads/` so it never collides with user branches.
+pub fn kept_ref_name(run_id: &str, attempt_id: &str) -> String {
+    format!("{}{}", kept_ref_prefix(run_id), safe_ref_segment(attempt_id))
+}
+
+/// Removes all kept member-commit refs created for `run_id` inside the metadata queue lock.
+pub async fn drop_kept_refs(workspace: &Path, run_id: &str) {
+    let prefix = kept_ref_prefix(run_id);
+    match Answers::never_reused().refs_under(workspace, &prefix).await {
+        Ok(refs) => {
+            for reference in refs {
+                let _ = in_turn(workspace, &["update-ref", "-d", "--end-of-options", &reference], GIT_TIME_LIMIT, git_env(&[])).await;
+            }
+        }
+        Err(silent) => {
+            let detail = serde_json::json!({ "prefix": prefix, "error": silent.to_string() });
+            crate::logging::warn("WORKTREE", "没能列出本轮保留的成员提交引用，暂留待清理", detail);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -216,18 +216,16 @@ pub async fn stage(
     receipt: &Value,
     integration: &RunIntegration,
     ctx: &Context,
-    going_on: bool,
+    _going_on: bool,
 ) -> Result<Staged, String> {
     let blobs = super::readback::take_blobs(&job.thread_id);
     let member = (s(&job.agent, "id"), s(&job.agent, "displayName"));
     let (rid, id) = (run_ref.lock().await.run_id.clone(), member.0.to_string());
     let record_refused = async |error: &GitError| {
-        if going_on {
-            let why = carry_on::why_refused(integration, error).await;
-            let mut run = run_ref.lock().await;
-            if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id) {
-                a[carry_on::REFUSED] = json!(why);
-            }
+        let why = carry_on::why_refused(integration, error).await;
+        let mut run = run_ref.lock().await;
+        if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id) {
+            a[carry_on::REFUSED] = json!(why);
         }
     };
     let (why, refused_info) = match state
