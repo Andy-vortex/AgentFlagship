@@ -870,11 +870,14 @@ fn listed(changes: &[Recorded]) -> Value {
     changes.iter().take(LISTED).map(|c| json!({ "path": c.rel, "kind": kind(c) })).collect()
 }
 
-/// Recovery-panel button labels for local-folder conflict actions, kept in sync with
-/// `packages/ui/src/components/RecoveryPanel.tsx` (`actionLabels` line 31 & `actionText` line 39).
+/// Recovery-panel button labels and per-file conflict option labels for local-folder conflict
+/// actions, kept in sync with `packages/ui/src/components/RecoveryPanel.tsx` (`actionLabels` &
+/// `actionText`) and `packages/ui/src/components/ConflictDecide.tsx` (`CHOICE_BADGE`).
 pub(super) const BTN_PUBLISH: &str = "写回文件夹";
-pub(super) const BTN_OVERWRITE: &str = "用成员的版本";
+pub(super) const BTN_OVERWRITE: &str = "处理冲突的文件";
 pub(super) const BTN_END: &str = "保留现场并结束";
+pub(super) const OPT_USE_MEMBER: &str = "用成员的";
+pub(super) const OPT_KEEP_MINE: &str = "留我的";
 
 pub(super) const SHOWN_IN_MESSAGE: usize = 20;
 
@@ -904,11 +907,11 @@ fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
     }
     let next = if all_can {
         format!(
-            "可以在恢复区点“{BTN_OVERWRITE}”逐个决定留你的还是用成员的（被换下的会先存一份，也能撤销），或者核对后点“{BTN_PUBLISH}”再试，也可以点“{BTN_END}”。"
+            "可以在恢复区点“{BTN_OVERWRITE}”，逐份选“{OPT_USE_MEMBER}”还是“{OPT_KEEP_MINE}”（被换下的你的版本会先存一份，写回后也能在交付回执里撤销），或者核对后点“{BTN_PUBLISH}”再试，也可以点“{BTN_END}”。"
         )
     } else {
         format!(
-            "可以在恢复区点“{BTN_OVERWRITE}”逐个决定（其中不能改用成员版本的文件只能留你的），也可以处理好后点“{BTN_PUBLISH}”再试，或者点“{BTN_END}”。"
+            "可以在恢复区点“{BTN_OVERWRITE}”，逐份决定（其中不能改用成员版本的文件只能选“{OPT_KEEP_MINE}”；被换下的你的版本会先存一份，写回后也能在交付回执里撤销），也可以处理好后点“{BTN_PUBLISH}”再试，或者点“{BTN_END}”。"
         )
     };
     let mut record = waiting("conflict", format!("{AS_BEFORE}成员要改的这些文件，现在不能直接写：\n{}\n{next}", lines.join("\n")));

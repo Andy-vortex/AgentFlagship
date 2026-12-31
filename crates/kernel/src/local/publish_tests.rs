@@ -557,7 +557,7 @@ fn conflicts_message_reports_total_when_truncated_and_matches_exact_at_or_below_
             .collect()
     };
     let next = format!(
-        "可以在恢复区点“{BTN_OVERWRITE}”逐个决定留你的还是用成员的（被换下的会先存一份，也能撤销），或者核对后点“{BTN_PUBLISH}”再试，也可以点“{BTN_END}”。"
+        "可以在恢复区点“{BTN_OVERWRITE}”，逐份选“{OPT_USE_MEMBER}”还是“{OPT_KEEP_MINE}”（被换下的你的版本会先存一份，写回后也能在交付回执里撤销），或者核对后点“{BTN_PUBLISH}”再试，也可以点“{BTN_END}”。"
     );
 
     let one = conflicts(&root, "wb-1", &make(1));
@@ -1145,7 +1145,7 @@ fn unix_look_busy_exit_never_reports_folder_add_denial() {
     }
 }
 
-// L9CK3: keep kernel conflict-guidance button names in lockstep with `RecoveryPanel.tsx`.
+// L9CK3 / L9CK3R: keep kernel conflict-guidance button names in lockstep with `RecoveryPanel.tsx`.
 // If any of these labels changes in the UI, this test turns red so kernel guidance is updated too.
 #[test]
 fn conflict_guidance_button_names_match_recovery_panel_ui() {
@@ -1167,80 +1167,102 @@ fn conflict_guidance_button_names_match_recovery_panel_ui() {
             .to_string()
     };
 
-    // `packages/ui/src/components/RecoveryPanel.tsx:31` (`actionLabels`)
-    assert_eq!(BTN_OVERWRITE, extract_label("overwrite"), "BTN_OVERWRITE drifted from RecoveryPanel.tsx:31");
-    assert_eq!(BTN_END, extract_label("end"), "BTN_END drifted from RecoveryPanel.tsx:31");
+    assert_eq!(BTN_OVERWRITE, extract_label("overwrite"), "BTN_OVERWRITE drifted from RecoveryPanel.tsx actionLabels.overwrite");
+    assert_eq!(BTN_END, extract_label("end"), "BTN_END drifted from RecoveryPanel.tsx actionLabels.end");
 
-    // `packages/ui/src/components/RecoveryPanel.tsx:39` (`actionText` localFolder publish override)
     let publish_re = regex::Regex::new(
         r#"if\s*\(\s*action\s*===\s*'publish'\s*&&\s*preview\.targetKind\s*===\s*'localFolder'\s*\)\s*return\s+confirming\s*\?\s*'[^']+'\s*:\s*'([^']+)'"#,
     )
     .unwrap();
-    let ui_publish =
-        publish_re.captures(&ui_src).expect("RecoveryPanel.tsx:39 localFolder publish label pattern changed").get(1).unwrap().as_str();
-    assert_eq!(BTN_PUBLISH, ui_publish, "BTN_PUBLISH drifted from RecoveryPanel.tsx:39");
+    let ui_publish = publish_re
+        .captures(&ui_src)
+        .expect("RecoveryPanel.tsx actionText localFolder publish label pattern changed")
+        .get(1)
+        .unwrap()
+        .as_str();
+    assert_eq!(BTN_PUBLISH, ui_publish, "BTN_PUBLISH drifted from RecoveryPanel.tsx actionText localFolder publish");
 }
 
-// L9CK3: conflict receipt guidance names every action recovery actually offers (using exact UI button
-// names from the single source of truth), names no unoffered action, distinguishes `all_can` true vs
-// false (clearly stating non-overwritable files can only keep the user's version), and avoids internal words.
+// L9CK3 / L9CK3R: conflict receipt guidance names every action recovery actually offers (using
+// exact UI button & per-file option names from the single source of truth), names no unoffered
+// action, distinguishes `all_can` true vs false (clearly stating non-overwritable files can only
+// choose "留我的" and that replaced user versions are backed up & undoable), and checks that the
+// guidance sentence (`next`, not the filenames above it) avoids internal words.
 #[test]
 fn conflict_receipt_guidance_names_every_offered_recovery_action_and_no_other() {
     let root = util::test_dir("l9ck3-conflict-guidance");
-    fs::write(root.join("a.txt"), "user-a").unwrap();
-    fs::write(root.join("ro.txt"), "user-ro").unwrap();
+    fs::write(root.join("publish.txt"), "user-publish").unwrap();
+    fs::write(root.join("action.ts"), "user-action").unwrap();
 
     // All recovery UI button names from `RecoveryPanel.tsx` (`actionLabels` + `actionText`).
     let offered: [(&str, &str); 3] = [("publish", BTN_PUBLISH), ("overwrite", BTN_OVERWRITE), ("end", BTN_END)];
-    let unoffered: [&str; 8] =
-        ["准备依赖并仅重验", "继续剩余任务", "合入候选提交", "改派成员", "不采纳建议", "续做", "收起，不续做", "仅重新验收"];
+    let unoffered: [&str; 9] = [
+        "准备依赖并仅重验",
+        "继续剩余任务",
+        "合入候选提交",
+        "改派成员",
+        "不采纳建议",
+        "续做",
+        "收起，不续做",
+        "仅重新验收",
+        "用成员的版本",
+    ];
     let internal_words: [&str; 8] =
         ["overwrite", "decisions", "publish", "canUseMember", "canOverwrite", "keepMine", "useMember", "action"];
 
-    let rec_all = conflicts(&root, "wb-all", &[Conflict { path: "a.txt".into(), reason: ConflictReason::Changed }]);
+    // Use filenames containing ordinary English words (`publish.txt`, `action.ts`) to verify that
+    // checking internal words on the guidance sentence (`next`) does not false-positive on filenames.
+    let rec_all = conflicts(&root, "wb-all", &[Conflict { path: "publish.txt".into(), reason: ConflictReason::Changed }]);
     assert_eq!(rec_all["canOverwrite"], json!(true));
 
     let rec_partial = conflicts(
         &root,
         "wb-partial",
         &[
-            Conflict { path: "a.txt".into(), reason: ConflictReason::Changed },
-            Conflict { path: "ro.txt".into(), reason: ConflictReason::ReadOnly },
+            Conflict { path: "publish.txt".into(), reason: ConflictReason::Changed },
+            Conflict { path: "action.ts".into(), reason: ConflictReason::ReadOnly },
         ],
     );
     assert_eq!(rec_partial["canOverwrite"], json!(false));
 
-    let rec_none = conflicts(&root, "wb-none", &[Conflict { path: "ro.txt".into(), reason: ConflictReason::ReadOnly }]);
+    let rec_none = conflicts(&root, "wb-none", &[Conflict { path: "action.ts".into(), reason: ConflictReason::ReadOnly }]);
     assert_eq!(rec_none["canOverwrite"], json!(false));
 
     for (label, rec) in [("all_can=true", &rec_all), ("all_can=false(mixed)", &rec_partial), ("all_can=false(none)", &rec_none)] {
         let msg = text_of(rec);
+        let next = msg.lines().last().expect("conflict message must end with guidance sentence");
         for (act, btn) in &offered {
-            assert!(msg.contains(btn), "{label}: missing button `{btn}` for offered action `{act}` in: {msg}");
+            assert!(next.contains(btn), "{label}: missing button `{btn}` for offered action `{act}` in guidance: {next}");
         }
         for bad_btn in &unoffered {
-            assert!(!msg.contains(bad_btn), "{label}: mentioned unoffered button `{bad_btn}` in: {msg}");
+            assert!(!next.contains(bad_btn), "{label}: mentioned unoffered button `{bad_btn}` in guidance: {next}");
         }
         for word in &internal_words {
-            assert!(!msg.contains(word), "{label}: leaked internal word `{word}` in: {msg}");
+            assert!(!next.contains(word), "{label}: leaked internal word `{word}` in guidance: {next}");
         }
+        assert!(next.contains("也能在交付回执里撤销"), "{label}: guidance should mention undoable backup: {next}");
     }
 
     // Distinguish `all_can == true` vs `all_can == false` so swapping the two branches fails.
-    let msg_all = text_of(&rec_all);
-    assert!(msg_all.contains("留你的还是用成员的"), "all_can=true should state per-file choice: {msg_all}");
-    assert!(msg_all.contains("也能撤销"), "all_can=true should mention undoable backup: {msg_all}");
-    assert!(!msg_all.contains("不能改用成员版本的文件只能留你的"), "all_can=true must not claim some files cannot use member: {msg_all}");
+    let next_all = text_of(&rec_all).lines().last().unwrap();
+    assert!(
+        next_all.contains(&format!("逐份选“{OPT_USE_MEMBER}”还是“{OPT_KEEP_MINE}”")),
+        "all_can=true should state exact per-file choices: {next_all}"
+    );
+    assert!(
+        !next_all.contains(&format!("不能改用成员版本的文件只能选“{OPT_KEEP_MINE}”")),
+        "all_can=true must not claim some files cannot use member: {next_all}"
+    );
 
     for (label, rec) in [("mixed", &rec_partial), ("none", &rec_none)] {
-        let msg = text_of(rec);
+        let next = text_of(rec).lines().last().unwrap();
         assert!(
-            msg.contains("不能改用成员版本的文件只能留你的"),
-            "all_can=false ({label}) must state non-overwritable files can only keep user's version: {msg}"
+            next.contains(&format!("不能改用成员版本的文件只能选“{OPT_KEEP_MINE}”")),
+            "all_can=false ({label}) must state non-overwritable files can only choose `{OPT_KEEP_MINE}`: {next}"
         );
         assert!(
-            !msg.contains("留你的还是用成员的"),
-            "all_can=false ({label}) must not claim every file can choose member's version: {msg}"
+            !next.contains(&format!("逐份选“{OPT_USE_MEMBER}”还是“{OPT_KEEP_MINE}”")),
+            "all_can=false ({label}) must not claim every file can choose `{OPT_USE_MEMBER}`: {next}"
         );
     }
 }

@@ -99,9 +99,9 @@ export function conflictsPastNote(state: WriteBack['state']): string | undefined
 export function conflictsGuideText(w: Pick<WriteBack, 'state' | 'canOverwrite'>): string | undefined {
   if (w.state !== 'conflict') return undefined;
   if (w.canOverwrite) {
-    return '请到恢复区处理：核对后可点「写回文件夹」再试，或选「处理冲突的文件」、「保留现场并结束」。';
+    return '请到恢复区处理：点「处理冲突的文件」，逐份选「用成员的」还是「留我的」（被换下的你的版本会先存一份，写回后也能在交付回执里撤销），或核对后点「写回文件夹」再试，也可以点「保留现场并结束」。';
   }
-  return '请到恢复区处理：核对后可点「写回文件夹」再试，或选「处理冲突的文件」（对不能覆盖的文件选「留我的」）、「保留现场并结束」。';
+  return '请到恢复区处理：点「处理冲突的文件」，逐份决定（其中不能改用成员版本的文件只能选「留我的」；被换下的你的版本会先存一份，写回后也能在交付回执里撤销），或处理好后点「写回文件夹」再试，也可以点「保留现场并结束」。';
 }
 
 /** True only when the kernel explicitly returned `null` (could not tell); empty array or undefined means no notice. */
