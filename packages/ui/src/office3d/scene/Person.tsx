@@ -9,7 +9,7 @@ import { footingOf, howTo, isHandAid, isWheeled, WHEELED_Y, wheeledSpot } from '
 import { DRESSING_WALK_SECONDS } from '../logic/wardrobe.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { lookupAsset } from '../logic/appearance.ts';
-import { PersonBoundsCache } from '../logic/personPick.ts';
+import { PersonBoundsCache, type PersonBodyBounds } from '../logic/personPick.ts';
 import { statureOf } from '../logic/profile.ts';
 import { useMemberAid, useMemberLook } from '../hooks/useMemberProfile';
 import { Accessories } from './Accessories';
@@ -138,6 +138,9 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   const look = useMemberLook(id);
   const headKey = look.head;
   const boundsCache = useRef(new PersonBoundsCache());
+  const boundsVersion = useRef(0);
+  const liveFrame = useRef(0);
+  const liveBounds = useRef<{ frame: number; value: PersonBodyBounds | null }>({ frame: -1, value: null });
   const rigRef = useRef(rig);
   const outfitKey = `${model}|${look.top ?? ''}|${look.bottom ?? ''}|${look.head ?? ''}|${look.face ?? ''}|${look.hand ?? ''}|${aid ?? ''}|${carrying ? 1 : 0}`;
   const outfitKeyRef = useRef(outfitKey);
@@ -145,6 +148,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     rigRef.current = rig;
     outfitKeyRef.current = outfitKey;
     boundsCache.current.invalidate();
+    boundsVersion.current += 1;
   }, [outfitKey, rig]);
   const headphones = useMemo(() => {
     const e = lookupAsset(headKey, 'head');
@@ -230,6 +234,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     if (prev && !runtime.reducedMotion) next.crossFadeFrom(prev, FADE, false);
     else prev?.stop();
     currentClip.current = name;
+    boundsVersion.current += 1;
   };
 
   // One-shot emotes (personMotion.ts playEmote). The base clip keeps running underneath, so a seated person
@@ -294,10 +299,15 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     if (!g) return;
     const isSitting = () => placeOf(self.current)?.pose === 'sit' && (!underWay(self.current) || isWheeled(aidRef.current));
     const bodyBounds = () => {
-      // While moving or playing a one-shot emote, bones shift every frame; measure live on click without polluting the steady cache.
+      // While moving or playing a one-shot emote, bones shift every frame; measure at most once per frame without polluting the steady cache.
       if (underWay(self.current) || emote.current.action !== null) {
+        if (liveBounds.current.frame === liveFrame.current && liveBounds.current.value !== null) {
+          return liveBounds.current.value;
+        }
         boundsCache.current.invalidate();
-        return measurePersonLocalBounds(g);
+        const measured = measurePersonLocalBounds(g);
+        liveBounds.current = { frame: liveFrame.current, value: measured };
+        return measured;
       }
       const pose = isSitting() ? 'sit' : 'stand';
       const clip = currentClip.current ?? '';
@@ -305,7 +315,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
       const key = `${pose}|${clip}|${outfitKeyRef.current}|${meshGeom}`;
       return boundsCache.current.get(key, () => measurePersonLocalBounds(g));
     };
-    runtime.people.set(id, { group: g, anchorHeight: () => (isSitting() ? SITTING_ANCHOR : STANDING_ANCHOR), pose: () => (isSitting() ? 'sit' : 'stand'), bodyBounds });
+    runtime.people.set(id, { group: g, anchorHeight: () => (isSitting() ? SITTING_ANCHOR : STANDING_ANCHOR), pose: () => (isSitting() ? 'sit' : 'stand'), bodyBounds, boundsVersion: () => boundsVersion.current });
     return () => {
       runtime.people.delete(id);
       runtime.setMoving('walk:' + id, false);
@@ -315,6 +325,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   }, [id, runtime]);
 
   useFrame(({ camera, clock }, rawDelta) => {
+    liveFrame.current += 1;
     const g = group.current;
     if (!g) return;
     const one = self.current;
@@ -399,7 +410,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     }
     // A cane or a crutch is in the left hand on the way and while standing, and put aside while sitting.
     if (isHandAid(aid)) {
-      keepAid(wornAid.current, aid, rig.leaning, target, { walking: !!s.walk, swing: !runtime.reducedMotion, elapsed: s.walk?.elapsed ?? 0 });
+      keepAid(wornAid.current, aid, rig.leaning, target, { walking: !!s.walk, swing: !runtime.reducedMotion, elapsed: s.walk?.elapsed ?? 0, inPod: act === 'nap' });
     }
     runtime.setMoving('grip:' + id, !!item && !e.action && !hands && grip.current < 1);
     // Body, head, hat and cup are drawn as one mesh, as they are now.
@@ -409,7 +420,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   return (
     <group ref={group} name={'person:' + id}>
       {rig && <primitive object={rig.holder} />}
-      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} onHold={hold} onAid={takeAid} />}
+      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} onHold={hold} onAid={takeAid} hideHeadwear={act === 'nap'} />}
       {selected && <SelectionRing y={wheeled ? 0.012 - WHEELED_Y * statureOf(model)[1] : spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012} />}
     </group>
   );

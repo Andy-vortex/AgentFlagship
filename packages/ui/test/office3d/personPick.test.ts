@@ -361,3 +361,359 @@ test('in the scene: PersonPicker opens the back-row card when clicking back-row 
 
   assert.deepEqual(picked, ['cursor', 'grok']);
 });
+
+test('PQ1: pointermove evaluates picking at most once per frame (N events, M frames -> <= M) and 0 times when still', async (t: TestContext) => {
+  const { plan } = planOffice({ level: 0 }, []);
+  const back = plan.lounge[1];
+  const front = plan.lounge[3];
+  const people = [
+    { id: 'cursor', x: back.x, y: SEAT_Y, z: back.z, turn: back.rotationY, pose: 'sit' as const },
+    { id: 'grok', x: front.x, y: SEAT_Y, z: front.z, turn: front.rotationY, pose: 'sit' as const },
+  ];
+  const center = new THREE.Vector3(plan.sofa.x, 0.4, plan.sofa.z + 0.5);
+  const camera = new THREE.PerspectiveCamera(30, SIZE.width / SIZE.height, 0.1, 80);
+  camera.position.copy(center).addScaledVector(new THREE.Vector3(DEFAULT_DIR.x, DEFAULT_DIR.y, DEFAULT_DIR.z), 10);
+  camera.lookAt(center);
+  camera.updateMatrixWorld();
+
+  const runtime = new SceneRuntime(new ModelCache('http://localhost'), true);
+  let pickQueries = 0;
+  function CountingPeople() {
+    useEffect(() => {
+      for (const p of people) {
+        const g = makePersonGroup(p.pose);
+        g.position.set(p.x, p.y, p.z);
+        g.rotation.y = p.turn;
+        const cache = new PersonBoundsCache();
+        runtime.people.set(p.id, {
+          group: g,
+          anchorHeight: () => (p.pose === 'sit' ? 0.78 : 0.9),
+          pose: () => p.pose,
+          bodyBounds: () => {
+            if (p.id === 'cursor') pickQueries += 1;
+            return cache.get(p.pose, () => measurePersonLocalBounds(g));
+          },
+        });
+      }
+      return () => {
+        for (const p of people) runtime.people.delete(p.id);
+      };
+    }, []);
+    return null;
+  }
+
+  const picked: string[] = [];
+  const tree = createElement(
+    SceneContext.Provider,
+    { value: runtime },
+    createElement(CountingPeople),
+    createElement(PersonPicker, { onPick: id => picked.push(id) }),
+  );
+  const v = await mountScene(tree, { ...SIZE, camera, hears: true });
+  v.scene.updateMatrixWorld(true);
+  t.after(async () => { await v.unmount(); });
+
+  const px = (at: THREE.Vector3) => {
+    const p = at.clone().project(camera);
+    return { x: ((p.x + 1) / 2) * SIZE.width, y: ((1 - p.y) / 2) * SIZE.height };
+  };
+  const backPt = px(new THREE.Vector3(back.x, SEAT_Y + 0.42, back.z));
+
+  // Initial hover enters move mode, then measure M = 5 frames with 10 pointermove events per frame (N = 50 events).
+  await v.send('pointermove', { offsetX: backPt.x - 15, offsetY: backPt.y, clientX: backPt.x - 15, clientY: backPt.y, target: {} });
+  await v.play(1 / 60);
+  pickQueries = 0;
+
+  const FRAMES = 5;
+  const EVENTS_PER_FRAME = 10;
+  for (let f = 0; f < FRAMES; f++) {
+    for (let k = 0; k < EVENTS_PER_FRAME; k++) {
+      const x = backPt.x - 10 + f * 3 + k * 0.5;
+      const y = backPt.y;
+      await v.send('pointermove', { offsetX: x, offsetY: y, clientX: x, clientY: y, target: {} });
+    }
+    await v.play(1 / 60);
+  }
+  assert.ok(
+    pickQueries <= FRAMES,
+    `expected at most ${FRAMES} pick evaluations for ${FRAMES * EVENTS_PER_FRAME} pointermove events across ${FRAMES} frames, got ${pickQueries}`,
+  );
+
+  // Pointer still + scene still across 5 more frames: 0 additional evaluations.
+  const settledQueries = pickQueries;
+  const stillX = backPt.x;
+  const stillY = backPt.y;
+  await v.send('pointermove', { offsetX: stillX, offsetY: stillY, clientX: stillX, clientY: stillY, target: {} });
+  await v.play(1 / 60);
+  const afterStillStart = pickQueries;
+  for (let f = 0; f < 5; f++) {
+    await v.send('pointermove', { offsetX: stillX, offsetY: stillY, clientX: stillX, clientY: stillY, target: {} });
+    await v.play(1 / 60);
+  }
+  assert.equal(
+    pickQueries - afterStillStart,
+    0,
+    `expected 0 pick evaluations while pointer and scene are still, got ${pickQueries - afterStillStart} (before=${settledQueries}, after=${pickQueries})`,
+  );
+});
+
+// ---- PQ1R: stale cache regression tests (real PersonPicker + SceneRuntime) ----
+
+interface MutablePersonSpec {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  turn: number;
+  pose: 'sit' | 'stand';
+}
+
+async function mountMutablePickerScene(
+  t: TestContext,
+  initial: readonly MutablePersonSpec[],
+) {
+  const { plan } = planOffice({ level: 0 }, []);
+  const center = new THREE.Vector3(plan.sofa.x, 0.4, plan.sofa.z + 0.5);
+  const camera = new THREE.PerspectiveCamera(30, SIZE.width / SIZE.height, 0.1, 80);
+  camera.position.copy(center).addScaledVector(new THREE.Vector3(DEFAULT_DIR.x, DEFAULT_DIR.y, DEFAULT_DIR.z), 10);
+  camera.lookAt(center);
+  camera.updateMatrixWorld();
+
+  const runtime = new SceneRuntime(new ModelCache('http://localhost'), true);
+  const groups = new Map<string, { group: THREE.Group; pose: 'sit' | 'stand'; cache: PersonBoundsCache }>();
+  let pickQueries = 0;
+
+  const setPerson = (spec: MutablePersonSpec) => {
+    const g = makePersonGroup(spec.pose);
+    g.position.set(spec.x, spec.y, spec.z);
+    g.rotation.y = spec.turn;
+    const entry = { group: g, pose: spec.pose, cache: new PersonBoundsCache() };
+    groups.set(spec.id, entry);
+    runtime.people.set(spec.id, {
+      group: entry.group,
+      anchorHeight: () => (entry.pose === 'sit' ? 0.78 : 0.9),
+      pose: () => entry.pose,
+      bodyBounds: () => {
+        pickQueries += 1;
+        return entry.cache.get(entry.pose, () => measurePersonLocalBounds(entry.group));
+      },
+    });
+  };
+
+  function MutablePeople() {
+    useEffect(() => {
+      for (const spec of initial) setPerson(spec);
+      return () => {
+        for (const id of [...groups.keys()]) runtime.people.delete(id);
+      };
+    }, []);
+    return null;
+  }
+
+  const picked: string[] = [];
+  body.style.cursor = '';
+  const tree = createElement(
+    SceneContext.Provider,
+    { value: runtime },
+    createElement(MutablePeople),
+    createElement(PersonPicker, { onPick: id => picked.push(id) }),
+  );
+  const v = await mountScene(tree, { ...SIZE, camera, hears: true });
+  v.scene.updateMatrixWorld(true);
+  t.after(async () => { await v.unmount(); });
+
+  const px = (at: THREE.Vector3) => {
+    const p = at.clone().project(camera);
+    return { x: ((p.x + 1) / 2) * SIZE.width, y: ((1 - p.y) / 2) * SIZE.height };
+  };
+  const hoverPx = async (pt: { x: number; y: number }) => {
+    await v.send('pointermove', { offsetX: pt.x, offsetY: pt.y, clientX: pt.x, clientY: pt.y, target: {} });
+    await v.play(1 / 60);
+  };
+  const clickPx = async (pt: { x: number; y: number }) => {
+    await v.send('pointerdown', { offsetX: pt.x, offsetY: pt.y, clientX: pt.x, clientY: pt.y, target: {} });
+    await v.send('pointerup', { offsetX: pt.x, offsetY: pt.y, clientX: pt.x, clientY: pt.y, target: {} });
+    await v.send('click', { offsetX: pt.x, offsetY: pt.y, clientX: pt.x, clientY: pt.y, target: {} });
+  };
+  const replacePose = (id: string, pose: 'sit' | 'stand', y: number) => {
+    const entry = groups.get(id)!;
+    const prevPos = entry.group.position.clone();
+    const prevTurn = entry.group.rotation.y;
+    const nextGroup = makePersonGroup(pose);
+    nextGroup.position.set(prevPos.x, y, prevPos.z);
+    nextGroup.rotation.y = prevTurn;
+    entry.group = nextGroup;
+    entry.pose = pose;
+    entry.cache.invalidate();
+    runtime.people.set(id, {
+      group: entry.group,
+      anchorHeight: () => (entry.pose === 'sit' ? 0.78 : 0.9),
+      pose: () => entry.pose,
+      bodyBounds: () => {
+        pickQueries += 1;
+        return entry.cache.get(entry.pose, () => measurePersonLocalBounds(entry.group));
+      },
+    });
+  };
+
+  return {
+    plan,
+    runtime,
+    groups,
+    picked,
+    v,
+    px,
+    hoverPx,
+    clickPx,
+    setPerson,
+    replacePose,
+    queries: () => pickQueries,
+    resetQueries: () => { pickQueries = 0; },
+  };
+}
+
+test('PQ1R-1: hover A -> A walks away (busy then still, pointer still) -> click in place must NOT open A', async (t: TestContext) => {
+  const { plan } = planOffice({ level: 0 }, []);
+  const spotA = plan.lounge[1];
+  const ctx = await mountMutablePickerScene(t, [
+    { id: 'alpha', x: spotA.x, y: SEAT_Y, z: spotA.z, turn: spotA.rotationY, pose: 'sit' },
+  ]);
+  const pt = ctx.px(new THREE.Vector3(spotA.x, SEAT_Y + 0.42, spotA.z));
+
+  // 1. Hover over alpha; frame settles and records ray + result.
+  await ctx.hoverPx(pt);
+  assert.equal(body.style.cursor, 'pointer');
+
+  // 2. Pointer does not move. Alpha walks far away while busy=true, then stops (busy=false).
+  ctx.runtime.setMoving('walk:alpha', true);
+  ctx.groups.get('alpha')!.group.position.set(spotA.x + 4, 0, spotA.z - 4);
+  await ctx.v.play(3 / 60, 1 / 60);
+  ctx.runtime.setMoving('walk:alpha', false);
+  await ctx.v.play(1 / 60);
+
+  // 3. Click at the exact same pixel (empty floor now): must NOT open alpha.
+  await ctx.clickPx(pt);
+  assert.deepEqual(ctx.picked, [], `clicking empty floor after alpha walked away must not open alpha, got ${JSON.stringify(ctx.picked)}`);
+});
+
+test('PQ1R-2: hover A -> A walks away and B sits in A spot -> click in place opens B', async (t: TestContext) => {
+  const { plan } = planOffice({ level: 0 }, []);
+  const spotA = plan.lounge[1];
+  const ctx = await mountMutablePickerScene(t, [
+    { id: 'alpha', x: spotA.x, y: SEAT_Y, z: spotA.z, turn: spotA.rotationY, pose: 'sit' },
+    { id: 'beta', x: spotA.x + 4, y: SEAT_Y, z: spotA.z - 4, turn: spotA.rotationY, pose: 'sit' },
+  ]);
+  const pt = ctx.px(new THREE.Vector3(spotA.x, SEAT_Y + 0.42, spotA.z));
+
+  await ctx.hoverPx(pt);
+  assert.equal(body.style.cursor, 'pointer');
+
+  ctx.runtime.setMoving('walk:alpha', true);
+  ctx.runtime.setMoving('walk:beta', true);
+  ctx.groups.get('alpha')!.group.position.set(spotA.x + 4, 0, spotA.z - 4);
+  ctx.groups.get('beta')!.group.position.set(spotA.x, SEAT_Y, spotA.z);
+  await ctx.v.play(3 / 60, 1 / 60);
+  ctx.runtime.setMoving('walk:alpha', false);
+  ctx.runtime.setMoving('walk:beta', false);
+  await ctx.v.play(1 / 60);
+
+  await ctx.clickPx(pt);
+  assert.deepEqual(ctx.picked, ['beta'], `clicking after beta took alpha's seat must open beta, got ${JSON.stringify(ctx.picked)}`);
+});
+
+test('PQ1R-3: hover A -> A is removed (runtime.people.delete) -> click in place opens nothing and does not throw', async (t: TestContext) => {
+  const { plan } = planOffice({ level: 0 }, []);
+  const spotA = plan.lounge[1];
+  const ctx = await mountMutablePickerScene(t, [
+    { id: 'alpha', x: spotA.x, y: SEAT_Y, z: spotA.z, turn: spotA.rotationY, pose: 'sit' },
+  ]);
+  const pt = ctx.px(new THREE.Vector3(spotA.x, SEAT_Y + 0.42, spotA.z));
+
+  await ctx.hoverPx(pt);
+  assert.equal(body.style.cursor, 'pointer');
+
+  ctx.runtime.people.delete('alpha');
+  await ctx.v.play(1 / 60);
+
+  await ctx.clickPx(pt);
+  assert.deepEqual(ctx.picked, [], `clicking after alpha was deleted must open nothing, got ${JSON.stringify(ctx.picked)}`);
+});
+
+test('PQ1R-4: hover A standing head -> A sits (pointer now outside body/margin bounds) -> click in place must NOT open A', async (t: TestContext) => {
+  const { plan } = planOffice({ level: 0 }, []);
+  const spotA = plan.lounge[1];
+  // Standing at y = 0.65 puts top of head around y = 1.37; switching to sit at y = 0.0 drops top of margin to 0.925,
+  // so the camera ray through y = 1.33 clears both the seated body and margin box cleanly.
+  const ctx = await mountMutablePickerScene(t, [
+    { id: 'alpha', x: spotA.x, y: 0.65, z: spotA.z, turn: spotA.rotationY, pose: 'stand' },
+  ]);
+  const headPt = ctx.px(new THREE.Vector3(spotA.x, 0.65 + 0.68, spotA.z));
+
+  await ctx.hoverPx(headPt);
+  assert.equal(body.style.cursor, 'pointer');
+
+  // Switch alpha from stand (y=0.65) to sit (y=0.0): pointer is now completely above sit body & margin.
+  ctx.replacePose('alpha', 'sit', 0.0);
+  await ctx.v.play(1 / 60);
+
+  await ctx.clickPx(headPt);
+  assert.deepEqual(ctx.picked, [], `clicking former standing head after alpha sat down must not open alpha, got ${JSON.stringify(ctx.picked)}`);
+});
+
+test('PQ1R-5: hover cache invalidates after scene moves so moving pointer (even to same pixel) returns fresh answer', async (t: TestContext) => {
+  const { plan } = planOffice({ level: 0 }, []);
+  const spotA = plan.lounge[1];
+  const ctx = await mountMutablePickerScene(t, [
+    { id: 'alpha', x: spotA.x, y: SEAT_Y, z: spotA.z, turn: spotA.rotationY, pose: 'sit' },
+  ]);
+  const pt = ctx.px(new THREE.Vector3(spotA.x, SEAT_Y + 0.42, spotA.z));
+
+  // Hover alpha -> cursor is pointer.
+  await ctx.hoverPx(pt);
+  assert.equal(body.style.cursor, 'pointer');
+
+  // Alpha walks away while busy=true, then stops (busy=false).
+  ctx.runtime.setMoving('walk:alpha', true);
+  ctx.groups.get('alpha')!.group.position.set(spotA.x + 4, 0, spotA.z - 4);
+  await ctx.v.play(3 / 60, 1 / 60);
+  ctx.runtime.setMoving('walk:alpha', false);
+  await ctx.v.play(1 / 60);
+
+  // Move pointer again to the exact same pixel -> must re-evaluate and clear pointer cursor.
+  ctx.resetQueries();
+  await ctx.hoverPx(pt);
+  assert.ok(ctx.queries() >= 1, `expected hover to re-evaluate after scene moved, got ${ctx.queries()} queries`);
+  assert.equal(body.style.cursor, '', `expected hover cursor to clear after alpha walked away, got '${body.style.cursor}'`);
+});
+
+test('PQ1R-cursor-1: pointerleave before queued hover flushes must not leave a stuck pointer cursor', async (t: TestContext) => {
+  const { plan } = planOffice({ level: 0 }, []);
+  const spotA = plan.lounge[1];
+  const ctx = await mountMutablePickerScene(t, [
+    { id: 'alpha', x: spotA.x, y: SEAT_Y, z: spotA.z, turn: spotA.rotationY, pose: 'sit' },
+  ]);
+  const pt = ctx.px(new THREE.Vector3(spotA.x, SEAT_Y + 0.42, spotA.z));
+
+  // Queue a hover on alpha, then leave the canvas BEFORE the next animation frame runs.
+  await ctx.v.send('pointermove', { offsetX: pt.x, offsetY: pt.y, clientX: pt.x, clientY: pt.y, target: {} });
+  await ctx.v.send('pointerleave', { target: {} });
+  await ctx.v.play(1 / 60);
+
+  assert.equal(body.style.cursor, '', `pointerleave before flush must not leave stuck pointer cursor, got '${body.style.cursor}'`);
+});
+
+test('PQ1R-cursor-2: flushing a person miss does not clobber pointer cursor owned by ArrangePicker or Pets', async (t: TestContext) => {
+  const { plan } = planOffice({ level: 0 }, []);
+  const spotA = plan.lounge[1];
+  const ctx = await mountMutablePickerScene(t, [
+    { id: 'alpha', x: spotA.x, y: SEAT_Y, z: spotA.z, turn: spotA.rotationY, pose: 'sit' },
+  ]);
+  const emptyPt = ctx.px(new THREE.Vector3(spotA.x - 2, 0, spotA.z - 2));
+
+  // Another picker (e.g. ArrangePicker hovering furniture or Pets hovering a pet) set pointer cursor.
+  body.style.cursor = 'pointer';
+  await ctx.v.send('pointermove', { offsetX: emptyPt.x, offsetY: emptyPt.y, clientX: emptyPt.x, clientY: emptyPt.y, target: {} });
+  await ctx.v.play(1 / 60);
+
+  assert.equal(body.style.cursor, 'pointer', `PersonPicker miss must not clear pointer cursor owned by another picker, got '${body.style.cursor}'`);
+});

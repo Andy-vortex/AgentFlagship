@@ -94,6 +94,99 @@ export class PersonBoundsCache {
   }
 }
 
+function quantizeRay(ray: Ray): string {
+  const q = (n: number) => Math.round(n * 1e5);
+  return `${q(ray.origin.x)},${q(ray.origin.y)},${q(ray.origin.z)}|${q(ray.direction.x)},${q(ray.direction.y)},${q(ray.direction.z)}`;
+}
+
+export interface PickGateState {
+  frame: number;
+  /**
+   * Monotonic/structural scene key capturing everything that can change a pick result:
+   * any motion since the last evaluation, camera world/projection matrices, viewport size,
+   * arrange-mode session, and every person's presence, position, facing, pose, and bounds version.
+   */
+  sceneKey: string;
+}
+
+/**
+ * Frame-paced pick gate (PQ1 / PQ1R):
+ * - Hover (`queue`): never evaluates synchronously on pointermove; stores only the latest ray of the
+ *   current frame and skips queueing ONLY when both ray and `sceneKey` match the last evaluation.
+ *   Whenever `sceneKey` changes, the hover cache is immediately invalidated so stale hits are never returned.
+ * - Frame tick (`flush`): evaluates at most once per animation frame for the latest queued ray.
+ * - Click (`evaluate`): ALWAYS computes fresh for the exact click ray against the live scene, never
+ *   reusing any cached pick result.
+ */
+export class FramePickGate {
+  private lastFrame = -1;
+  private lastRayKey = '';
+  private lastSceneKey = '';
+  private lastResult: PersonPickResult | null = null;
+  private pendingRay: Ray | null = null;
+
+  /** Queues a hover ray for the next frame; returns `{ queued, result }` where `queued` is true only if new work is needed. */
+  queue(ray: Ray, state: PickGateState): { queued: boolean; result: PersonPickResult | null } {
+    const rayKey = quantizeRay(ray);
+    if (rayKey === this.lastRayKey && state.sceneKey === this.lastSceneKey) {
+      this.pendingRay = null;
+      return { queued: false, result: this.lastResult };
+    }
+    if (state.sceneKey !== this.lastSceneKey) {
+      this.lastRayKey = '';
+      this.lastResult = null;
+    }
+    const hadPending = this.pendingRay !== null;
+    this.pendingRay = {
+      origin: { x: ray.origin.x, y: ray.origin.y, z: ray.origin.z },
+      direction: { x: ray.direction.x, y: ray.direction.y, z: ray.direction.z },
+    };
+    return { queued: !hadPending, result: this.lastResult };
+  }
+
+  /** Evaluates the latest queued hover ray at most once per animation frame. */
+  flush(state: PickGateState, compute: (r: Ray) => PersonPickResult | null): { evaluated: boolean; ray: Ray | null; result: PersonPickResult | null } {
+    if (!this.pendingRay || state.frame === this.lastFrame) {
+      return { evaluated: false, ray: null, result: this.lastResult };
+    }
+    const ray = this.pendingRay;
+    this.pendingRay = null;
+    const rayKey = quantizeRay(ray);
+    if (rayKey === this.lastRayKey && state.sceneKey === this.lastSceneKey) {
+      return { evaluated: false, ray: null, result: this.lastResult };
+    }
+    this.lastFrame = state.frame;
+    this.lastRayKey = rayKey;
+    this.lastSceneKey = state.sceneKey;
+    this.lastResult = compute(ray);
+    return { evaluated: true, ray, result: this.lastResult };
+  }
+
+  /** Synchronous fresh evaluation for click / pointerdown / pointerup: never uses cached results. */
+  evaluate(ray: Ray, state: PickGateState, compute: (r: Ray) => PersonPickResult | null): PersonPickResult | null {
+    const rayKey = quantizeRay(ray);
+    this.pendingRay = null;
+    this.lastFrame = state.frame;
+    this.lastRayKey = rayKey;
+    this.lastSceneKey = state.sceneKey;
+    this.lastResult = compute(ray);
+    return this.lastResult;
+  }
+
+  /** Drops any queued hover ray (e.g. when the pointer leaves the canvas before the next frame). */
+  clearPending(): void {
+    this.pendingRay = null;
+  }
+
+  invalidate(): void {
+    this.lastFrame = -1;
+    this.lastRayKey = '';
+    this.lastSceneKey = '';
+    this.lastResult = null;
+    this.pendingRay = null;
+  }
+}
+
 /** Converts a group-local AABB into a world-space OrientedBox rotated by `p.turn` around the Y axis. */
 export function localBoundsToOrientedBox(
   p: Pick<PersonPickTarget, 'x' | 'y' | 'z' | 'turn'>,

@@ -684,13 +684,12 @@ export function layoutTags(tags: readonly TagInput[], opts: TagLayoutOptions): T
         : chain[chain.length - 1];
       const smallest = shape(fallbackSize);
       if (!chosen) {
-        const allowOverflowScan = allowWideScan || narrowRoom || (urgent && fallbackSize === 'minimal');
         const m = smallest.pick(mv => smallest.free(mv, false, true, true))
           ?? smallest.pick(mv => smallest.free(mv, false, false, true))
           ?? (narrowRoom ? smallest.scan(mv => smallest.free(mv, false, false, true), false, true) : null)
           ?? smallest.pick(mv => smallest.free(mv, false, true, false))
           ?? smallest.pick(mv => smallest.free(mv, false, false, false))
-          ?? (allowOverflowScan ? smallest.scan(mv => smallest.free(mv, false, false, false), false) : null);
+          ?? smallest.scan(mv => smallest.free(mv, false, false, false), false);
         if (m) chosen = { s: smallest, m, layer: baseLayer };
       }
 

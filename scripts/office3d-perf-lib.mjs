@@ -370,8 +370,9 @@ export const SCENES = [
   'left alone, hidden',
   'left alone at its fullest',
   'left alone at its fullest, with every small thing',
+  `left alone at its fullest, with every small thing${LOOKING}`,
   'left alone on this machine',
-  ...['left alone', 'left alone at its fullest', 'left alone at its fullest, with every small thing', 'left alone on this machine', 'stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
+  ...['left alone', 'left alone at its fullest', 'left alone at its fullest, with every small thing', `left alone at its fullest, with every small thing${LOOKING}`, 'left alone on this machine', 'stand-in team', 'CROWD', 'worst cases', 'L0 furnished', 'L3 furnished', 'L5 furnished', 'L6 furnished', 'L0 badges', 'L3 badges', 'L5 badges', 'L6 badges', 'L5 looking', 'L6 looking', 'L5 arranging', 'L6 arranging', 'L5 small things', 'L6 small things', 'fullest', 'switching'].map(page => `page (${page})`),
 ];
 
 /** The office left open: the first state, those it goes through, and how often it goes round all of them before the last look. */
@@ -588,6 +589,7 @@ export function reportScenes(report, budget) {
   if (report.alone?.seen) note('left alone', aloneProblems(report.alone.seen, budget.idle));
   if (report.alone?.fullest) note('left alone at its fullest', aloneProblems(report.alone.fullest, budget.idle));
   if (report.alone?.fullestSmall) note('left alone at its fullest, with every small thing', aloneFullestSmallProblems(report.alone.fullestSmall, budget.idle));
+  if (report.alone?.fullestSmallLooking) note(`left alone at its fullest, with every small thing${LOOKING}`, aloneFullestSmallProblems(report.alone.fullestSmallLooking, budget.idle));
   if (report.alone?.machine) note('left alone on this machine', onThisMachine(report.alone.machine, report.alone.renderer));
   if (report.alone?.hidden) {
     const { mode, pictures, ms } = report.alone.hidden;

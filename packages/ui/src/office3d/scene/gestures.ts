@@ -47,6 +47,8 @@ export interface GesturePose {
   torsoRoll: number;
   /** The whole body tipped back around the hips (lying in a nap pod). */
   recline: number;
+  /** Legs tucked downward in radians (keeps legs and shoes under a nap-pod blanket). */
+  legTuck: number;
   /** 0..1 of the `crouch` clip's bent knees. */
   crouch: number;
   /** Feet above their resting place. */
@@ -58,11 +60,11 @@ export interface GesturePose {
 }
 
 export function emptyPose(): GesturePose {
-  return { left: { x: 1, y: 0, z: 0, w: 0 }, right: { x: -1, y: 0, z: 0, w: 0 }, reach: 0, headPitch: 0, headYaw: 0, headRoll: 0, torsoPitch: 0, torsoRoll: 0, recline: 0, crouch: 0, lift: 0, look: 0, turn: 0 };
+  return { left: { x: 1, y: 0, z: 0, w: 0 }, right: { x: -1, y: 0, z: 0, w: 0 }, reach: 0, headPitch: 0, headYaw: 0, headRoll: 0, torsoPitch: 0, torsoRoll: 0, recline: 0, legTuck: 0, crouch: 0, lift: 0, look: 0, turn: 0 };
 }
 
 export function clearPose(p: GesturePose): void {
-  p.left.w = p.right.w = p.reach = p.headPitch = p.headYaw = p.headRoll = p.torsoPitch = p.torsoRoll = p.recline = p.crouch = p.lift = p.look = p.turn = 0;
+  p.left.w = p.right.w = p.reach = p.headPitch = p.headYaw = p.headRoll = p.torsoPitch = p.torsoRoll = p.recline = p.legTuck = p.crouch = p.lift = p.look = p.turn = 0;
 }
 
 /** Up in `rise` seconds, held, down again in `fall` seconds before `end`. */
@@ -526,12 +528,18 @@ export class GestureRig {
    */
   add(p: GesturePose, leftKeeps = false): void {
     this.touch();
-    const [torso, , left, right] = this.bones;
+    const [torso, , left, right, legLeft, legRight] = this.bones;
     if (p.crouch > 0) {
       for (let i = 0; i < this.bones.length; i++) {
         const knee = this.crouch[i];
         if (knee) this.bones[i]?.quaternion.slerp(knee, p.crouch);
       }
+    }
+    if (p.legTuck > 0) {
+      // Keep legs tucked down on the cushion under the blanket instead of lifting upward or poking through it.
+      turnTo.setFromEuler(euler.set(p.legTuck, 0, 0));
+      legLeft?.quaternion.multiply(turnTo);
+      legRight?.quaternion.multiply(turnTo);
     }
     if (p.left.w > 0) left?.quaternion.slerp(turnTo.setFromUnitVectors(LEFT, dir.set(p.left.x, p.left.y, p.left.z)), p.left.w);
     if (p.right.w > 0) right?.quaternion.slerp(turnTo.setFromUnitVectors(RIGHT, dir.set(p.right.x, p.right.y, p.right.z)), p.right.w);

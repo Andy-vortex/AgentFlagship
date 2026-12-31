@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { anyOverlap, estimateRoomRect, figureRect, headFaceRect, layoutTags, raisedPlace, rectHitsCircle, roomCoverage, TAG_PRIORITY, type PreviousTag, type Rect, type TagInput, type TagPlacement, type TagPriority } from '../../src/office3d/logic/tags.ts';
 import { contrastRatio, hexToRgb, worstContrast } from '../../src/office3d/logic/contrast.ts';
@@ -1077,4 +1078,34 @@ test('NP1: the whole tag of the hovered member covers their own tag wherever tha
   assert.deepEqual(raisedPlace({ left: 8, top: 8, width: 30, height: 30 }, full, { viewWidth: 100, viewHeight: 40 }), { left: 8, top: 8 });
   assert.deepEqual(raisedPlace({ left: 200, top: 200, width: 30, height: 30 }, full, v), { left: 125, top: 189 }, 'over the middle, upwards');
   assert.deepEqual(raisedPlace({ left: 200, top: 200, width: 30, height: 30 }, full, { ...v, down: true }), { left: 125, top: 200 }, 'downwards below a coin');
+});
+
+test('PQ1: .o3d-tag has no backdrop-filter and light/dark tag contrast stays >= old frosted baseline (and >= 4.5:1)', () => {
+  const css = readFileSync(new URL('../../src/office3d/office3d.css', import.meta.url), 'utf8');
+  assert.equal(/backdrop-filter\s*:/i.test(css), false, 'office3d.css must not use backdrop-filter on tags');
+
+  const lightMatch = /\.o3d\s*\{[^}]*--o3d-frost:\s*rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([0-9.]+)\s*\)/s.exec(css);
+  const darkMatch = /\[data-theme='dark'\]\s*\.o3d\s*\{[^}]*--o3d-frost:\s*rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([0-9.]+)\s*\)/s.exec(css);
+  assert.ok(lightMatch && darkMatch, 'light and dark --o3d-frost rgba values present in office3d.css');
+  const toHex = (m: RegExpExecArray) =>
+    '#' + [1, 2, 3].map(i => Number(m[i]).toString(16).padStart(2, '0')).join('');
+  const lightBg = toHex(lightMatch);
+  const lightAlpha = Number(lightMatch[4]);
+  const darkBg = toHex(darkMatch);
+  const darkAlpha = Number(darkMatch[4]);
+
+  const scenes = ['#ffffff', '#f3e7d6', '#e9dcc7', '#d97757', '#10a37f', '#4285f4', '#000000', '#2b2f3a', '#6b5a48'];
+  const checks: Array<[string, string, string, number, number]> = [
+    ['light primary', '#0f172a', lightBg, lightAlpha, worstContrast('#0f172a', '#ffffff', 0.88, scenes)],
+    ['light secondary', '#334155', lightBg, lightAlpha, worstContrast('#334155', '#ffffff', 0.88, scenes)],
+    ['light wait', '#92400e', lightBg, lightAlpha, worstContrast('#92400e', '#ffffff', 0.88, scenes)],
+    ['dark primary', '#f1f5f9', darkBg, darkAlpha, worstContrast('#f1f5f9', '#161a23', 0.9, scenes)],
+    ['dark secondary', '#cbd5e1', darkBg, darkAlpha, worstContrast('#cbd5e1', '#161a23', 0.9, scenes)],
+    ['dark wait', '#fbbf24', darkBg, darkAlpha, worstContrast('#fbbf24', '#161a23', 0.9, scenes)],
+  ];
+  for (const [label, fg, bg, alpha, prev] of checks) {
+    const now = worstContrast(fg, bg, alpha, scenes);
+    assert.ok(now >= 4.5, `${label}: contrast ${now.toFixed(2)} < 4.5`);
+    assert.ok(now >= prev - 1e-6, `${label}: contrast ${now.toFixed(2)} dropped below old baseline ${prev.toFixed(2)}`);
+  }
 });

@@ -27,7 +27,14 @@ const breath = (t: number) => 1.5 * DEG * Math.sin(t * (Math.PI / 2));
  */
 export function actPose(act: Act, t: number, seed: number, out: GesturePose, instead = false): GesturePose {
   if (instead && act === 'stretch') return oneHandPose('stretch', t * (GESTURE_SECONDS.stretch / 3.6), out);
-  if (instead && act === 'nap') return actPose('doze', t, seed, out);
+  if (instead && act === 'nap') {
+    actPose('doze', t, seed, out);
+    out.torsoPitch = 0;
+    out.headPitch = 6 * DEG;
+    out.legTuck = 75 * DEG;
+    aim(out.right, 0.5, -0.35, 0.25, 1);
+    return out;
+  }
   clearPose(out);
   const once = ACT_ONCE[act];
   if (t < 0 || (once !== undefined && t >= once)) return out;
@@ -50,11 +57,12 @@ export function actPose(act: Act, t: number, seed: number, out: GesturePose, ins
       break;
     case 'nap':
       out.recline = 50 * DEG;
-      // On the pillow: the face to the room and not to the hood.
+      out.legTuck = 120 * DEG;
+      // On the pillow: the face to the room and not to the hood; hands folded on the chest clear of the blanket.
       out.headPitch = 16 * DEG;
       out.torsoPitch = breath(t + seed * 4);
-      aim(out.left, -0.35, -0.72, 0.6, 1);
-      aim(out.right, 0.35, -0.72, 0.6, 1);
+      aim(out.left, -0.5, -0.35, 0.25, 1);
+      aim(out.right, 0.5, -0.35, 0.25, 1);
       break;
     case 'sip': {
       const up = hold(t, 2.3, 0.7, 0.7) * (t < 2.3 ? 1 : 0);
@@ -133,7 +141,7 @@ export function scalePose(p: GesturePose, k: number): GesturePose {
   if (k >= 1) return p;
   p.left.w *= k; p.right.w *= k; p.reach *= k;
   p.headPitch *= k; p.headYaw *= k; p.headRoll *= k;
-  p.torsoPitch *= k; p.torsoRoll *= k; p.recline *= k;
+  p.torsoPitch *= k; p.torsoRoll *= k; p.recline *= k; p.legTuck *= k;
   p.crouch *= k; p.lift *= k; p.look *= k; p.turn *= k;
   return p;
 }
