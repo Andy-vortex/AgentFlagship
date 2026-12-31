@@ -254,3 +254,181 @@ test('a timed step ends as its command did, and the table has the one that was c
     assert.ok(!existsSync(path.join(empty, 'step-times.jsonl')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// Unit tests for _PRESS_READY_TRACKER and _MEANT_READY_TRACKER in scripts/browser_session.py.
+// Runs the exact embedded JS trackers against a controllable clock, rAF queue and MutationObserver.
+function makeTrackerHarness() {
+  let now = 0;
+  let nextRaf = 0;
+  const rafs = new Map();
+  const observers = [];
+  const window = {};
+  const performance = { now: () => now };
+  const requestAnimationFrame = (cb) => {
+    const id = ++nextRaf;
+    rafs.set(id, cb);
+    return id;
+  };
+  const cancelAnimationFrame = (id) => { rafs.delete(id); };
+  class MutationObserver {
+    constructor(cb) { this.cb = cb; this.active = false; observers.push(this); }
+    observe() { this.active = true; }
+    disconnect() { this.active = false; }
+    trigger(records) { if (this.active) this.cb(records); }
+  }
+  const stepFrame = (dt = 16) => {
+    now += dt;
+    const batch = [...rafs.entries()];
+    rafs.clear();
+    for (const [, cb] of batch) cb(now);
+  };
+  return { window, performance, requestAnimationFrame, cancelAnimationFrame, MutationObserver, observers, stepFrame, getNow: () => now };
+}
+
+test('_PRESS_READY_TRACKER waits for 3 unchanged frames then SEEN ms, and supports split read-beginning / button-open modes', () => {
+  const py = read('scripts/browser_session.py');
+  const src = /^_PRESS_READY_TRACKER = """([\s\S]*?)"""$/m.exec(py)?.[1];
+  assert.ok(src, '_PRESS_READY_TRACKER not found');
+  const seen = Number(/export\s+const\s+SEEN\s*=\s*(\d+)\s*;/.exec(read('packages/ui/src/components/pressOrigin.ts'))[1]);
+  assert.equal(seen, 500);
+
+  const runScenario = ({ requireOpen, requireBeginning, open, beginning, any, mutateAtFrame = -1, rectShiftAtFrame = -1 }) => {
+    const h = makeTrackerHarness();
+    let box = { left: 10, top: 20, width: 100, height: 30, right: 110, bottom: 50 };
+    const textBox = { left: 10, top: 0, width: 200, height: 100, right: 210, bottom: 100 };
+    const toRead = {
+      textContent: 'cmd1\ncmd2',
+      getBoundingClientRect: () => textBox,
+      contains: (node) => node === toRead,
+    };
+    const place = {
+      textContent: 'place text',
+      querySelectorAll: () => [],
+      querySelector: (sel) => (sel === '[data-agreed-text]' ? toRead : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 200 }),
+      contains: (node) => node === el || node === place,
+    };
+    const el = {
+      isConnected: true,
+      disabled: false,
+      offsetWidth: 100,
+      offsetHeight: 30,
+      getAttribute: (k) => (k === 'data-agrees-to' ? 'r1 hash' : null),
+      hasAttribute: (k) => k === 'data-agrees-read',
+      closest: (sel) => (sel === '[data-focus-place]' ? place : null),
+      getBoundingClientRect: () => box,
+      contains: (node) => node === el,
+    };
+    const document = {
+      hasFocus: () => true,
+      visibilityState: 'visible',
+      elementFromPoint: (_x, y) => {
+        if (y === box.top + box.height / 2) return open ? el : null;
+        if (y === textBox.top + 12 || y === Math.min(textBox.top + 48, textBox.bottom - 12)) return beginning ? toRead : null;
+        if (y === textBox.bottom - 12) return any ? toRead : null;
+        return null;
+      },
+    };
+    const fn = new Function('window', 'document', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'MutationObserver', 'Element', `return (${src});`);
+    const tracker = fn(h.window, document, h.performance, h.requestAnimationFrame, h.cancelAnimationFrame, h.MutationObserver, class Element {});
+    tracker(el, { seenMs: seen, requireOpen, requireBeginning });
+    const state = h.window.__afPressReady;
+    let frame = 0;
+    const advance = (dt) => {
+      frame += 1;
+      if (frame === mutateAtFrame) h.observers[0].trigger([{ type: 'characterData', target: { parentElement: { closest: () => null } } }]);
+      if (frame === rectShiftAtFrame) box = { ...box, top: box.top + 2, bottom: box.bottom + 2 };
+      h.stepFrame(dt);
+    };
+    return { state, advance, getNow: h.getNow };
+  };
+
+  // Place 3 mode: AT_START (beginning visible, button off-screen -> requireOpen=false, requireBeginning=true)
+  {
+    const { state, advance } = runScenario({ requireOpen: false, requireBeginning: true, open: false, beginning: true, any: true });
+    advance(16); assert.equal(state.frames, 1); assert.equal(state.stableSince, null);
+    advance(16); assert.equal(state.frames, 2); assert.equal(state.stableSince, null);
+    advance(16); assert.equal(state.frames, 3); assert.equal(state.stableSince, 48); assert.equal(state.ready, false);
+    advance(499); assert.equal(state.ready, false);
+    advance(1); assert.equal(state.ready, true);
+  }
+  // Place 4 mode: IN_MIDDLE (button open, end of text visible, beginning scrolled out -> requireOpen=true, requireBeginning=false)
+  {
+    const { state, advance } = runScenario({ requireOpen: true, requireBeginning: false, open: true, beginning: false, any: true });
+    advance(16); advance(16); advance(16);
+    assert.equal(state.stableSince, 48); assert.equal(state.ready, false);
+    advance(500); assert.equal(state.ready, true);
+  }
+  // A rect shift on frame 2 resets stability and delays stableSince until 3 unchanged frames after the shift.
+  {
+    const { state, advance } = runScenario({ requireOpen: true, requireBeginning: false, open: true, beginning: false, any: true, rectShiftAtFrame: 2 });
+    advance(16); assert.equal(state.frames, 1);
+    advance(300); assert.equal(state.frames, 1); assert.equal(state.stableSince, null);
+    advance(16); assert.equal(state.frames, 2); assert.equal(state.stableSince, null);
+    advance(16); assert.equal(state.frames, 3); assert.equal(state.stableSince, 348); assert.equal(state.ready, false);
+    advance(499); assert.equal(state.ready, false);
+    advance(1); assert.equal(state.ready, true);
+  }
+});
+
+test('_MEANT_READY_TRACKER waits for 3 unchanged frames of copy-check + button then CopyCheck UNREAD_MS', () => {
+  const py = read('scripts/browser_session.py');
+  const src = /^_MEANT_READY_TRACKER = """([\s\S]*?)"""$/m.exec(py)?.[1];
+  assert.ok(src, '_MEANT_READY_TRACKER not found');
+  const unread = Number(/\bconst\s+UNREAD_MS\s*=\s*(\d+)\s*;/.exec(read('packages/ui/src/components/CopyCheck.tsx'))[1]);
+  assert.equal(unread, 500);
+
+  const h = makeTrackerHarness();
+  let box = { left: 20, top: 200, width: 120, height: 32, right: 140, bottom: 232 };
+  let questionText = '没有查到只在这一份里才有的东西。';
+  let hasCheck = true;
+  const checkBody = { get textContent() { return questionText; } };
+  const dialog = {
+    querySelector: (sel) => (sel === '[data-testid="copy-check"]' && hasCheck ? checkBody : null),
+    getBoundingClientRect: () => ({ left: 10, top: 10, width: 600, height: 300 }),
+    contains: (node) => node === el || node === dialog,
+  };
+  const el = {
+    isConnected: true,
+    disabled: false,
+    offsetWidth: 120,
+    offsetHeight: 32,
+    textContent: '移除',
+    closest: (sel) => (sel.includes('dialog') ? dialog : null),
+    getBoundingClientRect: () => box,
+    contains: (node) => node === el,
+  };
+  const document = {
+    visibilityState: 'visible',
+    elementFromPoint: () => el,
+  };
+  const fn = new Function('window', 'document', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'MutationObserver', `return (${src});`);
+  const tracker = fn(h.window, document, h.performance, h.requestAnimationFrame, h.cancelAnimationFrame, h.MutationObserver);
+  tracker(el, unread);
+  const state = h.window.__afMeantReady;
+
+  // Frame 1: stable count = 1, not yet armed.
+  h.stepFrame(16);
+  assert.equal(state.frames, 1);
+  assert.equal(state.stableSince, null);
+  // Frame 2: question text changes -> resets frames back to 1.
+  questionText = '里面查到 1 类别处可能没有的东西';
+  h.stepFrame(300);
+  assert.equal(state.frames, 1);
+  assert.equal(state.stableSince, null);
+  assert.equal(state.changes.at(-1).what, 'changed:question-text');
+  // 2 more unchanged frames -> reaches 3 unchanged frames and arms stableSince at t=348.
+  h.stepFrame(16);
+  assert.equal(state.frames, 2);
+  assert.equal(state.stableSince, null);
+  h.stepFrame(16);
+  assert.equal(state.frames, 3);
+  assert.equal(state.stableSince, 348);
+  assert.equal(state.ready, false);
+  // 499 ms after stableSince: still not ready.
+  h.stepFrame(499);
+  assert.equal(state.ready, false);
+  // 500 ms after stableSince: ready!
+  h.stepFrame(1);
+  assert.equal(state.ready, true);
+});

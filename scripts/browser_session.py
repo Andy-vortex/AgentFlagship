@@ -124,7 +124,10 @@ def _press_origin_seen_ms():
     return int(match.group(1))
 
 
-_PRESS_READY_TRACKER = """(el, seenMs) => {
+_PRESS_READY_TRACKER = """(el, opts) => {
+  const seenMs = typeof opts === 'number' ? opts : opts.seenMs;
+  const requireOpen = typeof opts === 'number' ? true : opts.requireOpen !== false;
+  const requireBeginning = typeof opts === 'number' ? true : opts.requireBeginning !== false;
   const prev = window.__afPressReady;
   if (prev) prev.stop();
   const NAMED = '[data-focus-place], [aria-label], [aria-labelledby], dialog';
@@ -205,8 +208,11 @@ _PRESS_READY_TRACKER = """(el, seenMs) => {
     const words = toRead?.textContent ?? '';
     const sight = readsFirst ? textInSight(toRead) : { beginning: true, any: true };
 
-    if (!open || !sight.any || !sight.beginning) {
-      note(!open ? 'covered-or-offscreen' : 'agreed-text-not-in-sight');
+    const needOpen = requireOpen && !open;
+    const needAny = !sight.any;
+    const needBeginning = requireBeginning && !sight.beginning;
+    if (needOpen || needAny || needBeginning) {
+      note(needOpen ? 'covered-or-offscreen' : 'agreed-text-not-in-sight');
       was = null;
       state.raf = requestAnimationFrame(tick);
       return;
@@ -241,14 +247,16 @@ _PRESS_READY_TRACKER = """(el, seenMs) => {
 }"""
 
 
-def wait_press_ready(page, button):
+def wait_press_ready(page, button, *, require_open=True, require_beginning=True):
     """Waits inside the page (MutationObserver + rAF + performance.now) until an agreesTo button has been
-    visible, unobstructed, enabled, in-front and unchanged for pressOrigin.ts's SEEN duration."""
+    visible, unobstructed, enabled, in-front and unchanged for pressOrigin.ts's SEEN duration.
+    For long [data-agrees-read] lists where the button and the start of the text cannot be in sight together,
+    pass require_open=False (while reading the start) or require_beginning=False (after reading the start)."""
     seen_ms = _press_origin_seen_ms()
     expect(button).to_be_visible()
     button.evaluate("e => e.scrollIntoView({ block: 'center', inline: 'nearest' })")
     expect(button).to_be_enabled()
-    button.evaluate(_PRESS_READY_TRACKER, seen_ms)
+    button.evaluate(_PRESS_READY_TRACKER, {'seenMs': seen_ms, 'requireOpen': require_open, 'requireBeginning': require_beginning})
     try:
         page.wait_for_function("() => window.__afPressReady?.ready === true")
     except Exception as err:
@@ -287,3 +295,135 @@ def press_agrees_key(page, button, key='Enter'):
     wait_press_ready(page, button)
     expect(button).to_be_focused()
     page.keyboard.press(key)
+
+
+def _copy_check_unread_ms():
+    """Reads UNREAD_MS from packages/ui/src/components/CopyCheck.tsx instead of duplicating the number."""
+    src = (Path(__file__).resolve().parents[1] / 'packages/ui/src/components/CopyCheck.tsx').read_text(encoding='utf-8')
+    match = re.search(r'\bconst\s+UNREAD_MS\s*=\s*(\d+)\s*;', src)
+    assert match, 'UNREAD_MS constant not found in packages/ui/src/components/CopyCheck.tsx'
+    return int(match.group(1))
+
+
+_MEANT_READY_TRACKER = """(el, unreadMs) => {
+  const prev = window.__afMeantReady;
+  if (prev) prev.stop();
+  const hostOf = (btn) => btn.closest('[role="dialog"], dialog') ?? btn.parentElement ?? btn;
+  const isOpen = (btn, host, box) =>
+    [box.left + 3, box.left + box.width / 2, box.right - 3].some((x) => {
+      const hit = document.elementFromPoint(x, box.top + box.height / 2);
+      return !!hit && (btn.contains(hit) || (hit.contains(btn) && !!host?.contains(hit)));
+    });
+
+  const state = { ready: false, frames: 0, stableSince: null, unreadMs, changes: [], stopped: false, raf: 0, obs: null, stop: () => {} };
+  const note = (what) => {
+    const at = Math.round(performance.now());
+    state.changes.push({ at, what });
+    if (state.changes.length > 12) state.changes.shift();
+    state.frames = 0;
+    state.stableSince = null;
+  };
+  const stop = () => {
+    state.stopped = true;
+    if (state.raf) cancelAnimationFrame(state.raf);
+    state.raf = 0;
+    state.obs?.disconnect();
+    state.obs = null;
+  };
+  state.stop = stop;
+  window.__afMeantReady = state;
+
+  const host = hostOf(el);
+  const obs = new MutationObserver((records) => {
+    if (!records.length) return;
+    const first = records[0];
+    note(`mutation:${first.type}${first.attributeName ? ':' + first.attributeName : ''}`);
+  });
+  obs.observe(host, { subtree: true, childList: true, characterData: true, attributes: true });
+  state.obs = obs;
+
+  let was = null;
+  const tick = () => {
+    if (state.stopped) return;
+    const now = performance.now();
+    const curHost = hostOf(el);
+    const disabled = !!el.disabled || !!el.closest('[inert], fieldset[disabled]');
+    const visible = document.visibilityState !== 'hidden';
+    if (!el.isConnected || disabled || !visible) {
+      note(!el.isConnected ? 'disconnected' : disabled ? 'disabled-or-inert' : 'hidden');
+      was = null;
+      state.raf = requestAnimationFrame(tick);
+      return;
+    }
+    const checkBody = curHost.querySelector('[data-testid="copy-check"]');
+    if (!checkBody) {
+      note('no-copy-check');
+      was = null;
+      state.raf = requestAnimationFrame(tick);
+      return;
+    }
+    const box = el.getBoundingClientRect();
+    const around = curHost.getBoundingClientRect();
+    const at = [box.left, box.top, box.width, box.height, el.offsetWidth, el.offsetHeight, around.left, around.top, around.width, around.height];
+    const text = checkBody.textContent ?? '';
+    const btnText = el.textContent ?? '';
+    if (!isOpen(el, curHost, box)) {
+      note('covered-or-offscreen');
+      was = null;
+      state.raf = requestAnimationFrame(tick);
+      return;
+    }
+    if (!was) {
+      was = { text, btnText, at };
+      state.frames = 1;
+    } else {
+      const moved = at.some((n, i) => n !== was.at[i]);
+      if (was.text !== text || was.btnText !== btnText || moved) {
+        const diff = was.text !== text ? 'question-text' : was.btnText !== btnText ? 'button-text' : 'rect';
+        note(`changed:${diff}`);
+        was = { text, btnText, at };
+        state.frames = 1;
+      } else {
+        state.frames += 1;
+      }
+    }
+    // Wait for 3 unchanged drawn frames so React's useMeant passive useEffect has run and stableSince >= since.current.at.
+    if (state.frames >= 3) {
+      if (state.stableSince === null) state.stableSince = now;
+      if (now - state.stableSince >= unreadMs) {
+        state.ready = true;
+        stop();
+        return;
+      }
+    }
+    state.raf = requestAnimationFrame(tick);
+  };
+  state.raf = requestAnimationFrame(tick);
+}"""
+
+
+def wait_meant_ready(page, button):
+    """Waits inside the page (MutationObserver + rAF + performance.now) until a CopyCheck/useMeant confirmation
+    button and its question body have been visible, unobstructed, enabled and unchanged for UNREAD_MS."""
+    unread_ms = _copy_check_unread_ms()
+    expect(button).to_be_visible()
+    expect(button).to_be_enabled()
+    button.evaluate(_MEANT_READY_TRACKER, unread_ms)
+    try:
+        page.wait_for_function("() => window.__afMeantReady?.ready === true")
+    except Exception as err:
+        diag = page.evaluate("""() => {
+          const s = window.__afMeantReady;
+          return s ? { frames: s.frames, stableSince: s.stableSince, now: Math.round(performance.now()), unreadMs: s.unreadMs, changes: s.changes } : null;
+        }""")
+        raise AssertionError(f'CopyCheck useMeant button not stable for {unread_ms} ms: {diag}') from err
+    finally:
+        page.evaluate("() => { window.__afMeantReady?.stop(); delete window.__afMeantReady; }")
+
+
+def press_meant(page, button):
+    """Presses a CopyCheck/useMeant confirmation button after the page itself measures UNREAD_MS of stability,
+    moving the pointer away after useMeant's effect has armed so its pointer-movement check is satisfied."""
+    wait_meant_ready(page, button)
+    page.mouse.move(3, 3)
+    button.click()
