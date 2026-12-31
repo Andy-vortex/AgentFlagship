@@ -2,7 +2,7 @@
 // form (display name, tone, catchphrase, character, things at the desk), 「成长」 and 「职位」. A modal panel on
 // the right, 380 wide, under the top bar.
 // Data comes only from the world store (world/hooks.ts) and saves through its updateMemberProfile.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { WorldMemberProfile } from '@agent-office/shared';
 import { useOfficeStore } from '../../store/useOfficeStore';
@@ -12,6 +12,10 @@ import { useWorldStore } from '../../world/store.ts';
 import type { UiError } from '../../api/errors.ts';
 import { Dialog } from '../Dialog';
 import { FormFailure } from '../FormFailure';
+import { GUARD_COOLING_CLASS, GuardLabel } from '../GuardLabel';
+import { oneClickPerBurst } from '../oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot } from '../pressOrigin.ts';
+import { useSecondPress } from '../secondPress.ts';
 import { joinWithName } from '../uiNames.ts';
 import {
   canSave,
@@ -93,7 +97,13 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [discardNotTaken, setDiscardNotTaken] = useState('');
   const savingRef = useRef(false);
+  const discardGuardName = confirming ? `profile-discard ${agentId}` : '';
+  const discardCooling = useGuardCooling(discardGuardName);
+  const discardShowing = confirming ? `discard:${agentId}` : '';
+  const onDiscardChanged = useCallback(() => setDiscardNotTaken(''), []);
+  const second = useSecondPress<string>(confirming ? [discardShowing] : [], onDiscardChanged);
   const mounted = useRef(true);
   const firstFieldRef = useRef<HTMLInputElement>(null);
   const tabRef = useRef<HTMLButtonElement>(null);
@@ -318,18 +328,37 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
                 {saving ? '正在保存…' : notice?.kind === 'saved' ? '已保存。' : ''}
               </p>
               {confirming ? (
-                <div role="group" aria-labelledby="member-profile-confirm-text" data-testid="member-profile-confirm" className="space-y-2">
+                <div role="group" aria-labelledby="member-profile-confirm-text" data-testid="member-profile-confirm" data-focus-place {...oneClickPerBurst} className="space-y-2">
                   <p id="member-profile-confirm-text" role="alert" className="text-ao-body text-ao-primary">
                     {saving ? '还在保存。现在关掉，就看不到保存结果了。' : '还有改动没保存，关掉就丢了。'}
                   </p>
                   <div className="flex items-center justify-end gap-2">
-                    <button ref={keepEditingRef} type="button" data-testid="member-profile-keep" onClick={() => setConfirming(false)} className="h-8 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">
+                    <button ref={keepEditingRef} type="button" data-testid="member-profile-keep" onClick={() => { setConfirming(false); setDiscardNotTaken(''); }} className="h-8 px-3 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer">
                       继续编辑
                     </button>
-                    <button type="button" data-testid="member-profile-discard" onClick={onClose} className="h-8 px-3 rounded-md text-ao-body text-red-700 dark:text-red-300 ao-btn cursor-pointer">
-                      不保存，关掉
+                    <button
+                      type="button"
+                      data-testid="member-profile-discard"
+                      aria-disabled={discardCooling || undefined}
+                      {...agreesTo(
+                        discardGuardName,
+                        (waited) => {
+                          if (!waited || second.press(discardShowing, discardShowing, false, waited) !== 'agree') {
+                            setDiscardNotTaken(whyNot('just-changed', '没有关闭', '未保存提示', '不保存，关掉'));
+                            return false;
+                          }
+                          setDiscardNotTaken('');
+                          onClose();
+                          return true;
+                        },
+                        (why) => setDiscardNotTaken(whyNot(why, '没有关闭', '未保存提示', '不保存，关掉')),
+                      )}
+                      className={`h-8 px-3 rounded-md text-ao-body text-red-700 dark:text-red-300 ao-btn cursor-pointer ${discardCooling ? GUARD_COOLING_CLASS : ''}`}
+                    >
+                      <GuardLabel label="不保存，关掉" cooling={discardCooling} />
                     </button>
                   </div>
+                  {discardNotTaken && <p role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{discardNotTaken}</p>}
                 </div>
               ) : (
                 <div className="flex items-center justify-end gap-2">

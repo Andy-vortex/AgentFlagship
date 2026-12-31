@@ -1,6 +1,8 @@
 /** 交接单允许离线保存。禁止添加工作区、目标原文、命令输出或模型消息。 */
 export type DeliveryReason = 'ACTIVE' | 'RETURNED' | 'WORK_INCOMPLETE' | 'CHECK_PERMISSION'
   | 'REVIEW_UNAVAILABLE' | 'REVIEW_NOT_PERMITTED' | 'REVIEW_RANK' | 'MISSING_DEPENDENCY' | 'INCOMPLETE_DIFF' | 'INSUFFICIENT_EVIDENCE'
+  /** The review has no result because Git did not answer in time, or failed or could not run. Nothing is known against the work. */
+  | 'REVIEW_GIT_SILENT' | 'REVIEW_GIT_FAILED'
   | 'REWORK' | 'TARGET_CHANGED'
   /** Git gave no answer: the result may be in the project or not. Never to be shown as not merged. */
   | 'TARGET_UNKNOWN'
@@ -31,6 +33,8 @@ export interface DeliveryReceipt {
   verified: string[];
   canCheck: boolean;
   attention: boolean;
+  /** Tasks whose member stopped at its account's usage limit: their delivery may be half of it. */
+  unfinished?: string[];
   /**
    * A merge of it was begun and nobody knows that it came to an end: files in the project's folder may be half
    * done. Never to be shown with advice to save or commit what is there. Only while the result is not merged.
@@ -68,22 +72,32 @@ export interface WriteBack {
   /** Where the user's versions are that an `overwrite` replaced. */
   replaced?: string | null;
   busy?: string[];
+  /** Files the system did not let the program read, replace, or create beside (permission denied / non-writable folder). */
+  denied?: string[];
   /** Files the user changed while it was written; they have the user's content. */
   kept?: string[];
   /** With `unfinished`: files that may have a member's content and are not put back yet. */
   notRestored?: string[];
+  /** With `unfinished`: not known to have stopped halfway; its end could not be confirmed or read, as the message says. */
+  unconfirmed?: boolean;
   /** Full paths of copies of what had to make room meanwhile. */
   rescued?: string[];
   completedAfterRestart?: boolean;
   /** In a receipt: the record needed to undo it is still there (the last 20 of a project, 30 days). */
   undoAvailable?: boolean;
-  /** `kept`: files the user changed after the write-back, left as they are. */
-  undo?: { id: string; state: 'writing' | 'undone'; at?: number; message?: string; kept?: string[]; rescued?: string[] } | null;
+  /**
+   * `kept`: files the user changed after the write-back, left as they are. `mayLeave`: it stopped in the middle, its
+   * record cannot be read and it could not be done again; `message` says what every file is now, and the user may keep
+   * the folder like that (`leaveUndo`). `left`: they did.
+   */
+  undo?: { id: string; state: 'writing' | 'undone'; at?: number; message?: string; kept?: string[]; rescued?: string[]; mayLeave?: boolean; left?: boolean } | null;
 }
 
 export interface UndoWriteBackRequest {
   revision: number;
   writeBackId: string;
+  /** Undo nothing: keep the folder as it is. The `id` of the undo with `mayLeave` that the user was shown. */
+  leaveUndo?: string;
 }
 
 /** `code` of a refused write-back or undo. The message says what is where. */

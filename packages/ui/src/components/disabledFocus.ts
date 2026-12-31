@@ -31,6 +31,11 @@ export function focusOrPlace(el: HTMLElement | null | undefined): void {
   to.focus({ preventScroll: true });
 }
 
+/** For a button that goes away with its press: its place has the focus before that, so that it is not at the top of the page. */
+export function leaveForPlace(button: HTMLElement): void {
+  if (document.activeElement === button) focusOrPlace(placeOf(button));
+}
+
 function giveUp(button: HTMLElement): void {
   const place = placeOf(button);
   if (place) {

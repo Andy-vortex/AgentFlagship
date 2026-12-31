@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { MADE_MODELS, FURNITURE_MODELS, drawnModel, isAllowedModelPath } from '../../src/office3d/logic/furniture.ts';
+import { MADE_MODELS, FURNITURE_MODELS, LEGACY_MODEL_IDS, drawnModel, isAllowedModelPath } from '../../src/office3d/logic/furniture.ts';
 import { ModelCache } from '../../src/office3d/scene/modelCache.ts';
 import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
 import { madeGeometry } from '../../src/office3d/scene/madeFurniture.ts';
@@ -61,6 +61,6 @@ test('a piece drawn by code needs no file: it is not on the loader\'s list and c
 });
 
 test('the pack\'s bear is a mounted hunting trophy: a teddy bear is shown in its place', () => {
-  assert.equal(drawnModel(FURNITURE_MODELS.bear), MADE_MODELS.teddy);
+  assert.equal(drawnModel(LEGACY_MODEL_IDS.bear), MADE_MODELS.teddy);
   assert.equal(drawnModel(FURNITURE_MODELS.radio), FURNITURE_MODELS.radio);
 });

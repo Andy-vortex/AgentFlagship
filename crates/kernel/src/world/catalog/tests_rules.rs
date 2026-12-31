@@ -78,10 +78,20 @@ fn pet_item() -> Value {
 }
 
 #[test]
-fn the_2027_2_items_use_the_new_fields_where_they_belong() {
+fn the_2027_3_items_use_the_new_fields_where_they_belong() {
     let loaded_catalog = load().unwrap();
     assert!(check(loaded_catalog).is_empty());
-    assert_eq!(loaded_catalog.sets.as_ref().map(Vec::len), Some(18));
+    assert_eq!(loaded_catalog.items.len(), EXPECTED_COUNTS.iter().map(|(_, n)| n).sum::<usize>());
+    // The sets: what is worn of one is for different places, so it can be put on as a whole (block U12b).
+    let sets = loaded_catalog.sets.as_ref().unwrap();
+    assert_eq!(sets.len(), EXPECTED_SETS);
+    for set in sets {
+        let pieces: Vec<_> = loaded_catalog.items.iter().filter(|i| i.sets.iter().flatten().any(|s| *s == set.id)).collect();
+        assert!(pieces.len() >= 4, "{} has {} pieces", set.id, pieces.len());
+        let worn: Vec<_> = pieces.iter().filter(|i| i.category == Category::Apparel).collect();
+        let slots: std::collections::BTreeSet<String> = worn.iter().map(|i| format!("{:?}", i.slot)).collect();
+        assert_eq!(slots.len(), worn.len(), "{}: two pieces for one place", set.id);
+    }
     for item in &loaded_catalog.items {
         assert!(item.decorative.is_none());
         assert_eq!(item.zone.is_some(), item.category == Category::Furniture, "{}", item.id);

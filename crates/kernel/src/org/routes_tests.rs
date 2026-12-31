@@ -2,9 +2,11 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::diagnose::{Agent, Supervised, diagnose, error_codes};
+use super::effective::Applied;
 use super::model::Draft;
-use super::routes::{ENFORCEABLE, current, edit};
+use super::routes::{self, ENFORCEABLE, SwitchOffQuery, bring_in, current, edit, preview};
 use super::store::{self, OrgError};
+use super::unreadable::switch_off;
 use crate::orchestrator::exit_confirm::test_state;
 use crate::server::Shared;
 
@@ -32,6 +34,16 @@ fn draft(state: &Value) -> Draft {
     let mut value = state.clone();
     value.as_object_mut().unwrap().remove("revision");
     serde_json::from_value(value).unwrap()
+}
+
+fn ack_of(diagnostics: &[Value]) -> Value {
+    json!(
+        diagnostics
+            .iter()
+            .filter(|d| d["severity"] == "error")
+            .map(|d| json!({ "code": d["code"], "digest": d["digest"] }))
+            .collect::<Vec<_>>()
+    )
 }
 
 fn member(id: &str, position: Option<&str>, to: Option<&str>) -> Value {
@@ -111,14 +123,145 @@ async fn a_refusal_names_the_field_at_the_top_level() {
 async fn enforcement_cannot_be_switched_on_while_nothing_applies_it() {
     const { assert!(!ENFORCEABLE) };
     let (_dir, state) = test_state("org-not-enforceable");
+    let diag = current(&state, true).await.unwrap()["diagnostics"].as_array().unwrap().clone();
     let mut body = request(&state).await;
     body["enforced"] = json!(true);
-    body["acknowledge"] = json!(super::diagnose::SEVERITY.map(|(code, _)| code));
+    body["acknowledge"] = ack_of(&diag);
     let (status, answer, event) = put(&state, &body, ENFORCEABLE).await;
     assert_eq!((status, &answer["code"]), (StatusCode::CONFLICT, &json!("ORG_NOT_READY")));
     assert!(answer["diagnostics"].is_array() && event.is_none());
     let org = stored(&state).await;
     assert!(!org.draft.enforced && org.revision == 1);
+}
+
+/// Whether a question to the organization is refused.
+async fn refuses(state: &Shared) -> bool {
+    state.db.call(|conn| Ok(Applied::now(conn).is_err())).await.unwrap()
+}
+
+async fn sql(state: &Shared, sql: &'static str) -> usize {
+    state.db.call(move |conn| Ok(conn.execute(sql, [])?)).await.unwrap()
+}
+
+/// The stored rows as they are, damaged or not, but for the switch, the revision and the time.
+async fn raw(state: &Shared) -> Vec<String> {
+    let read = |conn: &mut rusqlite::Connection| {
+        let mut all = Vec::new();
+        for table in ["org_settings", "org_positions", "org_departments", "org_members"] {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
+            let names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                for (i, name) in names.iter().enumerate() {
+                    if table != "org_settings" || !matches!(name.as_str(), "enforced" | "revision" | "updated_at") {
+                        all.push(format!("{table}.{name}={:?}", row.get::<_, rusqlite::types::Value>(i)?));
+                    }
+                }
+            }
+        }
+        Ok(all)
+    };
+    state.db.call(read).await.unwrap()
+}
+
+// ORG-K: damaged data is told of by every route that needs it, with the place and whether it holds everybody
+// up, and nothing is written; the user's switch turns the limits off and leaves the damaged rows alone.
+#[tokio::test]
+async fn damaged_data_is_shown_and_its_limits_can_be_switched_off() {
+    let (_dir, state) = test_state("org-damaged");
+    let body = request(&state).await;
+    let export =
+        json!({ "file": state.db.call(|conn| Ok(super::transfer::export(&store::load(conn)?.draft, true).to_string())).await.unwrap() });
+    let mut import = export.clone();
+    import["revision"] = json!(1);
+    sql(&state, "INSERT INTO org_members (agent_id, limits_json, created_at, updated_at) VALUES ('codex', '{\"maxAttempts\":9}', 1, 1)")
+        .await;
+    sql(&state, "UPDATE org_positions SET grants_json = '{}' WHERE id = 'pos.staff'").await;
+    sql(&state, "UPDATE org_settings SET enforced = 1").await;
+    let before = raw(&state).await;
+    let told = |error: crate::error::ApiError| async move {
+        assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("ORG_UNREADABLE")));
+        let body = axum::response::IntoResponse::into_response(error).into_body();
+        serde_json::from_slice::<Value>(&axum::body::to_bytes(body, 1 << 20).await.unwrap()).unwrap()
+    };
+    let sentence = "组织架构的数据读不出来：职位“员工”的权限读不懂；成员“codex”的个人限制读不懂。";
+    for (enforceable, limits) in [(true, "on"), (false, "off")] {
+        let mut expected = json!({ "error": sentence, "code": "ORG_UNREADABLE", "limits": limits });
+        if enforceable {
+            expected["readable"] = json!({ "switch": true, "rules": true, "positions": false, "departments": true, "members": false });
+        }
+        assert_eq!(told(current(&state, enforceable).await.unwrap_err()).await, expected);
+        assert_eq!(told(edit(&state, body.to_string().as_bytes(), enforceable).await.unwrap_err()).await, expected);
+        assert_eq!(told(bring_in(&state, import.to_string().as_bytes(), enforceable).await.unwrap_err()).await, expected);
+    }
+    assert_eq!(told(preview(&state, export.to_string().as_bytes()).await.unwrap_err()).await["error"], sentence);
+    // Looking turns nothing off.
+    let enforced =
+        async || state.db.call(|conn| Ok(conn.query_row("SELECT enforced FROM org_settings", [], |r| r.get::<_, bool>(0))?)).await.unwrap();
+    assert!(enforced().await && refuses(&state).await);
+
+    state.db.call(switch_off).await.unwrap();
+    assert!(!enforced().await && !refuses(&state).await);
+    assert_eq!(raw(&state).await, before, "nothing else was touched");
+    let after = told(current(&state, true).await.unwrap_err()).await;
+    assert_eq!((&after["error"], &after["limits"]), (&json!(sentence), &json!("off")));
+}
+
+// ORG-K: a lost settings row holds everybody up as damage does, and the switch writes it anew, off.
+#[tokio::test]
+async fn a_missing_settings_row_is_damage_and_comes_back_switched_off() {
+    let (_dir, state) = test_state("org-no-settings");
+    assert_eq!(sql(&state, "UPDATE org_settings SET revision = 7, enforced = 1, rule_subtree_dispatch = 1").await, 1);
+    // What can be read is switched off as it is changed: with its revision, and the page's own switch.
+    let error = state.db.call(switch_off).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("REVISION_CONFLICT")));
+    assert!(stored(&state).await.draft.enforced && stored(&state).await.revision == 7);
+
+    sql(&state, "DELETE FROM org_settings").await;
+    assert!(refuses(&state).await);
+    let error = current(&state, true).await.unwrap_err();
+    assert_eq!((error.code, error.message.as_str()), (Some("ORG_UNREADABLE"), "组织架构的数据读不出来：总开关和规则的那一行不见了。"));
+    // Nobody can say it was off, so the way out is offered.
+    for (enforceable, limits) in [(true, "on"), (false, "off")] {
+        let answer = axum::response::IntoResponse::into_response(current(&state, enforceable).await.unwrap_err());
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["limits"], limits);
+    }
+    state.db.call(switch_off).await.unwrap();
+    let org = stored(&state).await;
+    assert!(!org.draft.enforced && org.draft.rules == super::model::Rules { subtree_dispatch: false, reviewer_outranks: false });
+    assert!(org.revision > 7 && org.draft.positions.len() == 5, "a page that knows an older one takes it");
+    assert_eq!(current(&state, true).await.unwrap()["enforced"], json!(false));
+}
+
+// R9-R: a position that is gone keeps the organization from being saved, so its limits can be switched off
+// without saving it; the page then has it as it was, with a revision of its own.
+#[tokio::test]
+async fn limits_can_be_switched_off_while_a_position_is_gone() {
+    let (_dir, state) = test_state("org-lost-off");
+    let mut body = request(&state).await;
+    body["members"] = json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.staff"), None)]);
+    assert_eq!(put(&state, &body, true).await.0, StatusCode::OK);
+    let lose = "PRAGMA foreign_keys = OFF; UPDATE org_settings SET enforced = 1;
+                UPDATE org_members SET position_id = 'pos.gone' WHERE agent_id = 'codex'; PRAGMA foreign_keys = ON;";
+    state.db.call(move |conn| Ok(conn.execute_batch(lose)?)).await.unwrap();
+    let before = raw(&state).await;
+    let mut off = request(&state).await;
+    off["enforced"] = json!(false);
+    let (status, refused, _) = put(&state, &off, true).await;
+    assert_eq!((status, &refused["path"]), (StatusCode::BAD_REQUEST, &json!("members[1].positionId")), "{refused}");
+
+    let revision = stored(&state).await.revision;
+    state.db.call(switch_off).await.unwrap();
+    let org = current(&state, true).await.unwrap();
+    assert_eq!((&org["enforced"], &org["revision"]), (&json!(false), &json!(revision + 1)));
+    assert_eq!(raw(&state).await, before, "nothing else was touched");
+    // Once nobody's is gone, the page's own switch does it.
+    let mut mended = request(&state).await;
+    mended["members"][1]["positionId"] = json!("pos.staff");
+    assert_eq!(put(&state, &mended, true).await.0, StatusCode::OK);
+    let error = state.db.call(switch_off).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("REVISION_CONFLICT")));
 }
 
 // R2 acceptance M1: a file whose switch is on, while nothing applies positions, reads as off, can be
@@ -151,13 +294,15 @@ async fn switching_on_needs_each_finding_acknowledged_and_nothing_else_changed()
     let mut body = request(&state).await;
     body["enforced"] = json!(true);
     // No CLI is installed here: nobody leads and nobody reviews.
+    let mut current_diag = Vec::new();
     for acknowledge in [json!([]), json!(["NO_SUPERVISOR_ELIGIBLE"]), json!(["NO_REVIEWER_PATH", "NO_EXECUTOR_FOR_ROLE"])] {
         body["acknowledge"] = acknowledge.clone();
         let (status, answer, event) = put(&state, &body, true).await;
         assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{acknowledge}");
-        assert_eq!(error_codes(answer["diagnostics"].as_array().unwrap()), ["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]);
+        current_diag = answer["diagnostics"].as_array().unwrap().clone();
+        assert_eq!(error_codes(&current_diag), ["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]);
     }
-    body["acknowledge"] = json!(["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]);
+    body["acknowledge"] = ack_of(&current_diag);
 
     type Change = fn(&mut Value);
     let changes: [Change; 8] = [
@@ -296,6 +441,12 @@ fn each_finding_has_its_case() {
     let mut level = company(outranks, staffed("claude", "codex"));
     level.positions.iter_mut().find(|p| p.id == "pos.manager").unwrap().rank = 2;
     assert_eq!(codes(&diagnose(&level, &two, &[])), ["REVIEWER_RANK_UNSATISFIABLE"]);
+    // Somebody whose position is gone does no work, so nobody has to outrank him.
+    let mut idle = level.clone();
+    idle.members[0].position_id = None;
+    assert_eq!(codes(&diagnose(&idle, &two, &[])), ["REVIEWER_RANK_UNSATISFIABLE"]);
+    idle.members[1].position_id = Some("pos_0000000000000009".into());
+    assert_eq!(codes(&diagnose(&idle, &two, &[])), ["POSITION_LOST"]);
     level.rules.reviewer_outranks = false;
     assert_eq!(codes(&diagnose(&level, &two, &[])), Vec::<String>::new());
 
@@ -305,6 +456,25 @@ fn each_finding_has_its_case() {
     let lone = company(downwards, json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.manager"), None)]));
     let found = diagnose(&lone, &two, &[]);
     assert_eq!((codes(&found), &found[0]["agentIds"]), (vec!["SUBTREE_EMPTY".to_string()], &json!(["claude"])));
+
+    // A position that is not there: its holder counts for nothing, and is named.
+    let mut lost = fine.clone();
+    lost.members[1].position_id = Some("pos_0000000000000009".into());
+    let found = diagnose(&lost, &two, &[Supervised { session_id: "s1".into(), agent_id: "codex".into() }]);
+    let nobody = ["CURRENT_SUPERVISOR_NOT_ELIGIBLE", "NO_EXECUTOR_FOR_ROLE", "NO_EXECUTOR_FOR_ROLE", "POSITION_LOST"];
+    assert_eq!(
+        (codes(&found), &found[3]["agentIds"], &found[3]["severity"]),
+        (nobody.map(String::from).to_vec(), &json!(["codex"]), &json!("error"))
+    );
+
+    // A tool this version does not have: only told, by the position's name.
+    let mut tools = fine.clone();
+    tools.positions[0].grants.mcp_tools = Some(vec!["find_symbol".into(), "read_minds".into()]);
+    tools.positions[1].grants.mcp_tools = Some(vec!["find_symbol".into()]);
+    let found = diagnose(&tools, &two, &[]);
+    assert_eq!((codes(&found), &found[0]["severity"]), (vec!["UNKNOWN_MCP_TOOL".to_string()], &json!("warn")));
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains(&tools.positions[0].name) && !message.contains(&tools.positions[1].name), "{message}");
 
     // A row or a superior nobody knows any more; the user is no member.
     let gone = company(off, json!([member("claude", Some("pos.gm"), Some("~user")), member("old", None, Some("older"))]));
@@ -415,9 +585,10 @@ async fn a_change_while_enforced_needs_its_new_findings_acknowledged() {
         .await
         .unwrap();
     // On, with the one finding there is anyway: nobody can review here.
+    let initial_diag = current(&state, true).await.unwrap()["diagnostics"].as_array().unwrap().clone();
     let mut body = request(&state).await;
     body["enforced"] = json!(true);
-    body["acknowledge"] = json!(["NO_REVIEWER_PATH"]);
+    body["acknowledge"] = ack_of(&initial_diag);
     assert_eq!(put(&state, &body, true).await.0, StatusCode::OK);
 
     let save = async |members: Value, acknowledge: Value| {
@@ -433,13 +604,16 @@ async fn a_change_while_enforced_needs_its_new_findings_acknowledged() {
     assert_eq!(save(json!([lead("claude")]), json!([])).await.0, StatusCode::OK);
     // `claude` leads a session and may not lead any more.
     let before = stored(&state).await;
-    for acknowledge in [json!([]), json!(["NO_REVIEWER_PATH"])] {
+    let mut refused_diag = Vec::new();
+    for acknowledge in [json!([]), ack_of(&initial_diag)] {
         let (status, answer, event) = save(json!([staff("claude")]), acknowledge).await;
         assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{answer}");
-        assert!(error_codes(answer["diagnostics"].as_array().unwrap()).contains(&"CURRENT_SUPERVISOR_NOT_ELIGIBLE"));
+        refused_diag = answer["diagnostics"].as_array().unwrap().clone();
+        assert!(error_codes(&refused_diag).contains(&"CURRENT_SUPERVISOR_NOT_ELIGIBLE"));
     }
     assert_eq!(stored(&state).await, before, "nothing was stored");
-    assert_eq!(save(json!([staff("claude")]), json!(["CURRENT_SUPERVISOR_NOT_ELIGIBLE"])).await.0, StatusCode::OK);
+    let claude_ack = ack_of(&refused_diag);
+    assert_eq!(save(json!([staff("claude")]), claude_ack).await.0, StatusCode::OK);
     // The same finding about the same member: known. About another one: new, although the code is not.
     let mut limited = staff("claude");
     limited["personalDuty"] = json!("看管接口");
@@ -596,4 +770,281 @@ async fn no_request_without_a_list_changes_a_stored_multiplier() {
         assert_eq!(status, StatusCode::OK, "round {round}: {answer}");
     }
     assert!(refused > 100 && saved > 100 && anew > 50, "{refused} {saved} {anew}");
+}
+
+/// The code of the click on `关掉限制`, or of the one on `修好开关并关掉限制`.
+async fn click(state: &Shared, repair: Option<&str>) -> Option<&'static str> {
+    let query = SwitchOffQuery { repair: repair.map(str::to_string) };
+    routes::switch_off(axum::extract::State(state.clone()), axum::extract::Query(query)).await.err().map(|error| error.code.unwrap())
+}
+
+// A save that could not switch the limits off tells the way out, and only the question for it sets anything aside.
+#[tokio::test]
+async fn a_switch_that_takes_no_writing_is_told_by_the_save_and_mended_only_when_asked_for() {
+    let (_dir, state) = test_state("org-switch-routes");
+    sql(&state, "UPDATE org_settings SET enforced = 1").await;
+    sql(&state, "CREATE TRIGGER t BEFORE UPDATE ON org_settings BEGIN SELECT RAISE(ABORT, 'x'); END").await;
+    let mut body = request(&state).await;
+    body["enforced"] = json!(false);
+    let error = edit(&state, body.to_string().as_bytes(), true).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("ORG_SWITCH_DAMAGED")), "{}", error.message);
+
+    // As the page finds it, it is a position that is gone.
+    let gone = "PRAGMA foreign_keys = OFF;
+        INSERT INTO org_members (agent_id, position_id, limits_json, created_at, updated_at) VALUES ('codex', 'pos.gone', '{}', 1, 1)";
+    state.db.call(move |conn| Ok(conn.execute_batch(gone)?)).await.unwrap();
+    for repair in [None, Some("false")] {
+        assert_eq!(click(&state, repair).await, Some("ORG_SWITCH_DAMAGED"), "{repair:?}");
+        assert!(stored(&state).await.draft.enforced);
+    }
+    assert_eq!(click(&state, Some("yes")).await, Some("INVALID_ORG"));
+    assert!(stored(&state).await.draft.enforced);
+    assert_eq!(click(&state, Some("true")).await, None);
+    assert!(!stored(&state).await.draft.enforced);
+}
+
+// Without the list of members no save goes through, also not the one that is to switch the limits off: that one is told
+// that they still hold, why, and that the switch alone can go off. Any other is told as before.
+#[tokio::test]
+async fn switching_off_without_the_list_of_members_says_what_helps() {
+    let (_dir, state) = test_state("org-routes-no-list");
+    sql(&state, "UPDATE org_settings SET enforced = 1").await;
+    let mut body = request(&state).await;
+    state
+        .db
+        .call(|conn| Ok(conn.execute_batch("PRAGMA foreign_keys = OFF; ALTER TABLE custom_agents RENAME TO elsewhere")?))
+        .await
+        .unwrap();
+    body["enforced"] = json!(true);
+    assert_eq!(edit(&state, body.to_string().as_bytes(), true).await.unwrap_err().code, Some("INTERNAL_ERROR"));
+    body["enforced"] = json!(false);
+    assert_eq!(edit(&state, body.to_string().as_bytes(), false).await.unwrap_err().code, Some("INTERNAL_ERROR"));
+    let error = edit(&state, body.to_string().as_bytes(), true).await.unwrap_err();
+    assert_eq!((error.status, error.code), (StatusCode::CONFLICT, Some("ORG_SWITCH_NOT_REACHED")));
+    assert!(error.message.contains("自建成员的名单读不出来") && error.message.contains("单独关掉限制"), "{}", error.message);
+    assert_eq!(click(&state, None).await, Some("ORG_SWITCH_NOT_REACHED"));
+    assert!(stored(&state).await.draft.enforced);
+    assert_eq!(click(&state, Some("true")).await, None);
+    assert!(!stored(&state).await.draft.enforced);
+}
+
+// Every answer that carries the organization tells it for as long as the limits are off, and the save that turns them on
+// ends it.
+#[tokio::test]
+async fn that_the_limits_went_off_with_a_rule_lost_stays_told() {
+    let (_dir, state) = test_state("org-routes-told");
+    assert_eq!(current(&state, true).await.unwrap().get("switchedOff"), None);
+    sql(&state, "UPDATE org_settings SET enforced = 1, rule_subtree_dispatch = 1").await;
+    sql(&state, "DELETE FROM org_settings").await;
+    state.db.call(switch_off).await.unwrap();
+    let told = current(&state, true).await.unwrap()["switchedOff"].clone();
+    assert_eq!((&told["repaired"], &told["rulesLost"]), (&json!(false), &json!(["subtreeDispatch", "reviewerOutranks"])));
+    let mut body = request(&state).await;
+    body["rules"]["subtreeDispatch"] = json!(true);
+    let (status, answer, event) = put(&state, &body, true).await;
+    assert_eq!((status, &answer["switchedOff"]), (StatusCode::OK, &told));
+    assert_eq!(event.unwrap()["org"]["switchedOff"], told);
+    let file = routes::export_file(&state, true).await.unwrap();
+    let import = json!({ "revision": stored(&state).await.revision, "file": file.to_string() });
+    let (status, answer, _) = bring_in(&state, import.to_string().as_bytes(), true).await.unwrap();
+    assert_eq!((status, &answer["switchedOff"]), (StatusCode::OK, &told), "{answer}");
+    let diag = current(&state, true).await.unwrap()["diagnostics"].as_array().unwrap().clone();
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    body["acknowledge"] = ack_of(&diag);
+    let (status, answer, _) = put(&state, &body, true).await;
+    assert_eq!((status, answer.get("switchedOff")), (StatusCode::OK, None), "{answer}");
+    let mut body = request(&state).await;
+    body["enforced"] = json!(false);
+    let (status, answer, _) = put(&state, &body, true).await;
+    assert_eq!((status, answer.get("switchedOff")), (StatusCode::OK, None), "that was another time");
+}
+
+// Who could be another member may do nothing, so the check counts on neither of them.
+#[test]
+fn nobody_counts_on_members_who_cannot_be_told_apart() {
+    let org = store::load(&crate::util::test_conn("org-check-twins")).unwrap().draft;
+    let codes = |ids: &[&str]| -> Vec<String> {
+        let agents: Vec<Agent> = ids.iter().map(|id| agent(id)).collect();
+        let sessions = [Supervised { session_id: "s".into(), agent_id: ids[0].into() }];
+        diagnose(&org, &agents, &sessions).iter().map(|d| d["code"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(codes(&["qwen", "codex"]), [""; 0]);
+    let twins = codes(&["qwen", "Qwen"]);
+    for code in ["NO_SUPERVISOR_ELIGIBLE", "CURRENT_SUPERVISOR_NOT_ELIGIBLE", "NO_REVIEWER_PATH", "NO_EXECUTOR_FOR_ROLE", "MEMBER_ID_CLASH"]
+    {
+        assert!(twins.iter().any(|c| c == code), "{code}: {twins:?}");
+    }
+}
+
+// ORG-ACK: same code (CURRENT_SUPERVISOR_NOT_ELIGIBLE) but another session was opened since the
+// user saw the findings -> the old acknowledgement must be refused with 409 ORG_NOT_READY.
+#[tokio::test]
+async fn a_stale_acknowledge_for_changed_sessions_is_refused() {
+    let (_dir, state) = test_state("org-ack-stale-session");
+    *state.cli_store.write().unwrap() = ["claude", "codex"]
+        .map(|id| json!({ "id": id, "name": id, "displayName": id, "installed": true, "executablePath": format!("/fixture/{id}") }))
+        .into();
+    let patch = json!({ "cliReviewByWorkspace": { state.workspace.clone(): true } });
+    state.db.call(move |conn| crate::orchestrator::store::save_policy(conn, &patch)).await.unwrap();
+    let mut setup = request(&state).await;
+    setup["members"] = json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.staff"), None)]);
+    assert_eq!(put(&state, &setup, true).await.0, StatusCode::OK);
+    let add_session = async || {
+        state
+            .db
+            .call(|conn| {
+                let session = crate::repo::NewSession {
+                    title: None,
+                    workspace_path: None,
+                    supervisor_agent_id: Some("codex".into()),
+                    require_plan_approval: None,
+                };
+                crate::repo::create_session(conn, session, "/w", "claude")?;
+                Ok(())
+            })
+            .await
+            .unwrap()
+    };
+    add_session().await;
+    let first = current(&state, true).await.unwrap();
+    let first_errors: Vec<Value> = first["diagnostics"].as_array().unwrap().iter().filter(|d| d["severity"] == "error").cloned().collect();
+    assert_eq!(error_codes(&first_errors), ["CURRENT_SUPERVISOR_NOT_ELIGIBLE"]);
+    let stale_ack: Value = if first_errors[0].get("digest").is_some() {
+        json!(first_errors.iter().map(|d| json!({ "code": d["code"], "digest": d["digest"] })).collect::<Vec<_>>())
+    } else {
+        json!(["CURRENT_SUPERVISOR_NOT_ELIGIBLE"])
+    };
+    // Another session led by the same barred supervisor opens before the user saves.
+    add_session().await;
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    body["acknowledge"] = stale_ack;
+    let (status, answer, event) = put(&state, &body, true).await;
+    assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{answer}");
+    assert!(!stored(&state).await.draft.enforced);
+}
+
+// ORG-ACK: legacy client sending code-only without digest is treated as unacknowledged (409).
+// Extra acknowledgements for findings that disappeared do not cause an error and do not allow others.
+#[tokio::test]
+async fn acknowledge_without_digest_is_refused_with_409() {
+    let (_dir, state) = test_state("org-ack-no-digest");
+    let ack_obj = |code: &str, digest: Option<&str>| match digest {
+        Some(d) => json!({ "code": code, "digest": d }),
+        None => json!({ "code": code }),
+    };
+    for stale in [
+        json!(["NO_SUPERVISOR_ELIGIBLE", "NO_REVIEWER_PATH"]),
+        json!([ack_obj("NO_SUPERVISOR_ELIGIBLE", None), ack_obj("NO_REVIEWER_PATH", Some(""))]),
+    ] {
+        let mut body = request(&state).await;
+        body["enforced"] = json!(true);
+        body["acknowledge"] = stale;
+        let (status, answer, event) = put(&state, &body, true).await;
+        assert_eq!((status, &answer["code"], event), (StatusCode::CONFLICT, &json!("ORG_NOT_READY"), None), "{answer}");
+        assert!(!stored(&state).await.draft.enforced);
+    }
+    // Extra item for a vanished finding is allowed alongside valid acknowledgements, but never lets an unacknowledged finding pass.
+    let diag = current(&state, true).await.unwrap()["diagnostics"].as_array().unwrap().clone();
+    let mut extra = ack_of(&diag).as_array().unwrap().clone();
+    extra.push(ack_obj("POSITION_LOST", Some("vanished000000000000000000000000")));
+    let mut body = request(&state).await;
+    body["enforced"] = json!(true);
+    body["acknowledge"] = json!(extra);
+    assert_eq!(put(&state, &body, true).await.0, StatusCode::OK);
+}
+
+// ORG-ACK: digest is deterministic and independent of the input order of involved objects.
+#[test]
+fn finding_digest_is_stable_and_order_independent() {
+    let off = json!({ "subtreeDispatch": false, "reviewerOutranks": false });
+    let fine = company(off, json!([member("claude", Some("pos.gm"), None), member("codex", Some("pos.staff"), None)]));
+    let agents_a = [agent("claude"), agent("codex")];
+    let agents_b = [agent("codex"), agent("claude")];
+    let sessions_a = [("s1", "codex"), ("s2", "codex")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let sessions_b = [("s2", "codex"), ("s1", "codex")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let d1 = diagnose(&fine, &agents_a, &sessions_a);
+    let d2 = diagnose(&fine, &agents_a, &sessions_a);
+    let d3 = diagnose(&fine, &agents_b, &sessions_b);
+    let digest = |list: &[Value]| list[0]["digest"].as_str().expect("error finding must carry digest").to_string();
+    assert!(!digest(&d1).is_empty());
+    assert_eq!(digest(&d1), digest(&d2), "same data computed twice");
+    assert_eq!(digest(&d1), digest(&d3), "shuffled object order");
+    let sessions_c = [("s1", "codex"), ("s3", "codex")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let d4 = diagnose(&fine, &agents_a, &sessions_c);
+    assert_ne!(digest(&d1), digest(&d4), "different session changes digest");
+}
+
+// ORGACK2: every error-level diagnostic code is emitted at most once by `diagnose`
+// (multiple affected sessions, lost-position members, or clashing ids are aggregated into one finding per code).
+#[test]
+fn diagnose_emits_at_most_one_finding_per_error_code() {
+    let assert_unique = |findings: &[Value]| -> Vec<String> {
+        let mut codes: Vec<String> =
+            findings.iter().filter(|d| d["severity"] == "error").map(|d| d["code"].as_str().unwrap().to_string()).collect();
+        let before = codes.len();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(before, codes.len(), "duplicate error code in findings: {findings:?}");
+        codes
+    };
+
+    // Case 1: no supervisor, multiple barred sessions, no reviewer path, multiple lost positions, multiple twin groups.
+    let mut org_a = company(
+        json!({ "subtreeDispatch": true, "reviewerOutranks": true }),
+        json!([
+            member("claude", Some("pos.staff"), None),
+            member("codex", Some("pos.staff"), None),
+            member("lost1", Some("pos.gone_a"), None),
+            member("lost2", Some("pos.gone_b"), None),
+            member("twinA", Some("pos.staff"), None),
+            member("twina", Some("pos.staff"), None),
+            member("twinB", Some("pos.staff"), None),
+            member("twinb", Some("pos.staff"), None),
+        ]),
+    );
+    org_a.positions.retain(|p| p.id != "pos.gone_a" && p.id != "pos.gone_b");
+    let agents_a = ["claude", "codex", "lost1", "lost2", "twinA", "twina", "twinB", "twinb"].map(agent);
+    let sessions_a =
+        [("s1", "claude"), ("s2", "codex"), ("s3", "lost1")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let codes_a = assert_unique(&diagnose(&org_a, &agents_a, &sessions_a));
+    for expected in ["NO_SUPERVISOR_ELIGIBLE", "CURRENT_SUPERVISOR_NOT_ELIGIBLE", "NO_REVIEWER_PATH", "POSITION_LOST", "MEMBER_ID_CLASH"] {
+        assert!(codes_a.iter().any(|c| c == expected), "expected {expected} in {codes_a:?}");
+    }
+
+    // Case 2: reviewer exists but rank is unsatisfiable alongside multiple barred sessions, lost positions, and twins.
+    let org_b = company(
+        json!({ "subtreeDispatch": true, "reviewerOutranks": true }),
+        json!([
+            member("claude", Some("pos.manager"), None),
+            member("codex", Some("pos.gm"), None),
+            member("gemini", Some("pos.staff"), None),
+            member("lost1", Some("pos.gone_a"), None),
+            member("lost2", Some("pos.gone_b"), None),
+            member("twinA", Some("pos.staff"), None),
+            member("twina", Some("pos.staff"), None),
+        ]),
+    );
+    let mut reviewer = agent("claude");
+    reviewer.can_run_review = true;
+    let mut agents_b = vec![reviewer];
+    agents_b.extend(["codex", "gemini", "lost1", "lost2", "twinA", "twina"].map(agent));
+    let sessions_b = [("s1", "gemini"), ("s2", "lost1")].map(|(s, a)| Supervised { session_id: s.into(), agent_id: a.into() });
+    let mut org_b = org_b;
+    // Make `pos.manager` able to supervise & review while lower rank (4) than `pos.gm` (2) which cannot supervise/review.
+    for p in &mut org_b.positions {
+        if p.id == "pos.manager" {
+            p.grants.can_supervise = true;
+            p.grants.can_review = true;
+        }
+        if p.id == "pos.gm" {
+            p.grants.can_supervise = false;
+            p.grants.can_review = false;
+        }
+    }
+    let codes_b = assert_unique(&diagnose(&org_b, &agents_b, &sessions_b));
+    for expected in ["CURRENT_SUPERVISOR_NOT_ELIGIBLE", "REVIEWER_RANK_UNSATISFIABLE", "POSITION_LOST", "MEMBER_ID_CLASH"] {
+        assert!(codes_b.iter().any(|c| c == expected), "expected {expected} in {codes_b:?}");
+    }
 }

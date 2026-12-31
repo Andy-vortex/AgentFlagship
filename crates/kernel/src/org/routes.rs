@@ -16,10 +16,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::diagnose::{self, Agent, Supervised};
+use super::known::{self, Renamed};
 use super::model::{self, Draft, Problem};
+use super::needs;
 use super::pay;
 use super::store::{self, Org, OrgError, Times};
+use super::switched_off::told_with;
 use super::transfer;
+use super::unreadable;
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::batch_review;
 use crate::repo;
@@ -42,6 +46,7 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
         .route("/api/org/export", get(export))
         .route("/api/org/check", post(check))
         .route("/api/org/import", post(import))
+        .route("/api/org/switch-off", post(switch_off))
 }
 
 /// `GET /api/org` → `OrgSnapshot`.
@@ -51,8 +56,26 @@ async fn read(State(state): State<Shared>) -> ApiResult<Response> {
 
 /// The stored organization as `OrgSnapshot`.
 pub(super) async fn current(state: &Shared, enforceable: bool) -> ApiResult<Value> {
-    let agents = agents(state).await?;
-    state.db.call(move |conn| Ok(snapshot(&store::load(conn)?, &agents, &supervised(conn)?, enforceable))).await
+    // Reads the sessions too, as they say who leads.
+    let agents = match agents(state).await {
+        Ok(agents) => agents,
+        Err(error) => return state.db.call(move |conn| Err(unreadable::without_needs(conn, enforceable, error))).await,
+    };
+    let read = move |conn: &mut Connection| {
+        if let Err(error) = needs::app_settings(conn) {
+            return Err(unreadable::without_needs(conn, enforceable, error.into()));
+        }
+        let stored = unreadable::load(conn, enforceable)?;
+        let old = known::old_rows(&stored.draft, &ids(&agents));
+        let mut shown = snapshot(&known::settled_org(stored, &ids(&agents)), &agents, &supervised(conn)?, enforceable);
+        for (id, message) in old {
+            let mut one = diagnose::finding("MEMBER_OLD_ROWS", message);
+            one["agentIds"] = json!([id]);
+            shown["diagnostics"].as_array_mut().expect("a list").push(one);
+        }
+        Ok(told_with(conn, shown))
+    };
+    state.db.call(read).await
 }
 
 /// `PUT /api/org` (`PutOrgRequest`) → `OrgSnapshot`, `ORG_UPDATED` after a real change.
@@ -65,6 +88,24 @@ async fn write(State(state): State<Shared>, headers: HeaderMap, body: Body) -> A
     Ok(json_response(status, answer))
 }
 
+/// `POST /api/org/switch-off` → 204: the limits of an organization that cannot be read, or not be saved for a
+/// position that is gone, go off (`unreadable::switch_off`). `?repair=true`: also when the switch takes no
+/// writing (`unreadable::repair_switch`). Only a click of the user sends either. No event: there may be no
+/// organization to send.
+pub(super) async fn switch_off(State(state): State<Shared>, Query(query): Query<SwitchOffQuery>) -> ApiResult<StatusCode> {
+    match query.repair.as_deref() {
+        None | Some("false") => state.db.call(unreadable::switch_off).await?,
+        Some("true") => state.db.call(unreadable::repair_switch).await?,
+        Some(_) => return Err(ApiError::bad_request("repair 应是 true 或 false", "INVALID_ORG")),
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(super) struct SwitchOffQuery {
+    pub(super) repair: Option<String>,
+}
+
 /// `GET /api/org/presets` → `OrgPresetCatalog`.
 async fn presets() -> Response {
     ([(header::CONTENT_TYPE, "application/json")], PRESETS).into_response()
@@ -73,32 +114,46 @@ async fn presets() -> Response {
 /// `PUT /api/org` without the socket side: the status and body of the answer, and the event to
 /// send (only after a real change, once it is committed).
 pub(super) async fn edit(state: &Shared, bytes: &[u8], enforceable: bool) -> ApiResult<(StatusCode, Value, Option<Value>)> {
-    let request = match parse_json(bytes, "组织架构参数无效", "INVALID_ORG").map_err(|_| shape("")).and_then(parse) {
+    let mut request = match parse_json(bytes, "组织架构参数无效", "INVALID_ORG").map_err(|_| shape("")).and_then(parse) {
         Ok(request) => request,
         Err(problem) => return Ok(invalid(vec![problem])),
     };
-    let agents = agents(state).await?;
+    let off = enforceable && !request.draft.enforced;
+    let agents = match agents(state).await {
+        // The switch can go off without what is missing here.
+        Err(error) if off => return state.db.call(move |conn| Err(unreadable::off_without_needs(conn, enforceable, error))).await,
+        agents => agents?,
+    };
+    let renamed = known::recognize(&mut request.draft.members, &ids(&agents));
     let outcome = state
         .db
         .call(move |conn| {
+            if off && let Err(error) = needs::app_settings(conn) {
+                return Err(unreadable::off_without_needs(conn, enforceable, error.into()));
+            }
             let sessions = supervised(conn)?;
             let Request { revision, acknowledge, pay_changes, draft } = request;
             let allow = |old: &Draft, new: &Draft| {
+                let old = &known::settled(old, &ids(&agents));
                 may_enforce(old, new, &acknowledge, enforceable, |draft| diagnose::diagnose(draft, &agents, &sessions))?;
                 pay::confirmed(old, new, &pay_changes).map_err(OrgError::PayNotConfirmed)
             };
-            Ok(store::replace(conn, revision, draft, allow)
-                .map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
+            let done = store::replace(conn, revision, draft, allow);
+            let done = unreadable::explained(conn, enforceable, done)?;
+            let done = if off { unreadable::or_still_on(conn, done)? } else { done };
+            Ok(done.map(|(org, changed)| (told_with(conn, snapshot(&org, &agents, &sessions, enforceable)), changed)))
         })
         .await?;
-    answer(outcome)
+    answer(outcome, renamed)
 }
 
-/// The status and body for what `store::replace` did, and the event after a real change.
-fn answer(outcome: Result<(Value, bool), OrgError>) -> ApiResult<(StatusCode, Value, Option<Value>)> {
+/// The status and body for what `store::replace` did, and the event after a real change. The answer
+/// alone says which ids of the request were stored under the member's own (`renamedMembers`).
+fn answer(outcome: Result<(Value, bool), OrgError>, renamed: Vec<Renamed>) -> ApiResult<(StatusCode, Value, Option<Value>)> {
     match outcome {
-        Ok((org, changed)) => {
+        Ok((mut org, changed)) => {
             let event = changed.then(|| json!({ "type": "ORG_UPDATED", "org": org }));
+            tell_renamed(&mut org, &renamed);
             Ok((StatusCode::OK, org, event))
         }
         Err(OrgError::Invalid(problems)) => Ok(invalid(problems)),
@@ -114,6 +169,13 @@ fn answer(outcome: Result<(Value, bool), OrgError>) -> ApiResult<(StatusCode, Va
     }
 }
 
+/// Nothing is said when every id was the member's own.
+fn tell_renamed(answer: &mut Value, renamed: &[Renamed]) {
+    if !renamed.is_empty() {
+        answer["renamedMembers"] = json!(renamed);
+    }
+}
+
 #[derive(Deserialize)]
 struct ExportQuery {
     members: Option<String>,
@@ -126,8 +188,16 @@ async fn export(State(state): State<Shared>, Query(query): Query<ExportQuery>) -
         Some("false") => false,
         Some(_) => return Err(ApiError::bad_request("members 应是 true 或 false", "INVALID_ORG")),
     };
-    let document = state.db.call(move |conn| Ok(transfer::export(&store::load(conn)?.draft, members))).await?;
-    Ok(json_response(StatusCode::OK, document))
+    Ok(json_response(StatusCode::OK, export_file(&state, members).await?))
+}
+
+/// One row for each member, as the page shows them: a file with two could not be brought in again.
+pub(super) async fn export_file(state: &Shared, members: bool) -> ApiResult<Value> {
+    let agents = agents(state).await?;
+    let file = move |conn: &mut Connection| {
+        Ok(transfer::export(&known::settled(&unreadable::load(conn, ENFORCEABLE)?.draft, &ids(&agents)), members))
+    };
+    state.db.call(file).await
 }
 
 /// A request that carries an export file as text: at worst every byte of it is escaped to two. The
@@ -176,15 +246,16 @@ fn object<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Problem> {
 
 /// The first step of an import: what the file would change, and the findings afterwards.
 pub(super) async fn preview(state: &Shared, bytes: &[u8]) -> ApiResult<(StatusCode, Value)> {
-    let document = match object(bytes).and_then(|CheckRequest { file }| transfer::read(&file)) {
+    let mut document = match object(bytes).and_then(|CheckRequest { file }| transfer::read(&file)) {
         Ok(document) => document,
         Err(problem) => return Ok(refused(vec![problem])),
     };
     let agents = agents(state).await?;
+    let renamed = document.recognize(&ids(&agents));
     let found = state
         .db
         .call(move |conn| {
-            let org = store::load(conn)?;
+            let org = known::settled_org(unreadable::load(conn, ENFORCEABLE)?, &ids(&agents));
             let sessions = supervised(conn)?;
             Ok(document.draft(&org.draft).map(|draft| {
                 let pay = pay::rows(&org.draft, &draft);
@@ -197,7 +268,11 @@ pub(super) async fn preview(state: &Shared, bytes: &[u8]) -> ApiResult<(StatusCo
             }))
         })
         .await?;
-    Ok(found.map_or_else(refused, |answer| (StatusCode::OK, answer)))
+    let told = |mut answer| {
+        tell_renamed(&mut answer, &renamed);
+        (StatusCode::OK, answer)
+    };
+    Ok(found.map_or_else(refused, told))
 }
 
 /// The second step, after the user has seen the first: replaces the organization the check compared
@@ -208,23 +283,28 @@ pub(super) async fn bring_in(state: &Shared, bytes: &[u8], enforceable: bool) ->
         let document = transfer::read(&file)?;
         Ok((revision, document, transfer::list::<pay::Row>(Some(accept_pay.into()), "acceptPay")?))
     };
-    let (revision, document, accepted) = match object(bytes).and_then(read) {
+    let (revision, mut document, accepted) = match object(bytes).and_then(read) {
         Ok(read) => read,
         Err(problem) => return Ok(invalid(vec![problem])),
     };
     let (agents, tools) = roster(state).await?;
+    let renamed = document.recognize(&ids(&agents));
     let outcome = state
         .db
         .call(move |conn| {
             let sessions = supervised(conn)?;
             // `Document::draft` leaves `enforced` off, so there is nothing to allow.
             let name = |id: &str| tools.get(id).cloned().unwrap_or_else(|| id.into());
-            let next =
-                |old: &Draft| document.draft(old).and_then(|file| pay::settle(old, file, &accepted, &name)).map_err(OrgError::Invalid);
-            Ok(store::replace_with(conn, revision, next).map(|(org, changed)| (snapshot(&org, &agents, &sessions, enforceable), changed)))
+            let next = |old: &Draft| {
+                let old = &known::settled(old, &ids(&agents));
+                document.draft(old).and_then(|file| pay::settle(old, file, &accepted, &name)).map_err(OrgError::Invalid)
+            };
+            let done = store::replace_with(conn, revision, next);
+            Ok(unreadable::explained(conn, enforceable, done)?
+                .map(|(org, changed)| (told_with(conn, snapshot(&org, &agents, &sessions, enforceable)), changed)))
         })
         .await?;
-    answer(outcome)
+    answer(outcome, renamed)
 }
 
 /// 400 `INVALID_ORG` of a request that has no event.
@@ -255,10 +335,17 @@ fn invalid(mut problems: Vec<Problem>) -> (StatusCode, Value, Option<Value>) {
     (StatusCode::BAD_REQUEST, json!({ "error": error, "code": "INVALID_ORG", "path": problems[0].path, "problems": list }), None)
 }
 
+/// One acknowledged finding in `PutOrgRequest.acknowledge`. A legacy client that sends only a
+/// code (or omits `digest`) has `digest: None` and is treated as unacknowledged (409).
+struct Acknowledge {
+    code: String,
+    digest: Option<String>,
+}
+
 struct Request {
     revision: i64,
-    /// Codes of findings the user has seen and accepts.
-    acknowledge: Vec<String>,
+    /// Findings the user has seen and accepts (each with code + digest).
+    acknowledge: Vec<Acknowledge>,
     /// The stored positions whose salary multiplier the user agreed to change.
     pay_changes: Vec<pay::Confirmation>,
     draft: Draft,
@@ -277,6 +364,24 @@ fn list<T: DeserializeOwned>(value: Option<Value>, path: &str) -> Result<Vec<T>,
     items.into_iter().enumerate().map(|(i, item)| part(Some(item), &format!("{path}[{i}]"))).collect()
 }
 
+fn parse_acknowledge(value: Value, path: &str) -> Result<Acknowledge, Problem> {
+    match value {
+        Value::String(code) => Ok(Acknowledge { code, digest: None }),
+        Value::Object(mut fields) => {
+            let code: String = part(fields.remove("code"), path)?;
+            let digest = match fields.remove("digest") {
+                None => None,
+                Some(raw) => {
+                    let text: String = part(Some(raw), path)?;
+                    (!text.is_empty()).then_some(text)
+                }
+            };
+            if fields.is_empty() { Ok(Acknowledge { code, digest }) } else { Err(shape(path)) }
+        }
+        _ => Err(shape(path)),
+    }
+}
+
 /// `PutOrgRequest`, taken apart so that a refusal names the part that is wrong. Nothing in it is
 /// optional but `acknowledge` and `payChanges`, and nothing else may be in it.
 fn parse(request: Value) -> Result<Request, Problem> {
@@ -285,9 +390,16 @@ fn parse(request: Value) -> Result<Request, Problem> {
     let revision = part(take("revision"), "revision")?;
     let acknowledge = match take("acknowledge") {
         None => Vec::new(),
-        Some(codes) => list::<String>(Some(codes), "acknowledge")?,
+        Some(raw) => {
+            let items: Vec<Value> = part(Some(raw), "acknowledge")?;
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(i, item)| parse_acknowledge(item, &format!("acknowledge[{i}]")))
+                .collect::<Result<_, _>>()?
+        }
     };
-    if let Some(i) = acknowledge.iter().position(|code| !diagnose::SEVERITY.iter().any(|(known, _)| known == code)) {
+    if let Some(i) = acknowledge.iter().position(|item| !diagnose::SEVERITY.iter().any(|(known, _)| *known == item.code)) {
         return Err(Problem::new(format!("acknowledge[{i}]"), "没有这项体检"));
     }
     let pay_changes = match take("payChanges") {
@@ -309,12 +421,13 @@ fn parse(request: Value) -> Result<Request, Problem> {
 }
 
 /// Ruling Q4: `enforced` goes on only by itself (so no template or import brings it along), only
-/// when something applies it, and only after the user accepted every error-level finding by name.
-/// While it is on, a change (a template, say) needs the same for the error-level findings it adds.
+/// when something applies it, and only after the user accepted every error-level finding by code
+/// and digest. While it is on, a change (a template, say) needs the same for the error-level
+/// findings it adds.
 fn may_enforce(
     old: &Draft,
     new: &Draft,
-    acknowledge: &[String],
+    acknowledge: &[Acknowledge],
     enforceable: bool,
     diagnostics: impl Fn(&Draft) -> Vec<Value>,
 ) -> Result<(), OrgError> {
@@ -326,11 +439,16 @@ fn may_enforce(
             message: "这一版还不能让职位限制生效，没有保存", diagnostics: diagnostics(new)
         });
     }
-    let accepted = |code: &str| acknowledge.iter().any(|known| known == code);
+    let accepted = |d: &Value| {
+        let (Some(code), Some(digest)) = (d["code"].as_str(), d["digest"].as_str().filter(|s| !s.is_empty())) else {
+            return false;
+        };
+        acknowledge.iter().any(|item| item.code == code && item.digest.as_deref() == Some(digest))
+    };
     if old.enforced {
         let (before, diagnostics) = (diagnostics(old), diagnostics(new));
         let added: Vec<Value> = diagnostics.iter().filter(|d| !is_known(d, &before)).cloned().collect();
-        if diagnose::error_codes(&added).into_iter().all(accepted) {
+        if added.iter().filter(|d| d["severity"] == "error").all(accepted) {
             return Ok(());
         }
         return Err(OrgError::NotReady { message: "这样改会带来还没确认的严重问题，没有保存", diagnostics });
@@ -340,16 +458,20 @@ fn may_enforce(
         return Err(OrgError::Invalid(vec![Problem::new("enforced", message)]));
     }
     let diagnostics = diagnostics(new);
-    if diagnose::error_codes(&diagnostics).into_iter().all(accepted) {
+    if diagnostics.iter().filter(|d| d["severity"] == "error").all(accepted) {
         return Ok(());
     }
     Err(OrgError::NotReady { message: "体检还有没确认的问题", diagnostics })
 }
 
-/// Whether `finding` was there `before`, about the same members or more.
+/// Whether `finding` was there `before`, about the same members and sessions or more.
 fn is_known(finding: &Value, before: &[Value]) -> bool {
-    let members = |d: &Value| d["agentIds"].as_array().cloned().unwrap_or_default();
-    before.iter().any(|old| old["code"] == finding["code"] && members(finding).iter().all(|id| members(old).contains(id)))
+    let list = |d: &Value, key: &str| d[key].as_array().cloned().unwrap_or_default();
+    before.iter().any(|old| {
+        old["code"] == finding["code"]
+            && list(finding, "agentIds").iter().all(|id| list(old, "agentIds").contains(id))
+            && list(finding, "sessionIds").iter().all(|id| list(old, "sessionIds").contains(id))
+    })
 }
 
 /// A draft without `enforced` and without what the page writes anew each time: the numbers in
@@ -371,6 +493,10 @@ fn contents(draft: &Draft) -> Draft {
 /// The current members as the findings see them.
 async fn agents(state: &Shared) -> ApiResult<Vec<Agent>> {
     Ok(roster(state).await?.0)
+}
+
+fn ids(agents: &[Agent]) -> Vec<&str> {
+    agents.iter().map(|a| a.id.as_str()).collect()
 }
 
 /// `agents`, and what the tool of each is called.

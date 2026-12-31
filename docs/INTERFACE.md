@@ -40,7 +40,7 @@ grep -cE '^    (get|post|put|delete|patch):' docs/kernel-contract/openapi.yaml
 | 用户同意 | `/api/external-sources`、`/api/workspace-commands` | 5 |
 | 其他 | `/api/logs`、`/api/office3d` | 3 |
 | 小世界 | `/api/world` | 13 |
-| 本地文件夹项目 | `/api/local-projects` | 9 |
+| 本地文件夹项目 | `/api/local-projects` | 11 |
 | 组织架构 | `/api/org` | 6 |
 | 定时任务 | `/api/schedules`、`/api/sessions/{id}/schedules` | 7 |
 | 静态界面 | `/{uiPath}` | 1 |

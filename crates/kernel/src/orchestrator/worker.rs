@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::Overlay;
+use super::carry_on;
 use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
 use super::lineup::Pinned;
@@ -863,7 +864,10 @@ where
     if let Ok(kept) = &kept {
         current = kept.thread.clone();
     }
-    let prior = super::readback::prior_files(&*run_ref.lock().await, &task_id);
+    let (prior, carry_kept, going_on) = {
+        let run = run_ref.lock().await;
+        (super::readback::prior_files(&run, &task_id), carry_on::kept(&run, &job.task), carry_on::going_on(&run))
+    };
     let assistant = super::live::assistant_text(tid);
     let input = ReceiptInput {
         thread: &current,
@@ -887,14 +891,19 @@ where
         setup_failed: run_outcome.setup_failed,
         prompt_chars: run_outcome.prompt_chars,
         too_long: run_outcome.too_long,
+        kept: carry_kept,
+        going_on,
     };
     let mut rec = receipt_with(input, &worktrees, meta).await;
     position_limits::explain(&mut rec, &kept);
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::HandedIn).await;
     let attempts_max = current["maxAttempts"].as_i64().unwrap_or(3);
-    let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max && kept.is_ok();
+    // One click on "go on" is one start.
+    let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max && kept.is_ok() && !going_on;
     // The result was collected meanwhile. Whether it counts is decided here, once: a task the user ended by
     // now delivers nothing and is not tried again; one that is settled can no longer be ended alone.
     if !aborted && (if again { rt.ended() } else { !rt.settle() }) {
@@ -903,7 +912,11 @@ where
         // A worker whose exit is not confirmed keeps its folder, and its receipt says so.
         if confirmed {
             rec["summary"] = json!("任务已被用户手动终止");
-            worktrees.cleanup(&ctx).await;
+            if going_on {
+                worktrees.cleanup_untouched(&ctx).await;
+            } else {
+                worktrees.cleanup(&ctx).await;
+            }
         }
     }
     let status = rec["status"].as_str().unwrap_or_default().to_string();
@@ -913,6 +926,9 @@ where
         let mark = checkpoint && status == "FAILED" && !aborted && !run.cancelled;
         if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
             a["receipt"] = json!(status);
+            if status == "PASSED" && rec["unfinished"].is_string() {
+                a["unfinished"] = rec["unfinished"].clone();
+            }
             if mark {
                 a["checkpoint"] = json!({"kind": "cli-exit", "model": model});
             }
@@ -941,7 +957,9 @@ where
         return Ok(Some(retry.unwrap_or(current)));
     }
     if status == "PASSED" && !aborted {
-        let staged = position_limits::stage(state, run_ref, job, &attempt_id, &rec, &integration, &ctx).await?;
+        #[cfg(test)]
+        state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Settled).await;
+        let staged = position_limits::stage(state, run_ref, job, &attempt_id, &rec, &integration, &ctx, going_on).await?;
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }

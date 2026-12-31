@@ -3,11 +3,12 @@
 //! written meanwhile. A thread that waits inside the system, for a key say, is not marked as suspended until that wait is
 //! over, which can take for ever; it stands once it has been in one and the same wait for [`QUIET`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io;
 use std::time::{Duration, Instant};
 
+use super::process::Process;
 use crate::common::Pid;
 
 /// Longer than a write to a disk keeps a thread waiting.
@@ -89,17 +90,28 @@ impl Waits {
     }
 }
 
-/// How many of `pids`, all of them asked to be suspended, have a thread that does not stand at `now`. One that is gone
-/// has none. `waits`: from the look before.
-pub(super) fn still_running(pids: &HashSet<Pid>, waits: &mut Waits, now: Instant) -> io::Result<usize> {
+/// How many of `processes`, all of them asked to be suspended, have a thread that does not stand at `now`.
+/// One that has exited or is gone has none. `waits`: from the look before.
+pub(super) fn still_running(processes: &[Process], waits: &mut Waits, now: Instant) -> io::Result<usize> {
+    if processes.iter().all(Process::has_exited) {
+        return Ok(0);
+    }
     let table = snapshot()?;
-    let bytes = table.len() * size_of::<u64>();
+    Ok(still_running_in(processes, &table, waits, now))
+}
+
+pub(super) fn still_running_in(processes: &[Process], table: &[u64], waits: &mut Waits, now: Instant) -> usize {
+    let live: HashMap<Pid, &Process> = processes.iter().filter(|p| !p.has_exited()).map(|p| (p.pid(), p)).collect();
+    if live.is_empty() {
+        return 0;
+    }
+    let bytes = size_of_val(table);
     let base = table.as_ptr().cast::<u8>();
     let (mut at, mut running) = (0, 0);
     while at + size_of::<ProcessEntry>() <= bytes {
         // SAFETY: the entry lies inside the buffer (checked above) and is plain data; read without asking for alignment.
         let process = unsafe { base.add(at).cast::<ProcessEntry>().read_unaligned() };
-        if pids.contains(&(process.pid as Pid)) {
+        if let Some(&pinned) = live.get(&(process.pid as Pid)) {
             let first = at + size_of::<ProcessEntry>();
             let left = (0..process.threads as usize).filter(|n| {
                 let thread = first + n * size_of::<ThreadEntry>();
@@ -110,18 +122,20 @@ pub(super) fn still_running(pids: &HashSet<Pid>, waits: &mut Waits, now: Instant
                 let thread = unsafe { base.add(thread).cast::<ThreadEntry>().read_unaligned() };
                 !waits.stands(&thread, now)
             });
-            running += usize::from(left.count() > 0);
+            if left.count() > 0 && !pinned.has_exited() {
+                running += 1;
+            }
         }
         if process.next == 0 {
             break;
         }
         at += process.next as usize;
     }
-    Ok(running)
+    running
 }
 
 /// All processes with their threads, in a buffer that is aligned for them.
-fn snapshot() -> io::Result<Vec<u64>> {
+pub(super) fn snapshot() -> io::Result<Vec<u64>> {
     let mut words = 1 << 17;
     for _ in 0..16 {
         let mut table = vec![0_u64; words];

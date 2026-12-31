@@ -42,6 +42,8 @@ export interface MountedScene {
   render: (element: ReactNode) => Promise<void>;
   /** The frames of `seconds`, `dt` apart. */
   play: (seconds: number, dt?: number) => Promise<void>;
+  /** Draws a frame of `dt` if somebody has asked for one (`invalidate`) since the last, as the page does while nothing moves. */
+  drawIfAsked: (dt?: number) => Promise<boolean>;
   /** What the hand does on the picture: a `wheel`, `pointerdown`, `pointermove` or `pointerup` with these fields. */
   send: (type: string, event: object) => Promise<void>;
   /** The picture gets another size. */
@@ -50,20 +52,31 @@ export interface MountedScene {
   scene: THREE.Scene;
 }
 
-export async function mountScene(element: ReactNode, view: { width: number; height: number; camera?: THREE.Camera; /** Draws with this instead of into nothing. */ gl?: (canvas: HTMLCanvasElement) => THREE.WebGLRenderer } = { width: 800, height: 600 }): Promise<MountedScene> {
+export async function mountScene(element: ReactNode, view: { width: number; height: number; camera?: THREE.Camera; /** Draws with this instead of into nothing. */ gl?: (canvas: HTMLCanvasElement) => THREE.WebGLRenderer; /** Things in the scene hear the hand (onClick and the like), as on the page. */ hears?: boolean; /** As in the page: pictures only when the scene asks for one, on the frames of `requestAnimationFrame`, which is the test's to give. */ onDemand?: boolean } = { width: 800, height: 600 }): Promise<MountedScene> {
   const nothing = () => {};
   const page = { addEventListener: nothing, removeEventListener: nothing };
   const heard = new Map<string, Set<(event: object) => void>>();
   const canvas = { style: {}, addEventListener: (type: string, f: (event: object) => void) => { heard.set(type, (heard.get(type) ?? new Set()).add(f)); }, removeEventListener: (type: string, f: (event: object) => void) => { heard.get(type)?.delete(f); }, setPointerCapture: nothing, releasePointerCapture: nothing, getRootNode: () => page, ownerDocument: page, width: view.width, height: view.height, clientWidth: view.width, clientHeight: view.height };
   const gl = { domElement: canvas, render: nothing, setSize: nothing, setPixelRatio: nothing, dispose: nothing, forceContextLoss: nothing, renderLists: { dispose: nothing }, shadowMap: {}, xr: { addEventListener: nothing, removeEventListener: nothing }, info: { memory: {}, render: {} } };
   const root = fiber.createRoot(canvas as unknown as HTMLCanvasElement);
-  root.configure({ gl: view.gl ? view.gl(canvas as unknown as HTMLCanvasElement) : gl as unknown as THREE.WebGLRenderer, frameloop: 'never', dpr: 1, shadows: view.gl ? 'soft' : false, size: { width: view.width, height: view.height, top: 0, left: 0 }, ...(view.camera ? { camera: view.camera as THREE.PerspectiveCamera } : {}) });
+  root.configure({ gl: view.gl ? view.gl(canvas as unknown as HTMLCanvasElement) : gl as unknown as THREE.WebGLRenderer, frameloop: view.onDemand ? 'demand' : 'never', dpr: 1, shadows: view.gl ? 'soft' : false, size: { width: view.width, height: view.height, top: 0, left: 0 }, ...(view.hears ? { events: fiber.events } : {}), ...(view.camera ? { camera: view.camera as THREE.PerspectiveCamera } : {}) });
   let at = 0;
   let store!: ReturnType<typeof root.render>;
   const render = (e: ReactNode) => fiber.act(async () => { store = root.render(e); });
+  // Asked for before the scene is there, as `invalidate` is read by whoever is in it.
+  let asked = false;
+  await render(null);
+  if (!view.onDemand) store.setState({ invalidate: () => { asked = true; } });
   await render(element);
+  if (view.hears) store.getState().events.connect?.(canvas as unknown as HTMLElement);
   return {
     render,
+    drawIfAsked: async (dt = 0.05) => {
+      if (!asked) return false;
+      asked = false;
+      await fiber.act(async () => { fiber.advance((at += dt), true); });
+      return true;
+    },
     play: async (seconds, dt = 0.05) => fiber.act(async () => {
       for (let t = 0; t < seconds - 1e-9; t += dt) fiber.advance((at += dt), true);
     }),

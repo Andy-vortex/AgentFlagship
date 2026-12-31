@@ -1,6 +1,6 @@
 // What of the small world the office plan needs, from the world data the page already has (block U1).
-// THE one place that turns world data into the office's world: when the kernel's layout route (block K3)
-// gives the level directly, read it here and nowhere else.
+// THE one place that turns world data into the office's world: derives the level from the treasury's
+// ROOM_CHAIN inventory (matching WorldLayout.level, since room purchases update inventory via LEDGER_APPENDED).
 import type { OwnedItem } from '@agent-office/shared';
 import { DEFAULT_OFFICE_WORLD, MAX_LEVEL, type OfficeLevel, type OfficeWorld, type SeatInfo } from './officePlan.ts';
 

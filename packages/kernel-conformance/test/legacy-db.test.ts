@@ -145,6 +145,81 @@ describe('the copy of a frozen fixture', () => {
   });
 });
 
+const WORKING_SESSION_STATUSES = new Set(['PLANNING', 'EXECUTING']);
+
+function recoveryNoteFor(status: string): string {
+  return status === 'PLANNING'
+    ? '上次软件关掉时，这个对话还显示在规划或回答，但现在没有在进行的规划，状态已放回。刚才发的话要是没有得到回答，请重新发一次。'
+    : '上次软件关掉时，这个对话还显示“执行中”，但现在没有成员在做，状态已放回。刚才发的要求要是没有结果，请重新发一次。';
+}
+
+function assertMessagesAfterUpgrade(beforeRaw: string[], upgradedRaw: string[], stuckSessions: Array<{ id: string; plan_status: string; updated_at: number }>): void {
+  const expectedOld = sortTableRows('messages', beforeRaw.map(withColumnsOf12));
+  const remaining = new Map<string, number>();
+  for (const row of upgradedRaw) remaining.set(row, (remaining.get(row) ?? 0) + 1);
+  const keptOld: string[] = [];
+  for (const row of expectedOld) {
+    const count = remaining.get(row) ?? 0;
+    if (count > 0) {
+      keptOld.push(row);
+      if (count === 1) remaining.delete(row);
+      else remaining.set(row, count - 1);
+    }
+  }
+  assert.deepEqual(keptOld, expectedOld, 'pre-upgrade rows of messages are unchanged');
+  const extraRaw: string[] = [];
+  for (const [row, count] of remaining) {
+    for (let i = 0; i < count; i++) extraRaw.push(row);
+  }
+  assert.equal(extraRaw.length, stuckSessions.length, 'exactly one recovery message per stuck session');
+  const oldIds = new Set(beforeRaw.map(row => (JSON.parse(row) as { id: string }).id));
+  const extra = extraRaw
+    .map(row => JSON.parse(row) as Record<string, unknown> & { id: string; session_id: string; timestamp: number })
+    .sort((a, b) => a.session_id.localeCompare(b.session_id));
+  const stuckSorted = [...stuckSessions].sort((a, b) => a.id.localeCompare(b.id));
+  for (let i = 0; i < stuckSorted.length; i++) {
+    const stuck = stuckSorted[i];
+    const { id, timestamp, ...rest } = extra[i];
+    assert.match(String(id), /^msg_/);
+    assert.ok(!oldIds.has(String(id)), 'recovery message id is distinct from pre-upgrade rows');
+    assert.ok(Number.isInteger(timestamp) && timestamp >= stuck.updated_at, `recovery message timestamp for ${stuck.id}`);
+    assert.deepEqual(rest, {
+      session_id: stuck.id,
+      sender_id: 'system',
+      sender_name: '恢复检查',
+      type: 'SYSTEM_EVENT',
+      content: recoveryNoteFor(stuck.plan_status),
+      attachments_json: '[]',
+      skill_used: null,
+      plan_payload_json: null,
+      linked_thread_id: null,
+      source_json: null,
+      planning_open: 0,
+    }, `recovery message fields for ${stuck.id}`);
+  }
+}
+
+function assertSessionsAfterUpgrade(beforeRaw: string[], upgradedRaw: string[], stuckById: Map<string, { id: string; plan_status: string; updated_at: number }>): void {
+  const before = beforeRaw.map(row => JSON.parse(row) as Record<string, unknown> & { id: string; updated_at: number }).sort((a, b) => a.id.localeCompare(b.id));
+  const after = upgradedRaw.map(row => JSON.parse(row) as Record<string, unknown> & { id: string; updated_at: number }).sort((a, b) => a.id.localeCompare(b.id));
+  assert.equal(after.length, before.length, 'session row count is unchanged');
+  for (let i = 0; i < before.length; i++) {
+    const prev = before[i];
+    const next = after[i];
+    assert.equal(next.id, prev.id, 'session id preserved');
+    if (!stuckById.has(prev.id)) {
+      assert.deepEqual(next, prev, `rows of sessions (${prev.id}) are unchanged`);
+    } else {
+      assert.ok(Number.isInteger(next.updated_at) && next.updated_at >= prev.updated_at, `session ${prev.id} updated_at advanced`);
+      assert.deepEqual(
+        { ...next, updated_at: prev.updated_at },
+        { ...prev, plan_status: 'IDLE', progress: 0 },
+        `session ${prev.id} only reset plan_status, progress, updated_at`,
+      );
+    }
+  }
+}
+
 describe('legacy TS v6 database opened by Rust kernel', () => {
   it('basic: Rust kernel reads everything the legacy TS kernel wrote and upgrades v6 to v7 without losing rows', { timeout: 120_000 }, async t => {
     const folders = copyFixture(t, 'basic');
@@ -169,9 +244,78 @@ describe('legacy TS v6 database opened by Rust kernel', () => {
     const rustSteps = upgraded.schema_migrations.filter(row => !data.schema_migrations.includes(row)).map(row => JSON.parse(row));
     assertRustStepsThrough9(rustSteps, latest);
     data.schema_migrations.push(...rustSteps.map(row => JSON.stringify(row)));
-    data.messages = data.messages.map(withColumnsOf12);
-    for (const [table, content] of Object.entries(data)) assert.deepEqual(upgraded[table], sortTableRows(table, content), `rows of ${table} are unchanged`);
+    const stuckSessions = data.sessions
+      .map(row => JSON.parse(row) as { id: string; plan_status: string; updated_at: number })
+      .filter(s => WORKING_SESSION_STATUSES.has(s.plan_status));
+    assert.ok(stuckSessions.length > 0, 'fixture basic has a session left in PLANNING/EXECUTING');
+    const stuckById = new Map(stuckSessions.map(s => [s.id, s]));
+    assertMessagesAfterUpgrade(data.messages, upgraded.messages, stuckSessions);
+    assertSessionsAfterUpgrade(data.sessions, upgraded.sessions, stuckById);
+    for (const [table, content] of Object.entries(data)) {
+      if (table === 'messages' || table === 'sessions') continue;
+      assert.deepEqual(upgraded[table], sortTableRows(table, content), `rows of ${table} are unchanged`);
+    }
     assert.ok(existsSync(dbPath(folders.home) + '.schema-v6.bak'), 'the version 6 database was backed up');
+  });
+
+  it('basic: a second start on the upgraded database adds no recovery message and leaves sessions unchanged', { timeout: 120_000 }, async t => {
+    const folders = copyFixture(t, 'basic');
+    const first = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    await first.stop();
+    const afterFirst = rows(folders.home);
+    const second = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    await second.stop();
+    const afterSecond = rows(folders.home);
+    assert.deepEqual(afterSecond.messages, afterFirst.messages, 'second start adds no recovery message');
+    assert.deepEqual(afterSecond.sessions, afterFirst.sessions, 'second start leaves sessions unchanged');
+  });
+
+  // The panel sends back the hash the list gave it (scripts/verify-consent-ui.mjs), and so does this.
+  it('commands waiting for the user before the upgrade are shown after it and can be allowed; an outdated hash is refused', { timeout: 120_000 }, async t => {
+    const folders = copyFixture(t, 'basic');
+    const changed = { id: 'changed-later', command: 'node other.js' };
+    type Row = { id: string; workspace_key: string; content_hash: string; commands_json: string; status: string };
+    const runs = new DatabaseSync(path.join(copyFixture(t, 'runs').home, '.agenthub', 'history.db'), { readOnly: true });
+    const old = (() => {
+      try { return runs.prepare('SELECT * FROM workspace_command_approvals').all() as unknown as Row[]; } finally { runs.close(); }
+    })();
+    const waiting = old.find(row => row.status === 'pending')!;
+    const db = new DatabaseSync(dbPath(folders.home));
+    try {
+      // Byte for byte as the TS kernel stored them, its own path included: an upgrade in place.
+      const add = (row: Row) => db.prepare(`INSERT INTO workspace_command_approvals (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
+      for (const row of old) add(row);
+      // One whose commands are no longer those its hash was made for.
+      add({ ...waiting, id: changed.id, workspace_key: '/changed', commands_json: JSON.stringify([{ name: 'test', command: changed.command }]) });
+    } finally { db.close(); }
+
+    const kernel = await startKernel(t, { ...stopOptions(), reuse: folders, ownsRoot: true });
+    const shown = async (workspacePath: string) => (await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath } })).body.requests;
+    const approve = (id: string, contentHash: string) => kernel.api<any>('POST /api/workspace-commands/{id}/decision', { params: { id }, body: { decision: 'approve', contentHash } });
+    const refusedAs = async (code: string, why: RegExp, id: string, contentHash: string) => {
+      const refused = await approve(id, contentHash);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.code, code);
+      assert.match(refused.body.error, why);
+    };
+
+    const [request, ...others] = await shown(waiting.workspace_key);
+    assert.deepEqual(others, []);
+    assert.deepEqual([request.id, request.status, request.commands, request.contentHash], [waiting.id, 'pending', JSON.parse(waiting.commands_json), waiting.content_hash]);
+    await refusedAs('WORKSPACE_COMMANDS_CHANGED', /内容已经变化.*刷新.*重新查看/, request.id, old.find(row => row.id !== waiting.id)!.content_hash);
+    assert.deepEqual(await shown(waiting.workspace_key), [request], 'a refused approval changes nothing');
+    const allowed = await approve(request.id, request.contentHash);
+    assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
+    assert.equal(allowed.body.request.status, 'approved');
+    assert.equal((await shown(waiting.workspace_key))[0].status, 'approved');
+
+    // Reading again would not help with this one, and the answer does not say so: it names the way out, which works.
+    await refusedAs('WORKSPACE_COMMANDS_DAMAGED', /^这条记录对不上，不能允许。请点「撤销」，下次用到时会重新询问$/, changed.id, waiting.content_hash);
+    const [untouched] = await shown('/changed');
+    assert.deepEqual([untouched.status, untouched.commands[0].command], ['pending', changed.command]);
+    assert.equal((await kernel.api<any>('DELETE /api/workspace-commands/{id}', { params: { id: changed.id } })).status, 200);
+    assert.deepEqual(await shown('/changed'), []);
+    await kernel.stop();
   });
 
   it('fresh Rust kernel creates the same base schema as legacy TS v6 plus exactly the version 7 objects', { timeout: 120_000 }, async t => {
@@ -453,8 +597,12 @@ function rewritePathPrefix(text: string, fromDir: string, toDir: string, useForw
   return out;
 }
 
-/** Relocates frozen git worktree pointers (including candidate checkouts under tmp/) and SQLite path strings in the temp copy (never in the repo). */
-function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string): void {
+/**
+ * Relocates frozen git worktree pointers (including candidate checkouts under tmp/) and SQLite path strings in the temp copy (never in the repo).
+ * Returns, for each record of workspace commands, the hash the TS kernel stored and the one it has in the copy.
+ */
+function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: string): Map<string, { stored: string; moved: string }> {
+  const hashes = new Map<string, { stored: string; moved: string }>();
   const targetTmp = path.join(folders.root, 'tmp');
   const srcTmp = path.join(FIXTURE_ROOT, 'runs', 'tmp');
   assert.ok(existsSync(srcTmp), 'runs fixture must include frozen candidate worktrees under runs/tmp');
@@ -543,15 +691,16 @@ function relocateRunsCopy(folders: TempFolders, origRoot: string, origHome: stri
       // the original path. Only then is recomputing it for the relocated path a faithful move of the
       // user's approval rather than a hash this test made up.
       assert.equal(hashFor(row.workspace_key), row.content_hash, `approval ${row.id}: the hash stored by the TS kernel`);
+      // command_hash binds workspace_key, so every row gets the hash of its new path, pending ones too:
+      // both kernels write key and hash together and never change either, so no user has a row whose
+      // hash is of another path. A pending row that kept its old hash was one only this copy could make.
+      hashes.set(row.id, { stored: row.content_hash, moved: hashFor(next) });
       if (next !== row.workspace_key) {
-        // command_hash binds workspace_key; recompute it for already-approved rows so resumed runs
-        // keep their pre-switch approval after relocation (pending rows keep their frozen hash for
-        // the gate-request assertion).
-        const nextHash = row.status === 'approved' ? hashFor(next) : row.content_hash;
-        db.prepare('UPDATE workspace_command_approvals SET workspace_key = ?, content_hash = ? WHERE id = ?').run(next, nextHash, row.id);
+        db.prepare('UPDATE workspace_command_approvals SET workspace_key = ?, content_hash = ? WHERE id = ?').run(next, hashFor(next), row.id);
       }
     }
   } finally { db.close(); }
+  return hashes;
 }
 
 interface RunKernel extends Kernel {
@@ -653,7 +802,7 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
   it('Rust kernel lists every legacy run and carries the interrupted ones on', { timeout: 600_000 }, async t => {
     const folders = copyFixture(t, 'runs');
     const meta = readMeta<{ origRoot: string; origHome: string; driven: Driven }>('runs');
-    relocateRunsCopy(folders, meta.origRoot, meta.origHome);
+    const hashes = relocateRunsCopy(folders, meta.origRoot, meta.origHome);
     const d = meta.driven;
     const two = await startRunKernel(t, folders);
     const events = await two.ws<any>();
@@ -684,7 +833,8 @@ describe('legacy TS v6 database in the middle of supervised runs', () => {
     assert.equal((await receipt(two, d.gate.sessionId, d.gate.runId))?.reason, 'CHECK_PERMISSION');
     const requests = await two.api<any>('GET /api/workspace-commands', { query: { workspacePath: wsPath(two.root, 'gate') } });
     const request = requests.body.requests.find((r: { id: string }) => r.id === d.gate.request.id);
-    assert.deepEqual([request?.status, request?.contentHash], ['pending', d.gate.request.contentHash]);
+    assert.equal(hashes.get(d.gate.request.id)?.stored, d.gate.request.contentHash, 'the request the TS kernel showed');
+    assert.deepEqual([request?.status, request?.contentHash], ['pending', hashes.get(d.gate.request.id)?.moved]);
     const decided = await two.api<any>('POST /api/workspace-commands/{id}/decision', { params: { id: request.id }, body: { decision: 'approve', contentHash: request.contentHash } });
     assert.equal(decided.status, 200);
     assert.equal(decided.body.request?.status, 'approved');

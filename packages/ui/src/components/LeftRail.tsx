@@ -146,7 +146,7 @@ const MemberRow: React.FC<{ member: TeamMember }> = ({ member }) => {
         {...profileEntry.props}
         className="w-full px-2 py-2 rounded-lg flex items-start gap-3 text-left hover:bg-ao-hover transition-colors duration-ao-fast cursor-pointer"
       >
-        <MemberAvatar agent={agent} size="lg" tone={presence.tone} />
+        <MemberAvatar agent={agent} size="lg" tone={presence.tone} mark={presence.mark} />
         <span className={`flex-1 min-w-0 ${isLeader ? 'pr-10' : canWatch ? 'pr-6' : ''}`}>
           {/* 名字和分工占一行；分工放不下时整段换到被裁掉的第二行，不会在词中间截断 */}
           <span className="h-5 flex flex-wrap items-baseline content-start gap-x-2 overflow-hidden">
@@ -428,18 +428,23 @@ export const LeftRail: React.FC = () => {
           <div className="mt-3 pt-3 border-t border-ao-hairline">
             <TeamUsage compact />
           </div>
-          <ul data-testid="rail-cli-slots" className="mt-2 w-8 flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col items-center gap-2">
+          {/* Wider than the avatars by the 4 px that the sign of the state stands out: what scrolls cuts off the rest. */}
+          <ul data-testid="rail-cli-slots" className="mt-2 w-10 pb-1 flex-1 min-h-0 overflow-y-auto no-scrollbar flex flex-col items-center gap-2">
             {team.members.map(({ agent, presence }) => (
               <li key={agent.id}>
                 <button
                   type="button"
                   data-testid={`rail-cli-slot-${agent.id}`}
                   aria-label={`点击插入 @${agent.name}`}
+                  aria-describedby={`rail-member-detail-${agent.id}`}
                   title={`${memberNameText(nameOf(agent.id))} · ${presence.roleFull}\n${presence.sentence}`}
                   onClick={() => requestInsertMention(agent.name)}
-                  className="rounded-full cursor-pointer block"
+                  className="relative rounded-full cursor-pointer block"
                 >
-                  <MemberAvatar agent={agent} size="lg" tone={presence.tone} />
+                  <MemberAvatar agent={agent} size="lg" tone={presence.tone} mark={presence.mark} />
+                  <span id={`rail-member-detail-${agent.id}`} className="sr-only">
+                    {presence.roleFull}。{presence.sentence}
+                  </span>
                 </button>
               </li>
             ))}

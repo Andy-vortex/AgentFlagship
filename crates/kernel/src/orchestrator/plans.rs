@@ -22,8 +22,9 @@ use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limi
 use super::store::{self, MessagePatch};
 use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, plan_gate, routing, scheduled_turn};
 use crate::error::ApiError;
-use crate::org::effective::{Way, start_facts};
+use crate::org::effective::Way;
 use crate::org::supervise::planners;
+use crate::org::supervise::{self, Needed, start_facts};
 use crate::server::Shared;
 use crate::{logging, repo, util};
 
@@ -50,16 +51,59 @@ pub(super) async fn context_blocks(state: &Shared, workspace: &str, template: bo
     (blueprint, map)
 }
 
+/// Nothing can be done in this folder because a removal of the project stopped on its way (`why`): that stays in the
+/// conversation, where a notice that goes away and the record of a scheduled run are not. Once, as long as nothing else is said.
+pub(super) async fn tell_stopped_removal(state: &Shared, session_id: &str, workspace: &str, why: &str) {
+    if crate::local::work::stopped_removal(state, workspace).await.as_deref() != Some(why) {
+        return;
+    }
+    let (sid, text) = (session_id.to_string(), why.to_string());
+    let added = state.db.call(move |conn| {
+        let said = |m: &Value| m["type"] == "SYSTEM_EVENT" && m["content"] == text.as_str();
+        if repo::list_messages(conn, &sid)?.last().is_some_and(said) {
+            return Ok(None);
+        }
+        store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &text).map(Some)
+    });
+    match added.await {
+        Ok(Some(message)) => emit(state, "MESSAGE_ADDED", "message", message),
+        Ok(None) => {}
+        Err(error) => crate::logging::warn("LOCAL", "没能在会话里说明项目移除停在了半路", json!({ "error": msg(error) })),
+    }
+}
+
+/// Something only the internal copy had was put aside before it was brought up to date: the conversation says what and where.
+pub(super) async fn tell_set_aside(state: &Shared, session_id: &str, text: Option<String>) {
+    let Some(text) = text else { return };
+    let sid = session_id.to_string();
+    match state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &text)).await {
+        Ok(message) => emit(state, "MESSAGE_ADDED", "message", message),
+        Err(error) => crate::logging::warn("LOCAL", "没能在会话里说明有内容挪到了旁边", json!({ "error": msg(error) })),
+    }
+}
+
 /// The folder a planning of this session reads (`local::work::planning`). When the internal copy of a
-/// local folder project could not be brought up to date, a message in the session says so.
-pub(super) async fn planning_folder(state: &Shared, session_id: &str, workspace: &str) -> StepResult<String> {
-    let planning = crate::local::work::planning(state, workspace).await?;
-    if let Some(note) = planning.note {
+/// local folder project could not be brought up to date, a message in the session says so. The second one is to be kept
+/// until nothing reads there any more: the copy is not deleted before.
+pub(super) async fn planning_folder(
+    state: &Shared,
+    session_id: &str,
+    workspace: &str,
+) -> StepResult<(String, crate::local::work::Reading)> {
+    let (folder, reading, note, aside) = match crate::local::work::planning(state, workspace).await {
+        Ok(planning) => (planning.folder, planning.reading, planning.note, planning.aside),
+        Err(why) => {
+            tell_stopped_removal(state, session_id, workspace, &why).await;
+            return Err(why);
+        }
+    };
+    tell_set_aside(state, session_id, aside).await;
+    if let Some(note) = note {
         let sid = session_id.to_string();
         let added = state.db.call(move |conn| store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &note)).await;
         emit(state, "MESSAGE_ADDED", "message", added.map_err(msg)?);
     }
-    Ok(planning.folder)
+    Ok((folder, reading))
 }
 
 /// The API planner for this plan, when the route or the supervisor is an API agent.
@@ -143,6 +187,7 @@ pub(super) async fn routing_for(
     agents: &[Value],
     level: Level,
     placeholder: Option<&str>,
+    skills: &[String],
 ) -> StepResult<Routing> {
     let org = plan_gate::may_go_on(state, session, &[supervisor], agents, placeholder).await?;
     let secrets = state.secrets.clone();
@@ -152,8 +197,11 @@ pub(super) async fn routing_for(
     // kernel; usage limits are checked by the routing candidates themselves.
     let exhausted = HashSet::new();
     let enabled = policy["enabled"] == true;
+    // Whoever plans reads the skills chosen for the plan (P14).
+    let leads = planners(Some(&org), agents, supervisor);
+    let may_plan = |id: &str| leads(id) && skills.iter().all(|key| org.effective(id).allows_skill(key));
     let supervisor_route = (enabled && policy["supervisorUseBestThinking"] == true && level != Level::Low)
-        .then(|| routing::best_supervisor(supervisor, agents, &providers, &policy, &exhausted, &planners(Some(&org), agents, supervisor)))
+        .then(|| routing::best_supervisor(supervisor, agents, &providers, &policy, &exhausted, &may_plan))
         .flatten();
     let worker_preview =
         enabled.then(|| plan_gate::worker_preview(&org, supervisor, agents, &providers, &policy)).flatten().filter(|v| !v.is_null());
@@ -310,7 +358,8 @@ pub(super) struct Proposal {
 /// What became of a proposed plan: its message and the session, or what the session has of a plan the user
 /// had stopped by then.
 pub(super) enum Stored {
-    InTime(Value, Option<Value>),
+    /// The last one: why a plan that begins by itself was kept as a card to approve.
+    InTime(Value, Option<Value>, Option<Value>),
     AfterStop(super::late::Put, Option<Value>),
 }
 
@@ -351,9 +400,13 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         (Some(session), false) => {
             let workspace = session["workspacePath"].as_str().unwrap_or_default();
             match crate::local::work::approve_now(state, workspace).await {
-                Ok((hold, facts)) => (Some(facts), hold),
+                Ok((hold, facts)) => {
+                    tell_set_aside(state, &p.session_id, hold.as_ref().and_then(crate::local::work::Hold::set_aside)).await;
+                    (Some(facts), hold)
+                }
                 // A project that cannot start now: the plan is kept as a card to approve later.
                 Err(message) => {
+                    tell_stopped_removal(state, &p.session_id, workspace, &message).await;
                     state.hub.broadcast(&json!({"type": "ERROR", "message": message, "sessionId": p.session_id}));
                     (None, None)
                 }
@@ -421,6 +474,17 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         if !from_origin.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {
             return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
         }
+        let (begins, held) = match approval.as_ref().map(|approval| first_record(&st, tx, &session, &sup, &plan, approval, level)) {
+            None => (None, None),
+            Some(Ok(record)) => (Some(record), None),
+            Some(Err(why)) if supervise::is_refusal(&why) => (None, Some(why.message)),
+            Some(Err(error)) => return Err(error),
+        };
+        // The plan was paid for: the organization lets no run of it begin now, the user can later.
+        let (kind, plan) = match &held {
+            Some(_) => ("PLAN_APPROVAL_CARD", to_approve(&plan)),
+            None => (kind, plan.clone()),
+        };
         let content = plan["planMarkdown"].as_str().unwrap_or_default().to_string();
         let message = match &existing {
             Some(id) => {
@@ -447,31 +511,24 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
                     .ok_or_else(|| ApiError::conflict("保存方案失败", None))?
             }
         };
-        let session = match &approval {
+        let session = match &begins {
             None => store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?,
-            Some(approval) => {
-                let run_id = plan["runId"].as_str().unwrap_or_default();
-                if run_id.is_empty() || super::runs::get_run(tx, run_id)?.is_some() {
-                    return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
-                }
-                let mut record = super::approve::run_record(&session, &sup, &plan, &Map::new(), approval.clone(), store::read_policy(tx)?);
-                let ids = plan["proposedTasks"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str());
-                let ways: Vec<(String, Way)> = ids.map(|id| (id.to_string(), Way::Auto)).collect();
-                for (key, value) in start_facts(tx, &ways)? {
-                    record[key] = value;
-                }
-                let tasks = plan["proposedTasks"].as_array().cloned().unwrap_or_default();
-                let positions = Positions::now(tx, &ways);
-                record["routes"] = Crew::read(&st, tx, &sup, Some(&record["policy"]), Some(level), positions)?.routes(&tasks, &Map::new());
-                record["thinking"] = json!(level.as_str());
-                super::runs::save_run(tx, run_id, &record)?;
+            Some(record) => {
+                super::runs::save_run(tx, plan["runId"].as_str().unwrap_or_default(), record)?;
                 None
             }
         };
-        Ok(Stored::InTime(message, session))
+        let told = match held {
+            Some(why) => {
+                let text = format!("方案没有自动开始，留在方案卡上等你批准。{why}");
+                Some(store::add_message(tx, &sid, ("system", "组织架构"), "SYSTEM_EVENT", &text)?)
+            }
+            None => None,
+        };
+        Ok(Stored::InTime(message, session, told))
     });
-    let (message, session) = match stored.await.map_err(msg)? {
-        Stored::InTime(message, session) => (message, session),
+    let (message, session, held) = match stored.await.map_err(msg)? {
+        Stored::InTime(message, session, held) => (message, session, held),
         // No run begins, whatever the session says about approvals.
         Stored::AfterStop(done, session) => {
             tell_after_stop(state, &done, session, &p.supervisor).await;
@@ -482,6 +539,10 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&message, false));
     } else {
         emit(state, "MESSAGE_ADDED", "message", message);
+    }
+    let awaiting = awaiting || held.is_some();
+    if let Some(why) = held {
+        emit(state, "MESSAGE_ADDED", "message", why);
     }
     if !awaiting {
         // Only a plan that can run and needs no confirmation starts by itself.
@@ -522,8 +583,48 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     Ok(())
 }
 
-/// Why a plan of `tasks` cannot start by itself: what positions keep it from. When that cannot be asked, the lists
-/// made with its run are empty and `pump` says so.
+/// The first record of a run that begins without an approval; its tasks go to whom the dispatcher picks.
+fn first_record(
+    state: &Shared,
+    conn: &Connection,
+    session: &Value,
+    supervisor: &str,
+    plan: &Value,
+    approval: &Map<String, Value>,
+    level: Level,
+) -> Result<Value, ApiError> {
+    let run_id = plan["runId"].as_str().unwrap_or_default();
+    if run_id.is_empty() || super::runs::get_run(conn, run_id)?.is_some() {
+        return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
+    }
+    let nobody = Map::new();
+    let mut record = super::approve::run_record(session, supervisor, plan, &nobody, approval.clone(), store::read_policy(conn)?);
+    let tasks = plan["proposedTasks"].as_array().map_or(&[][..], Vec::as_slice);
+    let ways: Vec<(String, Way)> = tasks.iter().filter_map(|t| t["id"].as_str()).map(|id| (id.to_string(), Way::Auto)).collect();
+    let positions = Positions::now(conn, &ways);
+    let routes = Crew::read(state, conn, supervisor, Some(&record["policy"]), Some(level), positions)?.routes(tasks, &nobody);
+    let leads = session["supervisorAgentId"].as_str().unwrap_or("claude");
+    let (facts, routes) = start_facts(state, conn, &ways, Needed { supervisor: leads, locked: &nobody, tasks, routes })?;
+    for (key, value) in facts {
+        record[key] = value;
+    }
+    record["routes"] = routes;
+    record["thinking"] = json!(level.as_str());
+    Ok(record)
+}
+
+/// A plan that was to begin by itself, as a card that waits for the user.
+fn to_approve(plan: &Value) -> Value {
+    let mut plan = plan.clone();
+    plan["status"] = json!("PENDING");
+    if let Some(plan) = plan.as_object_mut() {
+        plan.shift_remove("runId");
+    }
+    plan
+}
+
+/// Why a plan of `tasks` cannot start by itself: what positions keep it from. When that cannot be asked, `first_record`
+/// asks again and lets no run begin.
 async fn barred_now(state: &Shared, supervisor: &str, tasks: &[Value], level: Level) -> Option<String> {
     let (st, sup, tasks) = (state.clone(), supervisor.to_string(), tasks.to_vec());
     let ask = move |conn: &mut Connection| {

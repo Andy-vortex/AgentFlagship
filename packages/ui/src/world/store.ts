@@ -128,8 +128,9 @@ export interface WorldStoreState extends WorldData {
    * goes out again with the next call or the next snapshot. Resolves to whether the kernel has it.
    */
   markMilestonesSeen(seen: readonly WorldMilestoneRef[]): Promise<boolean>;
-  equip(agentId: string, slot: EquipmentSlot, ownedId: string): Promise<EquipOutcome>;
-  unequip(agentId: string, slot: EquipmentSlot): Promise<EquipOutcome>;
+  /** `signal` gives the request up; that ends like any request without an answer. */
+  equip(agentId: string, slot: EquipmentSlot, ownedId: string, signal?: AbortSignal): Promise<EquipOutcome>;
+  unequip(agentId: string, slot: EquipmentSlot, signal?: AbortSignal): Promise<EquipOutcome>;
   purchase(itemId: string, payer: PurchasePayer): Promise<PurchaseOutcome>;
 
   /**
@@ -256,8 +257,22 @@ const layoutQueue = createLayoutQueue({
   },
   revision: () => useWorldStore.getState().layout?.revision ?? 0,
   stands: (ownedId) => !!useWorldStore.getState().layout?.placements.some((p) => p.ownedId === ownedId),
+  holds: (change) => {
+    const { layout } = useWorldStore.getState();
+    if (!layout) return false;
+    if (change.kind === 'place') return layout.placements.some((p) => p.ownedId === change.ownedId && p.col === change.col && p.row === change.row && p.rotation === change.rotation);
+    if (change.kind === 'putAway') return !layout.placements.some((p) => p.ownedId === change.ownedId);
+    return change.kind === 'chooseDecor' ? layout.decor[change.slot]?.ownedId === change.ownedId : !layout.decor[change.slot];
+  },
   publish: (layoutSave, layout) => useWorldStore.setState((s) => ({ ...(layout ? applyLayout(s, layout) : s), layoutSave })),
-  reload: () => useWorldStore.getState().load(),
+  reload: async () => {
+    const { load } = useWorldStore.getState();
+    // One already on its way may have left before the change arrived.
+    if (snapshotInFlight) await snapshotInFlight;
+    await load();
+    const { status, error } = useWorldStore.getState();
+    return status === 'ready' && !error;
+  },
 });
 
 /** Hands a layout change to the queue, or refuses it here when there is no layout to change. */
@@ -442,6 +457,8 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       if (clean.tonePreset !== undefined) optimistic.tonePreset = clean.tonePreset;
       if (clean.toneText !== undefined) optimistic.toneText = clean.toneText;
       if (clean.catchphrase !== undefined) optimistic.catchphrase = clean.catchphrase;
+      if (clean.aid) optimistic.aid = clean.aid;
+      else if (clean.aid === null) delete optimistic.aid;
       if (clean.pinnedBadge !== undefined) optimistic.pinnedBadge = clean.pinnedBadge;
       if (clean.habit !== undefined) optimistic.habit = clean.habit;
       set((st) => ({ members: { ...st.members, [agentId]: optimistic as WorldMemberProfile } }));
@@ -480,7 +497,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
     return result.ok;
   },
 
-  async equip(agentId, slot, ownedId) {
+  async equip(agentId, slot, ownedId, signal) {
     if (get().status === 'unavailable') return { ok: false, error: UNAVAILABLE };
     const current = get().members[agentId] ?? null;
     const owned = get().inventory.find((o) => o.id === ownedId);
@@ -492,10 +509,10 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       writeSlot(agentId, slot, change.wrote);
       trackSlot(agentId, change);
     }
-    return settleEquip(agentId, change, await adapter().equip(agentId, slot, ownedId));
+    return settleEquip(agentId, change, await adapter().equip(agentId, slot, ownedId, signal));
   },
 
-  async unequip(agentId, slot) {
+  async unequip(agentId, slot, signal) {
     if (get().status === 'unavailable') return { ok: false, error: UNAVAILABLE };
     const current = get().members[agentId] ?? null;
     let change: SlotChange | null = null;
@@ -504,7 +521,7 @@ export const useWorldStore = create<WorldStoreState>((set, get) => ({
       writeSlot(agentId, slot, undefined);
       trackSlot(agentId, change);
     }
-    return settleEquip(agentId, change, await adapter().unequip(agentId, slot));
+    return settleEquip(agentId, change, await adapter().unequip(agentId, slot, signal));
   },
 
   purchase(itemId, payer) {

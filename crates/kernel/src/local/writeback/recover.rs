@@ -7,9 +7,10 @@ use crate::orchestrator::git_run;
 
 #[cfg(test)]
 use super::CrashPoint;
-use super::guard::{content, exists, is_apart};
+use super::guard::{Dropped, exists, is_apart};
 use super::helpers::{
-    check_parents_live, discard_dir, io_err, is_leftover_journal_dir, join_rel, probe_rel, rel_beside, validate_journal_names,
+    check_parents_live, discard_dir, io_err, is_busy_error, is_in_the_way, is_leftover_journal_dir, join_rel, marks_to_give, probe_rel,
+    rel_beside, validate_journal_names,
 };
 use super::look::{Run, begun, cut_off};
 use super::{JournalCtx, MODE_FILE, Recovered, StepResult, TargetClass, WritebackError, Writer, half_written};
@@ -20,14 +21,15 @@ pub(crate) const UNREADABLE: &str = "unreadable journal";
 impl Writer {
     /// Explicit rollback (never called from Drop). Populates `not_restored` with any path that
     /// could not be restored or still has residual temp files (if non-empty, journal stays
-    /// `RollingBack` for `recover`).
+    /// `RollingBack` for `recover`). Returns the first error of the disk that kept something from being restored, and
+    /// the number of the first one that was not of the disk.
     pub(super) fn rollback(
         &self,
         ctx: &mut JournalCtx<'_>,
         reason: &str,
         initial_unrestored: Option<String>,
         not_restored: &mut Vec<String>,
-    ) -> Result<(), WritebackError> {
+    ) -> Result<(Option<io::Error>, Option<i32>), WritebackError> {
         if !validate_journal_names(ctx.journal) {
             return Err(WritebackError::Journal("invalid registered names in journal".into()));
         }
@@ -35,6 +37,7 @@ impl Writer {
         ctx.journal.outcome = Some(reason.to_string());
         self.write_journal_checked(ctx.jdir, ctx.journal).map_err(|e| io_err("write RollingBack", e))?;
 
+        self.refused.set(None);
         let mut run = Run::default();
         run.stuck.extend(initial_unrestored);
         for k in (0..ctx.journal.ops.len()).rev() {
@@ -44,20 +47,56 @@ impl Writer {
             });
             match done {
                 Ok(()) => {}
-                Err(e @ (WritebackError::Io { .. } | WritebackError::Journal(_))) => {
-                    let rel = ctx.journal.ops[k].path.clone();
-                    crate::logging::warn("LOCAL", "写回没能退回这个文件", serde_json::json!({ "path": rel, "error": format!("{e:?}") }));
-                    run.stuck.insert(rel);
-                }
+                Err(e @ (WritebackError::Io { .. } | WritebackError::Journal(_))) => Writer::sticks(ctx, k, e, &mut run),
                 Err(other) => return Err(other),
             }
         }
-        match self.conclude(ctx, run, true, reason) {
-            Ok(told) => not_restored.extend(told.not_restored),
-            Err(WritebackError::Elsewhere(_)) => not_restored.extend(ctx.journal.ops.iter().map(|op| op.path.clone())),
+        let (error, refused) = match self.conclude(ctx, &mut run, true, reason) {
+            Ok(told) => {
+                not_restored.extend(told.not_restored);
+                (told.error, told.refused)
+            }
+            Err(WritebackError::Elsewhere(_)) => {
+                not_restored.extend(ctx.journal.ops.iter().map(|op| op.path.clone()));
+                return Ok((None, None));
+            }
             Err(other) => return Err(other),
+        };
+        let mut last = Run { kept_from: error, ..Run::default() };
+        if let Some(WritebackError::Io { error, .. }) = run.broke {
+            last.kept_from(error);
         }
-        Ok(())
+        Ok((last.kept_from, refused))
+    }
+
+    fn sticks(ctx: &JournalCtx<'_>, k: usize, why: WritebackError, run: &mut Run) {
+        let rel = ctx.journal.ops[k].path.clone();
+        crate::logging::warn("LOCAL", "写回没能理好这个文件", serde_json::json!({ "path": rel, "error": format!("{why:?}") }));
+        run.broken(why.at(&rel));
+        run.stuck.insert(rel);
+    }
+
+    /// `done` of a recovery, for the op number `k`. Whatever is in the way of this file, or of its backup or its
+    /// folder, is told of this file and keeps nobody from seeing to the others. Only while the journal can be
+    /// written: nothing is done that is not on record.
+    fn or_stuck(ctx: &JournalCtx<'_>, k: usize, done: Result<(), WritebackError>, run: &mut Run) -> Result<(), WritebackError> {
+        match done {
+            Err(e @ WritebackError::Io { .. }) if journal::write(ctx.jdir, ctx.journal).is_ok() => {
+                Writer::sticks(ctx, k, e, run);
+                Ok(())
+            }
+            done => done,
+        }
+    }
+
+    /// [`Self::conclude`] of a recovery. An error that is not one of a file in use is told as such, once the
+    /// others are seen to.
+    fn end(&self, ctx: &mut JournalCtx<'_>, mut run: Run, reason: &str) -> Result<Recovered, WritebackError> {
+        let told = self.conclude(ctx, &mut run, false, reason)?;
+        match run.broke {
+            Some(why) if !told.not_restored.is_empty() => Err(why),
+            _ => Ok(told),
+        }
     }
 
     /// [`Self::recover_each`] with the first problem in place of what the other journals came to.
@@ -119,6 +158,7 @@ impl Writer {
             }
             Err(e) => return Err(WritebackError::Journal(format!("cannot resolve journal root: {e}"))),
         };
+        self.refused.set(None);
         let mut ctx = JournalCtx { jdir, real_root: &real_root, journal };
         let mut run = Run { found: Some(ctx.journal.state), ..Run::default() };
         // For all of them before anything is written: what is known of one depends on the state the journal was
@@ -152,10 +192,12 @@ impl Writer {
 
         // Step 1: Normalize on-disk state for every op (N1 / N2 / N3a / N3b / N4 + tmp/rtmp).
         for k in 0..ctx.journal.ops.len() {
-            self.tidy(&mut ctx, k, false, &mut run)?;
+            let done = self.tidy(&mut ctx, k, false, &mut run);
+            Writer::or_stuck(&ctx, k, done, &mut run)?;
         }
-        if !run.stuck.is_empty() {
-            return self.conclude(&mut ctx, run, false, "restored");
+        if !run.stuck.is_empty() && ctx.journal.state == JournalState::Prepared {
+            // Which way it goes is not known yet. On the way back the others do not wait for these.
+            return self.end(&mut ctx, run, "restored");
         }
 
         // Step 2: Classify every op by its forward definition.
@@ -173,10 +215,10 @@ impl Writer {
                 // Whether it can go on is not known yet: everything stays as it is until the next look.
                 let unread = ctx.journal.ops.iter().zip(&classes).filter(|(_, class)| **class == TargetClass::Unreadable);
                 run.stuck.extend(unread.map(|(op, _)| op.path.clone()));
-                return self.conclude(&mut ctx, run, false, "restored");
+                return self.end(&mut ctx, run, "restored");
             }
             if self.go_on(&mut ctx, &classes, &mut run)? {
-                return self.conclude(&mut ctx, run, false, "forward");
+                return self.end(&mut ctx, run, "forward");
             }
             run.completed.clear();
         }
@@ -186,10 +228,11 @@ impl Writer {
         journal::write(ctx.jdir, ctx.journal).map_err(|e| io_err("write RollingBack in recover", e))?;
         for k in (0..ctx.journal.ops.len()).rev() {
             if !run.stuck.contains(&ctx.journal.ops[k].path) {
-                self.take_back(&mut ctx, k, false, &mut run)?;
+                let done = self.take_back(&mut ctx, k, false, &mut run);
+                Writer::or_stuck(&ctx, k, done, &mut run)?;
             }
         }
-        self.conclude(&mut ctx, run, false, "restored")
+        self.end(&mut ctx, run, "restored")
     }
 
     /// Carries the rest of the write-back through. `false`: something of the user's came in between, and all
@@ -198,15 +241,29 @@ impl Writer {
         for (k, &class) in classes.iter().enumerate() {
             let rel = ctx.journal.ops[k].path.clone();
             if class == TargetClass::New {
-                ctx.journal.ops[k].status = OpStatus::Done;
                 // Kept until it was sure that nothing is taken back.
                 let old = Writer::beside(ctx, k, |op| &op.old);
-                self.drop_name(ctx, k, &old).map_err(|e| io_err("remove old of a written file", e))?;
+                match self.drop_name(ctx, k, &old) {
+                    Ok(_) => ctx.journal.ops[k].status = OpStatus::Done,
+                    // A program goes on writing in it, so it gets its name again, and all is taken back.
+                    Err(e) if is_busy_error(&e) => return Ok(false),
+                    Err(e) => return Err(io_err("remove old of a written file", e)),
+                }
                 continue;
             }
-            self.ensure_planned_parents(ctx, &rel)?;
+            let place = ctx.journal.ops[k].place().to_string();
+            self.ensure_planned_parents(ctx, &place)?;
             self.free_names(ctx, k)?;
-            match self.execute_op(ctx, k, Direction::Forward)? {
+            let step = match self.execute_op(ctx, k, Direction::Forward) {
+                Ok(step) => step,
+                Err(e) if matches!(&e, WritebackError::Io { error, .. } if is_in_the_way(error)) && Writer::has_residue(ctx, k) => {
+                    Writer::or_stuck(ctx, k, Err(e), run)?;
+                    return Ok(false);
+                }
+                // It goes on from here the next time, an undo as well: nothing is known that speaks against it.
+                Err(e) => return Err(e),
+            };
+            match step {
                 StepResult::Done => run.completed.push(rel),
                 StepResult::Conflict | StepResult::Busy { putback_failed: false } => return Ok(false),
                 StepResult::Busy { putback_failed: true } => {
@@ -224,7 +281,7 @@ impl Writer {
     fn note_away(&self, ctx: &mut JournalCtx<'_>, k: usize, live: bool, run: &Run) {
         let there = Writer::folder_there(ctx, k);
         let op = &ctx.journal.ops[k];
-        let target = join_rel(&ctx.journal.root, &op.path);
+        let target = join_rel(&ctx.journal.root, op.place());
         let mut here: Vec<String> = [&op.old, &op.tmp, &op.rtmp].into_iter().cloned().collect();
         here.retain(|name| there && exists(&target.with_file_name(name)));
         if here.iter().any(|name| !op.away.anew.contains(name)) {
@@ -240,13 +297,14 @@ impl Writer {
             may.old = may.old.filter(|_| !matches!(op.phase, Phase::M1 | Phase::D0));
         } else if there && state == JournalState::Prepared && op.status == OpStatus::Pending && op.dir == Direction::Forward {
             // On record after it was made, and nothing was done with it before the next record.
-            let absent = !exists(&join_rel(&ctx.journal.root, &op.path));
+            let absent = !exists(&join_rel(&ctx.journal.root, op.place()));
             may.sure = op.phase == Phase::M1 || matches!(op.phase, Phase::A1 | Phase::D0 | Phase::D1) && absent;
             // One that is there as it was has never been moved.
-            let never = op.phase == Phase::D0 && self.is_still(&join_rel(&ctx.journal.root, &op.path), &op.old_hash).is_ok_and(|same| same);
+            let never =
+                op.phase == Phase::D0 && self.is_still(&join_rel(&ctx.journal.root, op.place()), &op.old_hash).is_ok_and(|same| same);
             may.old = may.old.filter(|_| !never);
         } else if there && op.dir == Direction::Restore && op.phase == Phase::A1 {
-            may.sure = !exists(&join_rel(&ctx.journal.root, &op.path));
+            may.sure = !exists(&join_rel(&ctx.journal.root, op.place()));
         }
         // On its way out it was moved aside, in whatever state the journal is by now, and it is nowhere here. Made anew
         // from the backup it looks as if nothing had happened: so that is kept on record.
@@ -279,12 +337,15 @@ impl Writer {
             }
             return Ok(());
         }
-        if self.set_apart(ctx, k, !live).is_err() {
+        if let Err(error) = self.set_apart(ctx, k, !live) {
             // Not readable now: nothing can be said about it, so nothing is deleted.
+            if let WritebackError::Io { error, .. } = error {
+                run.kept_from(error);
+            }
             run.stuck.insert(rel);
             return Ok(());
         }
-        let target = join_rel(&ctx.journal.root, &rel);
+        let target = join_rel(&ctx.journal.root, ctx.journal.ops[k].place());
         let [old, tmp, rtmp] = Writer::names(ctx, k);
         let op = &ctx.journal.ops[k];
         let has_old = exists(&old) && !is_apart(op, &op.old);
@@ -292,7 +353,7 @@ impl Writer {
             // It got no further than the new content beside the file: the file itself was never moved.
             ctx.journal.ops[k].phase = Phase::M0;
         }
-        if !has_old && self.make_anew_if_lost(ctx, k, live, &target)? {
+        if !has_old && self.make_anew_if_lost(ctx, k, live, &target, run)? {
             return Ok(());
         }
         if has_old {
@@ -312,21 +373,23 @@ impl Writer {
                 match self.put_back(ctx, k, &old, &target) {
                     Ok(()) => {
                         put = true;
-                        if self.remove_placed(ctx, k, &old).is_err() {
+                        if let Err(error) = self.remove_placed(ctx, k, &old) {
+                            run.kept_from(error);
                             run.stuck.insert(rel.clone());
                         }
                     }
                     // T appeared concurrently -> handle as N2 / N3.
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(_) => {
+                    Err(error) => {
                         // P2: leave O in place.
+                        run.kept_from(error);
                         run.stuck.insert(rel.clone());
                         put = true;
                     }
                 }
             }
             if !put {
-                self.normalize_t_and_o(ctx, k, &target, &old)?;
+                self.normalize_t_and_o(ctx, k, &target, &old, run)?;
             }
             if !exists(&old) {
                 run.tmp_removed.push(rel_beside(&rel, &ctx.journal.ops[k].old));
@@ -365,8 +428,8 @@ impl Writer {
             let old = Writer::beside(ctx, k, |op| &op.old);
             if exists(&old) && !is_apart(&ctx.journal.ops[k], &ctx.journal.ops[k].old) {
                 // Its own file is still there: not a copy, but that one.
-                let target = join_rel(&ctx.journal.root, &rel);
-                self.swap_back(ctx, k, &target, &old)?;
+                let target = join_rel(&ctx.journal.root, ctx.journal.ops[k].place());
+                self.swap_back(ctx, k, &target, &old, run)?;
                 run.restored.push(rel);
                 return Ok(());
             }
@@ -401,7 +464,14 @@ impl Writer {
     /// RollingBack then): a file too many does no harm. What became of it is in the mark of the op.
     /// Returns whether the op has been dealt with; it has not succeeded if the target is still absent and
     /// the mark is not `Lost`.
-    fn make_anew_if_lost(&self, ctx: &mut JournalCtx<'_>, k: usize, live: bool, target: &Path) -> Result<bool, WritebackError> {
+    fn make_anew_if_lost(
+        &self,
+        ctx: &mut JournalCtx<'_>,
+        k: usize,
+        live: bool,
+        target: &Path,
+        run: &mut Run,
+    ) -> Result<bool, WritebackError> {
         if exists(target) {
             // What was being put back is there, or somebody made a new one.
             if matches!(ctx.journal.ops[k].mark, Some(Mark::PuttingBack | Mark::Lost)) {
@@ -429,7 +499,8 @@ impl Writer {
             return Ok(true);
         };
         let (mode, hash) = (ctx.journal.ops[k].old_mode.unwrap_or(MODE_FILE), ctx.journal.ops[k].old_hash.clone());
-        self.stage_image(ctx, k, &image, &rtmp, None, mode, hash.as_deref())?;
+        let marks = marks_to_give(&ctx.journal.ops[k].traits, Direction::Restore, None, Some(mode));
+        self.stage_image(ctx, k, &image, &rtmp, marks, mode, hash.as_deref())?;
         self.fire_place(k, target);
         let placed = self.place_no_clobber(ctx, k, &rtmp, target);
         // Only a rename that succeeded has taken it away. What stays is seen before the journal is closed.
@@ -438,13 +509,20 @@ impl Writer {
             Ok(()) => crate::logging::warn("LOCAL", "文件不见了，已从备份恢复", fields),
             // Somebody made one meanwhile: that is the user's version.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => ctx.journal.ops[k].mark = None,
-            Err(_) => {}
+            Err(e) => run.kept_from(e),
         }
         Ok(true)
     }
 
     /// Something is at the target, and something under the name O.
-    fn normalize_t_and_o(&self, ctx: &mut JournalCtx<'_>, k: usize, target: &Path, old: &Path) -> Result<(), WritebackError> {
+    fn normalize_t_and_o(
+        &self,
+        ctx: &mut JournalCtx<'_>,
+        k: usize,
+        target: &Path,
+        old: &Path,
+        run: &mut Run,
+    ) -> Result<(), WritebackError> {
         let op = &ctx.journal.ops[k];
         // While T cannot be read nobody knows whose it is: O stays where it is until then.
         if !same_file::is_same_file(target, old).unwrap_or(false) {
@@ -458,7 +536,7 @@ impl Writer {
             let ours = if op.dir == Direction::Forward { &op.new_hash } else { &op.old_hash };
             if !known && ours.is_some() && self.is_still(target, ours).map_err(|e| io_err("read target in recover", e))? {
                 // N3a: T == what we placed, O == user's version -> follow M5/M6 to restore O to T.
-                return self.swap_back(ctx, k, target, old);
+                return self.swap_back(ctx, k, target, old, run);
             }
         }
         // P1 N3b special case: O and T are the same file (M6/D3 crashed after hard_link, before removing O).
@@ -468,25 +546,31 @@ impl Writer {
     }
 
     /// N3a: takes what we placed at the target away again, and gives the file under the name O its own name.
-    fn swap_back(&self, ctx: &mut JournalCtx<'_>, k: usize, target: &Path, old: &Path) -> Result<(), WritebackError> {
+    fn swap_back(&self, ctx: &mut JournalCtx<'_>, k: usize, target: &Path, old: &Path, run: &mut Run) -> Result<(), WritebackError> {
         self.free_names(ctx, k)?;
         let [_, tmp, rtmp] = Writer::names(ctx, k);
         let aside = if ctx.journal.ops[k].dir == Direction::Forward { rtmp } else { tmp };
         self.remove_registered_file(ctx, k, &aside)?;
         self.move_aside(ctx, k, target, &aside).map_err(|e| io_err("N3a move T aside", e))?;
-        let hash = content(&aside).map_err(|e| io_err("N3a verify m5", e))?;
         let op = &ctx.journal.ops[k];
-        if hash.is_some() && (hash == op.new_hash || op.dir == Direction::Restore && hash == op.old_hash) {
-            self.remove_registered_file(ctx, k, &aside)?;
+        let restored = if op.dir == Direction::Restore { op.old_hash.clone() } else { None };
+        let (dropped, still_open) = match self.drop_if(ctx, k, &aside, &[&op.new_hash.clone(), &restored], false) {
+            Ok(dropped) => (dropped, None),
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => (Dropped::Changed, None),
+            // It is ours, but not to be removed now. The user's file goes first; then this is told.
+            Err(e) if is_busy_error(&e) => (Dropped::Stays, Some(e)),
+            Err(e) => return Err(io_err("N3a remove m5", e)),
+        };
+        if matches!(dropped, Dropped::Gone | Dropped::Stays) {
             match self.place_no_clobber(ctx, k, old, target) {
                 Ok(()) => self.remove_placed(ctx, k, old).map_err(|e| io_err("N3a remove old link", e))?,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     self.drop_name(ctx, k, old).map_err(|e| io_err("N3a remove old", e))?;
                 }
                 // Seen before the journal is closed.
-                Err(_) => {}
+                Err(e) => run.kept_from(e),
             }
-            return Ok(());
+            return still_open.map_or(Ok(()), |e| Err(io_err("N3a remove m5", e)));
         }
         // T changed before N3a moved it aside: put it back, rescue O.
         match self.place_no_clobber(ctx, k, &aside, target) {

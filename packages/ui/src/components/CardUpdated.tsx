@@ -5,10 +5,13 @@ import type { FolderAnswer } from '../utils/localFolderProject';
 import { sameLineup } from './Lineup';
 
 type Routes = NonNullable<PlanCardShown['routes']>;
-export type Told = { key?: string; shown?: string; routes?: Routes };
+type Limits = PlanCardShown['limits'];
+export type Told = { key?: string; shown?: string; routes?: Routes; limits?: Limits };
 export interface News {
   /** What the card shows: while the kernel is asked again, what it said last. */
   routes?: Routes;
+  /** Position limits from `PlanCardShown.limits`: kept while re-fetching, cleared when the kernel answers `null` or empty. */
+  limits?: Limits;
   /** The card told something else before, without the user choosing anything on it: the tasks that go another way. */
   changed?: string[];
 }
@@ -41,11 +44,15 @@ function createTold() {
   };
 }
 
-export function useCardNews(key: string | undefined, { shown, routes }: FolderAnswer): News {
+export function useCardNews(key: string | undefined, { shown, routes, limits }: FolderAnswer): News {
   const [card] = useState(createTold);
   const last = useSyncExternalStore(card.subscribe, card.get, card.get);
-  useEffect(() => card.tell({ key, shown, routes }), [card, key, shown, routes]);
-  return { routes: routes ?? last.told?.routes, changed: last.changed };
+  useEffect(() => card.tell({ key, shown, routes, limits }), [card, key, shown, routes, limits]);
+  return {
+    routes: routes ?? last.told?.routes,
+    limits: limits !== undefined ? limits : last.told?.limits,
+    changed: last.changed,
+  };
 }
 
 /** Says that the card is not the one the user has read. */

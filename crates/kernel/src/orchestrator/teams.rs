@@ -6,7 +6,10 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::graph::{self, GraphOptions};
+use super::lineup::{Crew, Positions};
 use super::managed::supports_workspace_role;
+use crate::error::{ApiError, ApiResult};
+use crate::org::effective::Way;
 use crate::server::Shared;
 use crate::{repo, util};
 
@@ -20,7 +23,11 @@ fn stamp(value: &Value) -> String {
 
 /// `TeamContext`.
 pub struct Context {
+    /// Of all who are ready, whatever their positions say: a template gives a task as the user does who names somebody,
+    /// and a member who is not to be suggested can still be named ([`team_shown`]).
     pub dispatch: Value,
+    /// What positions say to the members.
+    pub crew: Crew,
     pub tasks: Vec<Value>,
     pub checks: Vec<String>,
     pub reviewer: String,
@@ -30,7 +37,21 @@ pub struct Context {
 
 /// `previewDispatch` (profiles come from project insights, computed in `insights.rs`).
 pub fn preview_dispatch(context: &[String], tasks: &[Value], agents: &[Value], profiles: &[Value]) -> Value {
-    let mut candidates: Vec<String> = agents
+    advised(context, tasks, agents, profiles, &|_, _| None)
+}
+
+const ALL_BARRED: &str = "有空闲的成员，但按组织架构都不能推荐给这个任务。";
+
+/// `preview_dispatch` without the members `against` names a reason for, task by task: a hint tells them and it in
+/// `refused`, which is there only when somebody is on it.
+fn advised(
+    context: &[String],
+    tasks: &[Value],
+    agents: &[Value],
+    profiles: &[Value],
+    against: &dyn Fn(&Value, &str) -> Option<String>,
+) -> Value {
+    let mut ready: Vec<String> = agents
         .iter()
         .filter(|a| {
             a["isSupervisor"] != true
@@ -44,11 +65,19 @@ pub fn preview_dispatch(context: &[String], tasks: &[Value], agents: &[Value], p
         })
         .map(|a| s(a, "id").to_string())
         .collect();
-    candidates.sort();
-    candidates.dedup();
+    ready.sort();
+    ready.dedup();
     let hints: Vec<Value> = tasks
         .iter()
         .map(|task| {
+            let mut candidates: Vec<&String> = Vec::new();
+            let mut refused: Vec<Value> = Vec::new();
+            for member in &ready {
+                match against(task, member) {
+                    Some(why) => refused.push(json!({"member": member, "message": why})),
+                    None => candidates.push(member),
+                }
+            }
             let mut samples: Vec<&Value> =
                 profiles.iter().filter(|p| p["role"] == task["role"] && candidates.iter().any(|c| p["member"] == c.as_str())).collect();
             let rate = |p: &Value| p["first"].as_f64().unwrap_or(0.0) / p["tasks"].as_f64().unwrap_or(1.0);
@@ -63,6 +92,9 @@ pub fn preview_dispatch(context: &[String], tasks: &[Value], agents: &[Value], p
             row.insert("taskId".into(), task["id"].clone());
             row.insert("candidates".into(), json!(candidates));
             row.insert("samples".into(), json!(samples));
+            if !refused.is_empty() {
+                row.insert("refused".into(), json!(refused));
+            }
             let reason = |mut row: Map<String, Value>, r: &str| {
                 row.insert("reason".into(), json!(r));
                 Value::Object(row)
@@ -71,7 +103,7 @@ pub fn preview_dispatch(context: &[String], tasks: &[Value], agents: &[Value], p
                 return reason(row, "任务未标注角色，不跨角色推断。");
             }
             if candidates.is_empty() {
-                return reason(row, "没有空闲且额度可用的工作区 CLI。");
+                return reason(row, if ready.is_empty() { "没有空闲且额度可用的工作区 CLI。" } else { ALL_BARRED });
             }
             let enough: Vec<&&Value> = samples.iter().filter(|p| p["tasks"].as_i64().unwrap_or(0) >= 5).collect();
             let Some(best) = enough.first() else { return reason(row, "样本不足：没有可用成员达到同角色 5 项任务。") };
@@ -138,15 +170,33 @@ pub fn resolve(preview: &Value, request: &Value) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-/// `dispatchPreview` of orchestrator.ts.
+/// `dispatchPreview` of orchestrator.ts: what is advised, of those whose position lets them be suggested (P6) and take
+/// the task.
 pub async fn preview(state: &Shared, session_id: &str, plan_id: &str) -> Result<Value, String> {
-    let (sid, pid) = (session_id.to_string(), plan_id.to_string());
-    let (session, card, sessions, runs) = state
+    let Ready { context, tasks, agents, profiles, crew } = ready(state, session_id, plan_id).await?;
+    Ok(advised(&context, &tasks, &agents, &profiles, &|task, member| crew.against_member(task, member, Way::Advice)))
+}
+
+/// What a preview of a waiting plan is made from.
+struct Ready {
+    context: Vec<String>,
+    tasks: Vec<Value>,
+    /// Who is not at work, without the supervisor.
+    agents: Vec<Value>,
+    profiles: Vec<Value>,
+    crew: Crew,
+}
+
+async fn ready(state: &Shared, session_id: &str, plan_id: &str) -> Result<Ready, String> {
+    let (st, sid, pid) = (state.clone(), session_id.to_string(), plan_id.to_string());
+    let (session, card, sessions, runs, crew) = state
         .db
         .call(move |conn| {
             let session = repo::get_session(conn, &sid)?;
             let card = super::store::plan_card(conn, &sid, &pid, None)?;
-            Ok((session, card, repo::list_sessions(conn)?, repo::list_managed_runs(conn, None)?))
+            let supervisor = session.as_ref().map(|found| s(found, "supervisorAgentId")).unwrap_or_default();
+            let crew = Crew::read(&st, conn, supervisor, None, None, Positions::now(conn, &[]))?;
+            Ok((session, card, repo::list_sessions(conn)?, repo::list_managed_runs(conn, None)?, crew))
         })
         .await
         .map_err(|e| e.message)?;
@@ -174,12 +224,13 @@ pub async fn preview(state: &Shared, session_id: &str, plan_id: &str) -> Result<
     };
     let context =
         vec![session_id.to_string(), workspace.to_string(), s(&card, "id").to_string(), plan_id.to_string(), revision, supervisor];
-    Ok(preview_dispatch(&context, &tasks, &agents, &profiles))
+    Ok(Ready { context, tasks, agents, profiles, crew })
 }
 
 /// `teamContext`.
 pub async fn context(state: &Shared, session_id: &str, plan_id: &str) -> Result<Context, String> {
-    let dispatch = preview(state, session_id, plan_id).await?;
+    let ready = ready(state, session_id, plan_id).await?;
+    let dispatch = preview_dispatch(&ready.context, &ready.tasks, &ready.agents, &ready.profiles);
     let (sid, pid) = (session_id.to_string(), plan_id.to_string());
     let (session, card, policy) = state
         .db
@@ -207,6 +258,7 @@ pub async fn context(state: &Shared, session_id: &str, plan_id: &str) -> Result<
     )?;
     Ok(Context {
         dispatch,
+        crew: ready.crew,
         tasks,
         checks: policy["approvedVerificationChecksByWorkspace"][workspace]
             .as_array()
@@ -222,7 +274,11 @@ const ROLES: [&str; 5] = ["implement", "docs", "design", "verify", "other"];
 
 /// `teamCatalog`.
 pub fn catalog(ctx: &Context) -> Value {
-    let candidates: Vec<Value> = ctx.dispatch["hints"][0]["candidates"].as_array().cloned().unwrap_or_default();
+    let mut candidates: Vec<Value> = ctx.dispatch["hints"][0]["candidates"].as_array().cloned().unwrap_or_default();
+    // Those first whom positions let take every task: a ready-made template would only be refused with the others.
+    let kept_from =
+        |id: &Value| ctx.tasks.iter().any(|t| ctx.crew.against_member(t, id.as_str().unwrap_or_default(), Way::Named).is_some());
+    candidates.sort_by_key(kept_from);
     let builtins: Vec<Value> = [("solo", "单人快速修复"), ("pair", "双成员评审"), ("parallel", "多成员并行开发")]
         .iter()
         .map(|(mode, name)| {
@@ -326,7 +382,21 @@ pub fn parse(value: &Value) -> Result<Value, String> {
         "acceptance": {"independent": true, "checks": checks}}))
 }
 
-/// `previewTeam`.
+/// [`preview_team`] for the user. Refused as the approval of the same template is (`shown::check_plan`): by the same
+/// question, about every task at once, each given to its member by name.
+pub fn team_shown(ctx: &Context, value: &Value) -> ApiResult<Value> {
+    let preview = preview_team(ctx, value).map_err(|m| ApiError::new(axum::http::StatusCode::BAD_REQUEST, m, None))?;
+    let given = |a: &Value| (s(a, "taskId").to_string(), a["member"].clone());
+    let locks: Map<String, Value> = preview["assignments"].as_array().into_iter().flatten().map(given).collect();
+    let limits = ctx.crew.named(locks.keys().map(String::as_str)).limits(&ctx.tasks, &locks);
+    if limits.is_empty() {
+        return Ok(preview);
+    }
+    let why = format!("这个模板现在用不了。{}", limits.message(&ctx.tasks));
+    Err(ApiError::conflict(why, Some(limits.code())).with("refusals", limits.refused))
+}
+
+/// `previewTeam`. What positions say to it is for [`team_shown`] and, at the approval, for the plan as a whole.
 pub fn preview_team(ctx: &Context, value: &Value) -> Result<Value, String> {
     let template = parse(value)?;
     let members = template["members"].as_array().cloned().unwrap_or_default();
@@ -375,7 +445,9 @@ pub fn preview_team(ctx: &Context, value: &Value) -> Result<Value, String> {
         used.push((member.clone(), n + 1));
         let sample =
             hint["samples"].as_array().and_then(|x| x.iter().find(|p| p["member"] == member.as_str() && p["role"] == role)).cloned();
-        let recommended = sample.as_ref().is_some_and(|p| p["tasks"].as_i64().unwrap_or(0) >= 5) && hint["suggested"] == member.as_str();
+        let recommended = sample.as_ref().is_some_and(|p| p["tasks"].as_i64().unwrap_or(0) >= 5)
+            && hint["suggested"] == member.as_str()
+            && ctx.crew.against_member(task, &member, Way::Advice).is_none();
         assignments.push(json!({"taskId": task["id"], "member": member, "role": role,
             "first": sample.as_ref().map_or(json!(0), |p| p["first"].clone()), "tasks": sample.as_ref().map_or(json!(0), |p| p["tasks"].clone()), "recommended": recommended}));
     }
@@ -425,7 +497,15 @@ mod tests {
         let tasks = vec![json!({"id": "core", "role": "implement"}), json!({"id": "docs", "role": "docs", "dependsOn": ["core"]})];
         let agents = vec![json!({"id": "codex", "installed": true, "kind": "cli", "status": "IDLE", "executablePath": "/bin/codex"})];
         let dispatch = preview_dispatch(&["s".into()], &tasks, &agents, &[]);
-        Context { dispatch, tasks, checks: vec!["test".into()], reviewer: "claude".into(), review_ready: true, concurrency: 3 }
+        Context {
+            dispatch,
+            crew: Crew::default(),
+            tasks,
+            checks: vec!["test".into()],
+            reviewer: "claude".into(),
+            review_ready: true,
+            concurrency: 3,
+        }
     }
 
     #[test]
@@ -475,6 +555,7 @@ mod tests {
             let dispatch = preview_dispatch(&["session".into(), "repo".into(), "card".into(), "0".into()], &tasks, &agents, &[sample]);
             Context {
                 dispatch,
+                crew: Crew::default(),
                 tasks: tasks.clone(),
                 checks: vec!["test".into(), "typecheck".into(), "build".into()],
                 reviewer: "claude".into(),
@@ -629,6 +710,7 @@ mod tests {
             let dispatch = preview_dispatch(&["session".into(), "repo".into(), "card".into(), "0".into()], &tasks, &agents, &[sample]);
             Context {
                 dispatch,
+                crew: Crew::default(),
                 tasks: tasks.clone(),
                 checks: vec!["test".into(), "typecheck".into(), "build".into()],
                 reviewer: "claude".into(),

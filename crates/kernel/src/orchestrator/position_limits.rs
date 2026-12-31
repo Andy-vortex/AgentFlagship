@@ -14,6 +14,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::adjustment::{affected, can_resume_with};
+use super::carry_on;
 use super::git_run::{Answers, GitError, RunIntegration, Staged, normalize_scope, outside};
 use super::lineup::{self, Crew, told_unread};
 use super::managed::{RunRef, attempt_limit, emit_thread, update_thread};
@@ -201,6 +202,7 @@ fn against(applied: &Applied, task: &Value, member: (&str, &str), files: &[Strin
 
 /// Collects a delivery that passed its check, held to what the task and the position of its member allow. `Err`: why
 /// not. Then nothing of it is in the candidate, and the member's folder stays.
+#[allow(clippy::too_many_arguments)]
 pub async fn stage(
     state: &Shared,
     run_ref: &RunRef,
@@ -209,10 +211,20 @@ pub async fn stage(
     receipt: &Value,
     integration: &RunIntegration,
     ctx: &Context,
+    going_on: bool,
 ) -> Result<Staged, String> {
     let blobs = super::readback::take_blobs(&job.thread_id);
     let member = (s(&job.agent, "id"), s(&job.agent, "displayName"));
     let (rid, id) = (run_ref.lock().await.run_id.clone(), member.0.to_string());
+    let record_refused = async |error: &GitError| {
+        if going_on {
+            let why = carry_on::why_refused(integration, error).await;
+            let mut run = run_ref.lock().await;
+            if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id) {
+                a[carry_on::REFUSED] = json!(why);
+            }
+        }
+    };
     let why = match state.db.call(move |conn| applied(conn, &rid, &id)).await {
         Err(e) => format!("{}成员交回的改动没有收下。", told_unread(&e)),
         Ok(applied) => {
@@ -221,12 +233,18 @@ pub async fn stage(
                 Ok(staged) => return Ok(staged),
                 Err(error) => error,
             };
-            let GitError::OutOfScope { files, .. } = &error else { return Err(error.to_string()) };
+            let GitError::OutOfScope { files, .. } = &error else {
+                record_refused(&error).await;
+                return Err(error.to_string());
+            };
             // The check stops at the first place where it finds some. The receipt knows of the others.
             let told = receipt["files"].as_array().into_iter().flatten().filter_map(|f| f["path"].as_str().map(str::to_string));
             let all: Vec<String> = files.iter().cloned().chain(told).collect();
             let all = outside(&all, normalize_scope(scope.as_deref()).ok().flatten().as_deref());
-            let Some((files, why)) = against(&applied, &job.task, member, &all) else { return Err(error.to_string()) };
+            let Some((files, why)) = against(&applied, &job.task, member, &all) else {
+                record_refused(&error).await;
+                return Err(error.to_string());
+            };
             format!("成员改了职位不许改的文件，没有收下：{}。{why}", named(&files))
         }
     };

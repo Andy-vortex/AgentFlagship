@@ -5,14 +5,14 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { LayoutGrid, LocateFixed, Shirt, ShoppingBag } from 'lucide-react';
 import { getCliTheme } from '../utils/cliTheme';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { asleepInPicture } from './scene/acts.ts';
 import { ZONE_IDS, createOfficePlanner, zoneBounds, type ZoneId } from './logic/officePlan.ts';
-import type { CameraCommand, CameraMove } from './logic/cameraControl.ts';
 import { keyIsForSomethingElse, shortcutFor, zoneLockedNote, type ShortcutAction } from './logic/shortcuts.ts';
 import { levelOverride, officeWorldOf } from './logic/officeWorld.ts';
 import { facilitiesOverride } from './logic/facilities.ts';
 import { habitOf } from './logic/habits.ts';
 import { deskSeat } from './logic/layout.ts';
-import { SLEEPING_ACTS, loopsNow } from './logic/routine.ts';
+import { loopsNow } from './logic/routine.ts';
 import {
   TOOLBAR_COMPACT_ACTIONS_WIDTH,
   TOOLBAR_DEFAULT_METRICS,
@@ -30,19 +30,22 @@ import {
 import { lightAt, skyAt } from './logic/lighting.ts';
 import { decorLight, decorOverride, officeDecorOf } from './logic/decor.ts';
 import { activePieces, drawnModel } from './logic/furniture.ts';
-import { memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
+import { roomForWheels } from './logic/wheelRoom.ts';
+import { isHalted, memberZoneOf, screenToneFor, type OfficeMember } from './logic/members.ts';
 import { BENCH_CHANGE_EVENT, benchOverride, demoTeam, teamOverride } from './logic/demoTeam.ts';
-import { initialQuality, nextQuality, qualityOverride, type Quality } from './logic/quality.ts';
+import { cheaperQuality, dearerQuality, initialQuality, isSimplest, nextQuality, qualityOverride, type Quality } from './logic/quality.ts';
 import type { Rect, TagInput } from './logic/tags.ts';
 import { useOfficeData } from './hooks/useOfficeData';
 import { useOfficePositions } from './hooks/useOfficePositions';
-import { rereadDemoLooks, useDeskGear, useMemberProfiles } from './hooks/useMemberProfile';
+import { rereadDemoLooks, setLookPreview, useAids, useDeskGear, useMemberProfiles, useTryingGear, useWheeled } from './hooks/useMemberProfile';
 import { usePets } from './hooks/usePets';
+import { usePetTour, type PetTour } from './hooks/usePetTour.ts';
 import { petLovers, petLoversOverride } from './logic/petLovers.ts';
 import { PET_REGISTRY, petsMayMove } from './logic/pets.ts';
 import { strokePet } from './logic/petStroke.ts';
 import { PetKeys, type PetKeysHandle } from './ui/PetKeys';
 import type { PetAnchor, PetsProps } from './scene/Pets';
+import { dressingLook, useCameraOrder, useCameraOrders } from './hooks/useCameraOrders.ts';
 import { useRoomDecor } from './hooks/useRoomDecor';
 import { useWorldLooks } from './hooks/useWorldLooks';
 import { useArrangement } from './hooks/useArrangement';
@@ -60,13 +63,16 @@ import { SceneErrorBoundary } from './ui/ErrorBoundary';
 import { ShortcutHelp } from './ui/ShortcutHelp';
 // Shop and wardrobe (block B15).
 import { WardrobePanel } from './ui/WardrobePanel';
+import { OutfitNotice } from './ui/OutfitNotice';
+import { dressingWork, type DressingWork } from './logic/wardrobe.ts';
 import { ShopPanel } from '../components/world/ShopPanel';
-import { closeShop, openShop, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
+import { closeShop, openShop, tellEquipFailure, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
 import { ROOM_BESIDE_WIDE, SHOP_WIDE } from '../components/world/shopFilter.ts';
 import { useWorldStore } from '../world/store.ts';
 import { useCompanyFurniture } from './hooks/useCompanyFurniture';
 import { useLayoutUpkeep } from './hooks/useLayoutUpkeep';
 import { LayoutNotice } from './ui/LayoutNotice';
+import { usePlaceCamera, usePlacePreview } from './hooks/usePlacePreview';
 import { useCelebration } from './hooks/useCelebration';
 import { useWidth } from './hooks/useWidth';
 import { useIdleMotion } from './hooks/useIdleMotion';
@@ -95,6 +101,8 @@ function shopMakesRoom(viewWidth: number): 'closed' | 'narrow' | null {
   useShopEntry.setState({ wide: false });
   return 'narrow';
 }
+
+const NOBODY: ReadonlySet<string> = new Set();
 
 const OfficeCanvas = lazy(() => import('./scene/OfficeCanvas'));
 
@@ -143,6 +151,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const tagsRef = useRef<TagLayerHandle>(null);
   const petKeysRef = useRef<PetKeysHandle>(null);
   const petAnchorsRef = useRef<readonly PetAnchor[]>([]);
+  const petTourRef = useRef<PetTour | null>(null);
   const roomBoundsReaderRef = useRef<(() => Rect | null) | null>(null);
   const coinsRef = useRef<CoinFloatHandle>(null); // payday coins over heads (B16)
   const openerRef = useRef<HTMLElement | null>(null);
@@ -152,8 +161,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [arranging, setArranging] = useState(false);
-  const [resetToken, setResetToken] = useState(0);
   const [pokes, setPokes] = useState(0);
+  // Everything that sends the camera somewhere goes through this: whoever asked last has it.
+  const cameraOrders = useCameraOrders();
+  const { turns, command: cameraCommand, resetToken, moveCamera, goHome, lookAt } = cameraOrders;
   // Shop and wardrobe (B15): only with a ready world; at most one panel at a time.
   const worldReady = useWorldStore(s => s.status === 'ready');
   const shopOpen = useShopEntry(s => s.shopOpen) && worldReady;
@@ -183,10 +194,13 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     observer.observe(bar);
     return () => observer.disconnect();
   }, []);
-  const [quality, setQuality] = useState<Quality>(() => initialQuality({
+  // The quality this device begins with, and the one it is at.
+  const [best, setBest] = useState<Quality>(() => qualityOverride(window, window.devicePixelRatio || 1) ?? initialQuality({
     devicePixelRatio: window.devicePixelRatio || 1,
     hardwareConcurrency: navigator.hardwareConcurrency,
   }));
+  const [quality, setQuality] = useState(best);
+  const lively = !isSimplest(quality);
 
   // The office grows with the room expansions the treasury bought (logic/officeWorld.ts); the screenshot
   // driver may fix the level with window.__AO_OFFICE3D_LEVEL__. Seats follow positions (logic/positions.ts).
@@ -202,46 +216,64 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const layout = useMemo(() => planner(officeWorld, members, seats), [planner, officeWorld, members, seats]);
   const shown = useMemo(() => members.filter(m => layout.spots.has(m.id)), [members, layout]);
 
-  const people = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
+  const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
+  const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
+  const standing = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
+    .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
+  // 「看看摆哪」 in the shop: the piece where it would stand, in the picture only. Nobody in a wheelchair makes room for a look.
+  const { spot: placing, turn: placeTurn, control: placeControl } = usePlacePreview(arrangement, furniture.rows, layout.plan, turns);
+  const pieces = useMemo(() => (placing ? [...standing, ...placing.pieces] : standing), [standing, placing]);
+  const floorThings = useMemo(() => standing.filter(p => p.at.y < 0.05).map(p => ({ x: p.at.x, z: p.at.z })), [standing]);
+
+  const seated = useMemo<ScenePerson[]>(() => shown.flatMap(m => {
     const profile = profiles.get(m.id);
     const spot = layout.spots.get(m.id);
-    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk' }] : [];
+    return profile && spot ? [{ id: m.id, model: profile.characterModel, spot, working: m.activity === 'working' && spot.kind === 'desk', ...(isHalted(m.activity) ? { halted: true } : {}), ...(m.activity === 'offline' ? { away: true } : {}) }] : [];
   }), [shown, profiles, layout]);
+  // Wheelchairs need more floor than the plan gives somebody standing or on the sofa (logic/wheelRoom.ts).
+  const wheeled = useWheeled(ids);
+  const aids = useAids(ids);
+  const wheels = useMemo(() => roomForWheels(seated, wheeled, layout.plan, floorThings), [seated, wheeled, layout.plan, floorThings]);
+  // Their seat is their own: no small gesture takes them off it, and no chair rolls back for them.
+  const people = useMemo(() => (wheeled.size > 0 ? seated.map(p => (wheeled.has(p.id) ? { ...p, spot: wheels.spots.get(p.id) ?? p.spot, seatFixed: true } : p)) : seated), [seated, wheeled, wheels]);
+  const takenKey = JSON.stringify(wheels.taken);
+  const taken = useMemo(() => JSON.parse(takenKey) as Array<{ x: number; z: number }>, [takenKey]);
 
   // The little habit of each member (block U8): from their profile, otherwise fixed by the id.
   const worldMembers = useWorldStore(s => s.members);
   const habits = useMemo(() => new Map(shown.map(m => [m.id, habitOf(m.id, demo ? null : worldMembers[m.id]?.habit)])), [shown, worldMembers, demo]);
   const ownDesks = useMemo(() => new Map(layout.desks.map(d => [d.memberId, deskSeat(d, layout.plan)])), [layout]);
 
-  // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step (no shadows).
+  // Idle walks of resting people (B5); off with reduced motion, a hidden view or the lowest quality step.
   const petsOut = usePetsOut();
-  const { people: scenePeople, doorOpen } = useIdleMotion(people, members, layout.plan, {
-    enabled: !reducedMotion && visible && quality.shadowMapSize > 0, habits, desks: ownDesks, pets: petsOut,
+  const { people: scenePeople, doorOpen, chairsBack } = useIdleMotion(people, members, layout.plan, {
+    enabled: !reducedMotion && visible && lively, habits, desks: ownDesks, pets: petsOut, aids,
   });
-  // The looping ones (running, playing, nodding along, the swing) wake the animations once when they begin.
+  // The looping ones (running, playing, nodding along, the swing) count as a change when they begin.
   const loops = loopsNow(scenePeople, layout.plan);
   // Who carries a folder over now (block WU6b): their name tag says so instead of 歇着, without the lunch Zz.
   const carrying = useMemo(() => new Set(scenePeople.filter(p => p.carrying).map(p => p.id)), [scenePeople]);
 
-  // Who is asleep in the picture: the Zz over the name tag is theirs alone.
-  const asleep = useMemo(() => new Set(scenePeople.filter(p => p.act && SLEEPING_ACTS.has(p.act)).map(p => p.id)), [scenePeople]);
+  // Who is asleep in the picture: the Zz over the name tag is theirs alone. The scene says who of them is up right now.
+  const [stirring, setStirring] = useState<ReadonlySet<string>>(NOBODY);
 
   const desks = useMemo<DeskView[]>(() => layout.desks.map(d => {
     const m = members.find(x => x.id === d.memberId);
     const profile = profiles.get(d.memberId);
     return {
       ...d,
+      ownSeat: wheeled.has(d.memberId),
+      chairBack: chairsBack.includes(d.memberId),
       screen: m ? screenToneFor(m) : 'off',
       color: getCliTheme(`${d.memberId} ${profile?.toolName ?? ''}`).brandColor,
     };
-  }), [layout, members, profiles]);
+  }), [layout, members, profiles, chairsBack, wheeled]);
 
-  const furniture = useCompanyFurniture(arrangement.placements, layout.plan);
   // The members' own chairs, screens and desks (block U12c); the office's own for everybody when the picture is slow.
   const ownGear = useDeskGear();
-  const gear = quality.shadowMapSize > 0 ? ownGear : undefined;
+  const gear = lively ? ownGear : undefined;
   // The company's pets (block U9): lying in their baskets with reduced motion or at the lowest quality step.
-  const petsMove = petsMayMove({ reducedMotion, visible, shadows: quality.shadowMapSize > 0 });
+  const petsMove = petsMayMove({ reducedMotion, visible, lively });
   const petFriends = useMemo(() => petLoversOverride(window) ?? petLovers(ids, habits), [ids, habits]);
   const petsNow = usePets(layout.plan, furniture.rows, scenePeople, petsMove, petFriends);
   const [hoveredPet, setHoveredPet] = useState<string | null>(null);
@@ -250,18 +282,16 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     onAnchors: list => {
       petAnchorsRef.current = list;
       petKeysRef.current?.place(list);
+      petTourRef.current?.look(list, !petsMove);
     },
   }), [petsNow, petsMove, scenePeople, petFriends]);
-  const upkeep = useLayoutUpkeep(arrangement, furniture.rows, layout.plan);
-  const pieces = useMemo(() => [...activePieces(arrangement.pieces, layout.plan)
-    .map(p => ({ id: p.piece.id, model: drawnModel(p.piece.model), at: p.at, scale: p.piece.scale })), ...furniture.pieces], [arrangement.pieces, layout.plan, furniture.pieces]);
   // What is put up in the room: the kernel's choice (hooks/useRoomDecor.ts); the screenshot driver may set
   // window.__AO_OFFICE3D_DECOR__ instead.
   const roomDecor = useRoomDecor();
   const [decorChoice, setDecorChoice] = useState(() => decorOverride(typeof window === 'undefined' ? undefined : window));
   const decor = useMemo(() => officeDecorOf(decorChoice ?? roomDecor), [decorChoice, roomDecor]);
   useEffect(() => {
-    if (!benchOverride(window)) return;
+    if (!benchOverride(window) && !qualityOverride(window, 1)) return;
     const reread = () => {
       setDecorChoice(decorOverride(window));
       rereadDemoLooks();
@@ -273,10 +303,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const lightingMode = arrangement.config.lightingMode;
   const light = useMemo(() => decorLight(lightAt(minutes, lightingMode, dark ? 'dark' : 'light'), lightingMode, decor.light), [minutes, lightingMode, dark, decor]);
   const sky = useMemo(() => skyAt(minutes), [minutes]);
-  const arrangeNow = useCallback(() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(true); }, []);
+  const arrangeNow = useCallback(() => { lookAt(''); setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(true); }, [lookAt]);
   const waitingCount = members.filter(m => m.activity === 'waitingUser').length;
 
-  // Any change of what people do, of the room or a touch of the user wakes the looping animations for a while.
+  // Any change of what people do, of the room or a touch of the user: the loops run a little faster for a while (logic/framePace.ts).
   const activityToken = [
     members.map(m => `${m.id}:${m.activity}:${m.phase ?? ''}:${m.line ?? ''}`).join('|'),
     pieces.map(p => `${p.id}@${p.at.x},${p.at.z}`).join('|'),
@@ -291,29 +321,52 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
 
   const openCard = useCallback((id: string, opener?: HTMLElement) => {
     openerRef.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    lookAt(`card ${id}`);
     setArranging(false);
     closeShop();
     setWardrobeId(null);
     setSelectedId(id);
-  }, []);
+  }, [lookAt]);
 
   const closeCard = useCallback(() => {
+    lookAt('');
     setSelectedId(null);
     const opener = openerRef.current;
     openerRef.current = null;
     if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     else rootRef.current?.querySelector<HTMLElement>('[data-testid="office3d-member-key"]')?.focus({ preventScroll: true });
-  }, []);
+  }, [lookAt]);
 
   // Like the shop: only with a ready world (a world that becomes unavailable closes it, review fix 9).
   const wardrobeMember = worldReady && wardrobeId && shown.some(m => m.id === wardrobeId) ? wardrobeId : null;
+  // Who comes to the mirror: whoever tries on or changes clothes. A chair, screens or a desk are seen where they stand.
+  const [gearPage, setGearPage] = useState(false);
+  const tryingGear = useTryingGear(wardrobeMember ?? tryMember);
+  const mirrorId = tryingGear || (wardrobeMember && gearPage) ? null : wardrobeMember ?? tryMember;
+  const cameraOrder = useCameraOrder(cameraOrders, openId ? `card ${openId}` : wardrobeMember ? dressingLook('wardrobe', wardrobeMember, !mirrorId) : tryMember ? dressingLook('try', tryMember, !mirrorId) : '');
+  // Whoever tries something on stands there awake.
+  const asleep = useMemo(() => new Set(scenePeople.filter(p => p.id !== mirrorId && asleepInPicture(p, p.spot.pose, stirring.has(p.id))).map(p => p.id)), [scenePeople, stirring, mirrorId]);
+  // Work that comes in while they are being dressed is said in the panel; they go back to it when it closes.
+  const [dressing, setDressing] = useState<DressingWork>({ memberId: null, working: false, came: false });
+  const dressingNow = dressingWork(dressing, wardrobeMember, members.some(m => m.id === wardrobeMember && m.activity === 'working'));
+  if (dressingNow !== dressing) setDressing(dressingNow);
+  const [outfitNote, setOutfitNote] = useState('');
+  const equipFailure = useShopEntry(s => s.equipFailure);
+  const showWardrobe = useCallback((id: string | null) => {
+    lookAt(id ? dressingLook('wardrobe', id, gearPage) : '');
+    setWardrobeId(id);
+  }, [lookAt, gearPage]);
   const openWardrobe = useCallback((id: string | null) => {
+    setOutfitNote('');
     setSelectedId(null);
     setArranging(false);
+    // What the shop had tried on is over now, not only when it is gone: a chair among it would keep them at the desk until then.
+    if (useShopEntry.getState().shopOpen) setLookPreview(null);
     closeShop();
-    setWardrobeId(id);
-  }, []);
-  // Each request for the shop (toolbar, wallet popover, a panel's link) closes the other panels.
+    showWardrobe(id);
+  }, [setOutfitNote, showWardrobe]);
+  // Each request for the shop (toolbar, wallet popover, a panel's link) closes the other panels: from then on nobody is looked at.
+  useEffect(() => useShopEntry.subscribe((now, before) => { if (now.seq !== before.seq) lookAt(''); }), [lookAt]);
   const [shopSeen, setShopSeen] = useState(shopSeq);
   if (shopOpen && shopSeen !== shopSeq) {
     setShopSeen(shopSeq);
@@ -362,13 +415,22 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }, []);
 
   const onRenderer = useCallback(({ software }: { software: boolean }) => {
-    if (!software) return;
-    setQuality(q => (q.level >= 2 ? q : initialQuality({ devicePixelRatio: window.devicePixelRatio || 1, softwareRenderer: true })));
+    if (!software || qualityOverride(window, 1)) return;
+    const soft = initialQuality({ devicePixelRatio: window.devicePixelRatio || 1, softwareRenderer: true });
+    setBest(soft);
+    setQuality(q => (q.level >= soft.level ? q : soft));
   }, []);
 
   const onFrameTiming = useCallback((ms: number) => {
-    setQuality(q => nextQuality(q, ms, window.devicePixelRatio || 1));
+    if (!qualityOverride(window, 1)) setQuality(q => nextQuality(q, ms, window.devicePixelRatio || 1));
   }, []);
+
+  const onTooDear = useCallback(() => {
+    if (!qualityOverride(window, 1)) setQuality(q => cheaperQuality(q, window.devicePixelRatio || 1));
+  }, []);
+  const onCheap = useCallback(() => {
+    if (!qualityOverride(window, 1)) setQuality(q => dearerQuality(q, best, window.devicePixelRatio || 1));
+  }, [best]);
 
   const onContextLost = useCallback(() => setBroken('lost'), []);
   const retry = useCallback(() => {
@@ -377,7 +439,6 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   }, []);
 
   // ---- Camera keys, zone buttons and the 「?」 help (logic/shortcuts.ts, logic/cameraControl.ts) ----
-  const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
   const [cameraReport, setCameraReport] = useState<CameraReport | null>(null);
   const [cameraNote, setCameraNote] = useState('');
   /** What the shop did so that 「去看看」 has something to show, and for which pet; said until it is undone or the camera goes elsewhere. */
@@ -388,21 +449,20 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
   const lockedZones = useMemo(() => new Set(ZONE_IDS.filter(z => !layout.plan.zones[z])), [layout.plan]);
   const activeZone = activeCameraZone(cameraReport?.focus, lockedZones);
 
-  const moveCamera = useCallback((move: CameraMove) => {
-    setCameraCommand(c => ({ seq: (c?.seq ?? 0) + 1, move }));
-  }, []);
-
+  /** Returns the number it was asked for with; null: there is no such zone yet. */
   const goToZone = useCallback((zone: ZoneId) => {
     const bounds = zoneBounds(layout.plan, zone);
     if (!bounds) {
       setCameraNote(zoneLockedNote(zone));
-      return;
+      return null;
     }
     setCameraNote('');
     setShopGaveWay(null);
-    moveCamera({ kind: 'zone', zone, bounds });
+    return moveCamera({ kind: 'zone', zone, bounds });
   }, [layout.plan, moveCamera]);
 
+  const petTour = usePetTour({ turns, moveCamera });
+  useEffect(() => { petTourRef.current = petTour; }, [petTour]);
   // 「去看看」 in the shop: the camera goes to a pet that is out today, and it is glad to see somebody.
   const seePet = useMemo(() => {
     const find = (assetKey: string) => petsNow.pets.find(p => PET_REGISTRY[p.kind].key === assetKey);
@@ -410,27 +470,31 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       can: (assetKey: string) => !broken && !!find(assetKey),
       go: (assetKey: string) => {
         const pet = find(assetKey);
-        const at = pet && petsNow.goals.get(pet.id);
+        // As the last picture has it; its goal when there was none yet.
+        const at = pet && (petAnchorsRef.current.find(a => a.id === pet.id)?.place ?? petsNow.goals.get(pet.id));
         if (!pet || !at) return;
         const how = shopMakesRoom(rootRef.current?.clientWidth ?? 0);
+        if (how === 'closed') lookAt('');
         setCameraNote('');
         setShopGaveWay(how && { how, pet: PET_REGISTRY[pet.kind].label });
-        moveCamera({ kind: 'zone', zone: 'lounge', focus: 'free', bounds: { minX: at.x - 0.7, maxX: at.x + 0.7, minZ: at.z - 0.7, maxZ: at.z + 0.7 } });
+        petTour.go(pet.id, at);
         window.setTimeout(() => strokePet(pet.id), reducedMotion ? 0 : 900);
       },
     };
-  }, [petsNow, broken, moveCamera, reducedMotion]);
+  }, [petsNow, broken, petTour, reducedMotion, lookAt]);
 
   // Milestones: jump, confetti, a short visit to a new part of the office (block U17).
-  const goHome = useCallback(() => setResetToken(t => t + 1), []);
+  usePlaceCamera(placing, {
+    root: rootRef, plan: layout.plan, report: cameraReport, command: cameraCommand, resetToken, turns, asked: placeTurn, taken: !!(openId ?? wardrobeMember ?? tryMember), moveCamera, goToZone, goHome,
+  });
   const { party, partyOver } = useCelebration({
-    live: visible && !broken, reducedMotion, confetti: quality.shadowMapSize > 0, peopleIds: scenePeople.map(p => p.id), places: scenePeople.map(p => p.spot), plan: layout.plan, focus: cameraReport?.focus,
-    touches: pokes + resetToken, commandSeq: cameraCommand?.seq ?? 0, goToZone, goHome,
+    live: visible && !broken, reducedMotion, confetti: lively, peopleIds: scenePeople.map(p => p.id), places: scenePeople.map(p => p.spot), plan: layout.plan, focus: cameraReport?.focus,
+    touches: pokes + resetToken, commandSeq: cameraCommand?.seq ?? 0, turns, goToZone, goHome,
   });
   const confetti = useMemo(() => {
-    const area = party && !reducedMotion && quality.shadowMapSize > 0 ? party.crowd ?? zoneBounds(layout.plan, party.zone) ?? zoneBounds(layout.plan, 'desks') : null;
+    const area = party && !reducedMotion && lively ? party.crowd ?? zoneBounds(layout.plan, party.zone) ?? zoneBounds(layout.plan, 'desks') : null;
     return party && area ? { seed: party.seed, area } : null;
-  }, [party, reducedMotion, quality.shadowMapSize, layout.plan]);
+  }, [party, reducedMotion, lively, layout.plan]);
 
   const openHelp = useCallback((opener: HTMLElement | null) => {
     helpOpenerRef.current = opener;
@@ -450,10 +514,10 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
     else if (action.kind === 'home') {
       setCameraNote('');
       setShopGaveWay(null);
-      setResetToken(t => t + 1);
+      goHome();
     } else if (action.kind === 'help') openHelp(opener);
     else moveCamera(action);
-  }, [goToZone, moveCamera, openHelp]);
+  }, [goToZone, goHome, moveCamera, openHelp]);
 
   // Keys work while focus is inside the view (a click on the picture focuses it), never while typing in a
   // field or inside the card, a panel or the help, and never with Ctrl, ⌘ or Alt (the app's shortcuts).
@@ -512,6 +576,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       className="o3d"
       data-testid="office3d"
       data-trying={tryMember ?? undefined}
+      data-placing={placing?.itemId}
       data-handles-escape={selected || arranging || sidePanel ? '' : undefined}
       tabIndex={-1}
       data-camera-zone={cameraReport?.focus ?? 'home'}
@@ -534,6 +599,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               plan={layout.plan}
               desks={desks}
               pieces={pieces}
+              taken={taken}
               gear={gear}
               offices={layout.offices}
               pets={pets}
@@ -547,23 +613,29 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
               visible={visible}
               reducedMotion={reducedMotion}
               selectedId={openId ?? wardrobeMember ?? tryMember}
+              shownId={mirrorId}
               resetToken={resetToken}
               insetRight={selected || arranging ? PANEL_INSET : shopOpen && shopWide && viewWidth >= ROOM_BESIDE_WIDE ? SPREAD_INSET : sidePanel && viewWidth >= WIDE_MIN ? WIDE_INSET
-                // Too narrow for the whole room beside the panel, but whoever is being dressed stands in what is left.
-                : tryMember || wardrobeMember ? Math.min(WIDE_INSET, viewWidth / 2) : 0}
+                // Too narrow for the whole room beside the panel, but whoever is being dressed, or the place being looked at, is in what is left.
+                : tryMember || wardrobeMember || placing ? Math.min(WIDE_INSET, viewWidth / 2) : 0}
               insetTop={toolbarBottom}
               cameraCommand={cameraCommand}
+              cameraOrder={cameraOrder}
               onCameraReport={setCameraReport}
               activityToken={activityToken}
               positions={positions}
               confetti={confetti}
               onConfettiDone={partyOver}
               onPick={id => openCard(id)}
+              onStirring={setStirring}
               onAnchors={onAnchors}
               roomBoundsReaderRef={roomBoundsReaderRef}
               onContextLost={onContextLost}
               onRenderer={onRenderer}
               onFrameTiming={onFrameTiming}
+              onTooDear={onTooDear}
+              onCheap={onCheap}
+              bestLevel={best.level}
             />
           </Suspense>
           <TagLayer
@@ -575,11 +647,13 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
             zones={layout.zoneOf}
             profiles={profiles}
             connected={connected}
-            selectedId={openId}
+            selectedId={openId ?? wardrobeMember ?? tryMember}
+            shownId={mirrorId}
             focusedId={focusedId}
             impacted={impacted}
             getObstacles={getTagObstacles}
             getRoomRect={getRoomRect}
+            rested={cameraReport}
             onOpen={id => openCard(id)}
           />
           <CoinFloat ref={coinsRef} reducedMotion={reducedMotion} />
@@ -607,14 +681,14 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
                 aria-label="布置办公室"
                 title="布置办公室"
                 aria-pressed={arranging}
-                onClick={() => { setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(v => !v); }}
+                onClick={() => { lookAt(''); setSelectedId(null); closeShop(); setWardrobeId(null); setArrangePage('furniture'); setArranging(v => !v); }}
               >
                 <LayoutGrid size={13} aria-hidden="true" /><span className="o3d-toolbar__label">布置办公室</span>
               </button>
             )}
             {worldReady && (
               <button ref={shopBtnRef} type="button" className="o3d-btn o3d-toolbar__action" data-testid="office3d-shop-btn" aria-label="商店" title="商店" aria-pressed={shopOpen} aria-haspopup="dialog"
-                onClick={() => (shopOpen ? closeShop() : openShop({ memberId: openId }))}>
+                onClick={() => { if (!shopOpen) return openShop({ memberId: openId }); lookAt(''); closeShop(); }}>
                 <ShoppingBag size={13} aria-hidden="true" /><span className="o3d-toolbar__label">商店</span>
               </button>
             )}
@@ -695,13 +769,15 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
           onOpenShop={tab => openShop({ tab })} />
       )}
       {shopOpen && (
-        <ShopPanel onClose={closeShop} returnTo={shopBtnRef} defaultMemberId={openId}
-          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} seePet={seePet} viewWidth={viewWidth} />
+        <ShopPanel onClose={() => { lookAt(''); closeShop(); }} lookAt={lookAt} returnTo={shopBtnRef} defaultMemberId={openId}
+          onOpenWardrobe={id => openWardrobe(id)} onOpenArrange={page => { lookAt(''); closeShop(); setArrangePage(page); setArranging(true); }} visibleIds={shown.map(m => m.id)} seePet={seePet} place={broken ? undefined : placeControl} viewWidth={viewWidth} />
       )}
       {wardrobeMember && !broken && (
-        <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={setWardrobeId} onClose={() => setWardrobeId(null)}
-          returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} />
+        <WardrobePanel memberId={wardrobeMember} memberIds={shown.map(m => m.id)} onPickMember={showWardrobe} onClose={() => showWardrobe(null)}
+          returnTo={wardrobeBtnRef} onOpenShop={id => openShop({ tab: 'apparel', memberId: id })} onDress={atDesk => lookAt(dressingLook('wardrobe', wardrobeMember, atDesk))} workCame={dressingNow.came} onLateResult={setOutfitNote} onGearPage={setGearPage} />
       )}
+      <OutfitNotice text={outfitNote} onDismiss={() => setOutfitNote('')} />
+      <OutfitNotice text={equipFailure} failed onDismiss={() => tellEquipFailure('')} />
       <DeskInbox actions={signals.actions} connected={connected} batches={data.batches} />
       {helpOpen && <ShortcutHelp onClose={closeHelp} lockedZones={lockedZones} />}
     </div>

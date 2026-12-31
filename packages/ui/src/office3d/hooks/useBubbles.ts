@@ -14,12 +14,14 @@ import {
   offerBubbles,
   persistentMoods,
   sayOverride,
+  withDrinking,
   type Bubble,
   type BubbleOffer,
   type BubbleState,
   type MemberFact,
   type MoodKey,
 } from '../logic/bubbles.ts';
+import { drinkingNow, subscribeDrinking } from '../logic/drinking.ts';
 import type { OfficeMember } from '../logic/members.ts';
 import { voiceLine, type Voice } from '../logic/voice.ts';
 import { useLocalMinutes } from './useEnvironment.ts';
@@ -39,7 +41,7 @@ export interface BubbleStore {
   observeMembers(members: readonly OfficeMember[], voices: ReadonlyMap<string, Voice>): void;
   observeClock(minutes: number, members: readonly OfficeMember[], voices: ReadonlyMap<string, Voice>): void;
   offerSalary(agentIds: readonly string[], voices?: ReadonlyMap<string, Voice>): void;
-  /** Public entry point for future milestones (K4), handoffs (U6), tea breaks (U8), and the test switch. */
+  /** Public entry point for milestones (K4) and the test switch. */
   offerFacts(list: readonly FactInput[], voices?: ReadonlyMap<string, Voice>): void;
   subscribe(listener: () => void): () => void;
   getSnapshot(): BubbleState;
@@ -249,7 +251,9 @@ export function useBubbles(
   }), [store]);
 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const chips = useMemo(() => persistentMoods(members, minutes, state.active, carrying, asleep), [members, minutes, state.active, carrying, asleep]);
+  const lasting = useMemo(() => persistentMoods(members, minutes, state.active, carrying, asleep), [members, minutes, state.active, carrying, asleep]);
+  const drinking = useSyncExternalStore(subscribeDrinking, drinkingNow, drinkingNow);
+  const chips = useMemo(() => withDrinking(lasting, members, state.active, carrying, drinking), [lasting, members, state.active, carrying, drinking]);
 
   return { active: state.active, chips };
 }

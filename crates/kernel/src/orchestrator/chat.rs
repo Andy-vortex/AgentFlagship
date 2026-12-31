@@ -63,10 +63,6 @@ pub(super) async fn orchestrate(
     if directive.target_agent_id.is_some() {
         let files = intent::file_paths(&directive.clean_content);
         let assessment = assess(&directive, &attachments, files.len(), directive.explicit_skill_name.as_deref());
-        // `setAgentThinkingLevel` of the named member (the dispatch then refreshes the agent list).
-        if let Some(target) = &directive.target_agent_id {
-            state.quotas.set_thinking_level(target, assessment.level.as_str(), None);
-        }
         return super::mention::dispatch(state, &session, &directive, &assessment, attachments, message_id).await;
     }
     let turn = Turn { message_id, scheduled: request.scheduled, unattended: request.scheduled && !request.started_by_user };
@@ -158,11 +154,11 @@ async fn answer_or_plan(
     let session_id = str_of(session, "id");
     let workspace = str_of(session, "workspacePath");
     let files = intent::file_paths(&directive.clean_content);
-    let skills = skill_use::project_skills(state, &workspace).await;
+    let skills = skill_use::member_skills(state, &workspace, supervisor, None).await;
     let explicit = directive.explicit_skill_name.as_deref();
     let matched = skill_use::match_skill(&skills, &directive.clean_content, explicit);
-    if explicit.is_some() && matched.is_none() {
-        return Err("技能不可用，已停止本次点名。".into());
+    if let Some(name) = explicit.filter(|_| matched.is_none()) {
+        return Err(skill_use::why_not(state, &workspace, supervisor, name).await);
     }
     skill_use::record_use(state, &session_id, &workspace, matched.as_slice()).await;
     let assessment = assess(&directive, &attachments, files.len(), matched.as_ref().map(|k| k.name.as_str()).or(explicit));
@@ -183,7 +179,7 @@ async fn answer_or_plan(
         && !intent::should_split_verification(&directive.clean_content, attachments.len(), files.len());
     let name = display_name(&agents, supervisor);
     // From here on the project is read by the supervisor.
-    let reading = super::plans::planning_folder(state, &session_id, &workspace).await?;
+    let (reading, _kept) = super::plans::planning_folder(state, &session_id, &workspace).await?;
     let mut placeholder = None;
     if !directive.plan_only && (light || (status_inquiry && attachments.is_empty())) {
         if unattended && super::unattended::must_wait(&agents, supervisor) {
@@ -218,7 +214,8 @@ async fn answer_or_plan(
             Vec::new()
         };
 
-    let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref()).await?;
+    let chosen = skill_use::keys(matched.iter().chain(&prerequisites));
+    let routes = routing_for(state, &session_id, supervisor, &agents, assessment.level, placeholder.as_deref(), &chosen).await?;
     let sid = session_id.clone();
     let planning = state.db.call(move |conn| store::set_status(conn, &sid, "PLANNING", Some(10.0))).await.map_err(msg)?;
     if let Some(s) = planning {

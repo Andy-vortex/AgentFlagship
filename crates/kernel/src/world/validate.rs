@@ -15,6 +15,7 @@
 //! character after it is in U+2190–U+2BFF or U+1F000–U+1FAFF.
 
 /// `ApparelSlot`: clothes, headwear, glasses and the desk ornament.
+#[cfg(test)]
 pub const APPAREL_SLOTS: [&str; 5] = ["top", "bottom", "head", "face", "desk"];
 /// Slots an apparel item may name: the five of `ApparelSlot` and the hand-held slot.
 pub const APPAREL_ITEM_SLOTS: [&str; 6] = ["top", "bottom", "head", "face", "desk", "hand"];
@@ -35,13 +36,23 @@ pub const MEMBER_NAME_MAX: usize = 16;
 pub const TONE_TEXT_MAX: usize = 60;
 /// `WorldMemberProfile.catchphrase`: 0..=20 characters after trimming.
 pub const CATCHPHRASE_MAX: usize = 20;
+/// `MemberAid`: the aids a member can be drawn with, free looks like the characters.
+pub const MEMBER_AIDS: [&str; 7] =
+    ["wheelchair-blue", "wheelchair-coral", "wheelchair-power", "cane", "white-cane", "crutch", "hearing-aid"];
+
+pub fn is_member_aid(aid: &str) -> bool {
+    MEMBER_AIDS.contains(&aid)
+}
+
 /// `WorldMemberProfile.habit`: 0..=20 characters after trimming.
 pub const HABIT_MAX: usize = 20;
+
 /// Longest `characterKey` (the column's CHECK).
 pub const CHARACTER_KEY_MAX: usize = 96;
 /// Longest member id in a path.
 pub const AGENT_ID_MAX: usize = 128;
 
+#[cfg(test)]
 pub fn is_apparel_slot(slot: &str) -> bool {
     APPAREL_SLOTS.contains(&slot)
 }
@@ -101,12 +112,12 @@ fn never_allowed(c: char) -> bool {
 }
 
 /// The emoji ranges a zero width joiner may join.
-fn is_emoji(c: char) -> bool {
+pub fn is_emoji(c: char) -> bool {
     matches!(c, '\u{2190}'..='\u{2BFF}' | '\u{1F000}'..='\u{1FAFF}')
 }
 
 /// Whether `chars[i]` is allowed where it stands (see the module comment).
-fn is_allowed_at(chars: &[char], i: usize) -> bool {
+pub fn is_allowed_at(chars: &[char], i: usize) -> bool {
     let c = chars[i];
     if c == ZWJ {
         let before = i.checked_sub(1).map(|j| chars[j]);
@@ -407,7 +418,7 @@ mod tests {
     fn character_keys_are_character_items_of_the_built_in_catalog() {
         let items = crate::world::catalog::catalog()["items"].as_array().cloned().unwrap();
         let characters: Vec<&str> = items.iter().filter(|i| i["category"] == "character").map(|i| i["id"].as_str().unwrap()).collect();
-        assert_eq!(characters.len(), 8);
+        assert_eq!(characters.len(), 16);
         for id in &characters {
             assert!(is_character_key(id), "{id}");
         }

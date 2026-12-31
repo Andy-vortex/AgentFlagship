@@ -452,7 +452,7 @@ export function petGoals(input: PetInput): Map<string, PetGoal> {
       if (!at) return null;
       const goal: PetGoal = {
         ...at, y: 0, heading: facing(at, spot), act: why === 'follow' && spot.pose === 'sit' ? 'lie' : 'sit', why,
-        person: person.id, lead: { x: spot.x, z: spot.z }, name: `${why}:${person.id}:${turn}`,
+        person: person.id, lead: { x: spot.x, z: spot.z }, name: `${why}:${person.id}`,
       };
       if (lovers.has(person.id)) goal.loved = true;
       if (why === 'payday') goal.round = paydayRound(floor, spot, at, spots.filter(s => s !== spot)) ?? undefined;
@@ -615,9 +615,11 @@ export function stepPets(
     const fresh = m.goal !== goal.name;
     // Behind them on their way; otherwise the place beside them, again when that is somewhere else now.
     const to = (trails && behind(floor, m, person)) || goal;
+    const moved = far(m.to, goal) > 0.05 || Math.abs((m.way ? m.way.toY : m.y) - goal.y) > 0.05;
+    const pose = !m.way && far(m, goal) < 0.05 && Math.abs(m.y - goal.y) < 0.05 && m.act !== goal.act;
     const wants = trails
       ? (m.y === 0 || !m.way) && far(m, person) > TRAIL_MOST && far(to, m) > 0.1 && (!m.way || far(m.to, to) > 0.3)
-      : fresh || m.trails || (!!goal.lead && !!m.lead && far(m.lead, goal.lead) > 0.05);
+      : fresh || m.trails || moved || pose || (!!goal.lead && !!m.lead && far(m.lead, goal.lead) > 0.05);
     if (trails && fresh && !m.way && !wants && m.y === 0) Object.assign(m, { goal: goal.name, act: 'stand', trails: true });
     else if (wants && (m.way || may(pet.id))) {
       // The lap of payday is run once.
@@ -660,6 +662,16 @@ export function stepPets(
     }
   }
   return waiting || [...motions.values()].some(m => m.way);
+}
+
+/**
+ * Where to look for a pet: where it is, or, while it is on its way or waits to set off, where it is going. `there`: it is
+ * at rest, which a stop on the way is not.
+ */
+export function petPlace(goal: PetGoal, motion: PetMotion): Vec2 & { there: boolean } {
+  const there = !motion.way && !motion.trails && motion.goal === goal.name;
+  const { x, z } = there ? motion : goal;
+  return { x, z, there };
 }
 
 /**
@@ -726,7 +738,7 @@ export function jumpHeight(gone: number, length: number, fromY: number, toY: num
 }
 
 /** Pets walk only where people do, too: not with reduced motion, in a hidden view or at the lowest picture quality. */
-export const petsMayMove = (view: { reducedMotion: boolean; visible: boolean; shadows: boolean }): boolean => !view.reducedMotion && view.visible && view.shadows;
+export const petsMayMove = (view: { reducedMotion: boolean; visible: boolean; lively: boolean }): boolean => !view.reducedMotion && view.visible && view.lively;
 
 // ---- Switches of the screenshot and performance drivers ------------------------------------------
 

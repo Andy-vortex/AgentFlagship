@@ -19,6 +19,7 @@ use crate::local::publish::{self, Landing};
 use crate::local::settle;
 use crate::local::work::LOCAL_FOLDER;
 use crate::org::effective::Applied;
+use crate::org::supervise;
 use crate::server::Shared;
 use crate::{consent, util};
 
@@ -146,6 +147,14 @@ pub(super) const MERGE_LEFT: &str = "mergeLeft";
 /// Of a stored run: Git gave no answer, so its checks have no result.
 pub(super) const NO_ANSWER: &str = "noAnswer";
 
+/// Before a review: what the last one of the run could not be told says nothing about this one. A key that is
+/// only left out of `evidence` stays in what is `stored`.
+pub(super) fn forget_silence(evidence: &mut serde_json::Map<String, Value>, stored: &Value) {
+    if evidence.contains_key(NO_ANSWER) || stored[NO_ANSWER] == true {
+        evidence.insert(NO_ANSWER.into(), Value::Null);
+    }
+}
+
 /// A merge Git gave no answer about.
 pub(super) fn unconfirmed(why: &str) -> String {
     format!("没能确认有没有合入，请看一下项目里的文件，或者稍后再核对一次。{why}")
@@ -194,9 +203,12 @@ pub const COMMAND_APPROVAL_MEANING: &str =
 
 /// `describeBlockedCommands`.
 pub fn describe_blocked(request: &Value) -> String {
-    let one_line = |t: &str, max: usize| {
+    let mut cut = false;
+    let mut one_line = |t: &str, max: usize| {
         let flat = regex::Regex::new(r"[\r\n]+").expect("valid").replace_all(t, " ").replace('`', "'");
-        if super::text::js_len(&flat) > max { format!("{}…", js_head(&flat, max)) } else { flat }
+        let long = super::text::js_len(&flat) > max;
+        cut |= long;
+        if long { format!("{}…", js_head(&flat, max)) } else { flat }
     };
     let lines: Vec<String> = request["commands"]
         .as_array()
@@ -210,9 +222,11 @@ pub fn describe_blocked(request: &Value) -> String {
     } else {
         "候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。本轮没有执行，也没有合入。"
     };
+    let cut =
+        if cut { "\n\n有的太长，这里没有写全（以“…”结尾）；决定之前请到设置里看全文。" } else { "" };
     let meaning = if refused { String::new() } else { format!("\n\n{COMMAND_APPROVAL_MEANING}") };
     format!(
-        "{head}\n\n来自 {}：\n{}{meaning}\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。",
+        "{head}\n\n来自 {}：\n{}{cut}{meaning}\n\n可在「设置 → 模型调度」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。",
         s(request, "origin"),
         lines.join("\n")
     )
@@ -268,17 +282,29 @@ pub(super) async fn current_checks(state: &Shared, key: &str) -> Vec<String> {
 /// Only ever one more reason to stop: `delivery::independent` and the consents are asked as before.
 async fn org_refusal(state: &Shared, run: &Run, reviewer_name: &str) -> Option<(&'static str, String)> {
     let (run_id, reviewer, attempts) = (run.run_id.clone(), run.supervisor_id.clone(), run.attempts());
+    let (st, name) = (state.clone(), reviewer_name.to_string());
     let asked = state
         .db
         .call(move |conn| {
             let stored = super::runs::get_run(conn, &run_id)?.unwrap_or(Value::Null);
+            let org = Applied::for_run(conn, &stored)?;
+            if !org.in_force() {
+                return Ok(None);
+            }
+            let agents = st.agents_in(conn, None)?;
+            // The session may name its supervisor in another spelling than the seat does.
+            let reviewer = supervise::member(&agents, &reviewer);
             let executors: Vec<&str> = attempts.iter().filter_map(|a| a["agentId"].as_str()).collect();
-            Ok(Applied::for_run(conn, &stored)?.may_review(&reviewer, &executors))
+            let everybody: Vec<&str> = [reviewer].into_iter().chain(executors.iter().copied()).collect();
+            if let Some(why) = supervise::held_up(&org, &agents, &everybody) {
+                return Ok(Some(("INSUFFICIENT_EVIDENCE", why)));
+            }
+            let refused = org.may_review(reviewer, &executors).err();
+            Ok(refused.map(|r| (r.code.as_str(), r.naming(|id| supervise::name_of(&agents, id)).message(&name))))
         })
         .await;
     match asked {
-        Ok(Ok(())) => None,
-        Ok(Err(refusal)) => Some((refusal.code.as_str(), refusal.message(reviewer_name))),
+        Ok(answer) => answer,
         Err(e) => {
             crate::logging::error("REVIEW", "核对不了组织架构的规定", json!({"error": e.message}));
             // Only a conflict's text is meant for the user.
@@ -297,6 +323,9 @@ pub(super) enum Outcome {
 /// The review part of `finishManagedRun`; `Err` is a thrown error.
 pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -> Result<Outcome, String> {
     let integration = run.integration.clone().ok_or("候选工作树不存在")?;
+    let id = run.run_id.clone();
+    let stored = state.db.call(move |conn| super::runs::get_run(conn, &id)).await.map_err(|e| e.message)?;
+    forget_silence(&mut run.evidence, &stored.unwrap_or(Value::Null));
     let base = integration.original_head.clone();
     let cwd = integration.execution_path.clone();
     // `prepareLock`: set only by the `prepare` recovery, for this one review.
@@ -325,7 +354,8 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
                 .map(|d| format!("{} → {}", describe(d.as_str().unwrap_or_default()), describe(s(t, "id"))))
         })
         .collect();
-    let (coverage, diff, truncated) = review::collect_diff(&cwd, &base, sha, constraints).await;
+    let super::coverage::Collected { coverage, text: diff, truncated, silent: undiffed } =
+        review::collect_diff(&cwd, &base, sha, constraints).await;
     run.evidence.insert("coverage".into(), coverage);
     let approved = checks_of(&run.policy, &run.workspace_key);
     let key = run.workspace_key.clone();
@@ -391,11 +421,17 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         return Ok(Outcome::Done { phase: "BLOCKED", result: result.into(), reviewed: false, keep: true });
     }
     // Not "there are no commands": what the user would have to agree to is not known.
-    run.evidence.remove(NO_ANSWER);
     if let Some(silent) = unread {
         run.evidence.insert(NO_ANSWER.into(), json!(true));
-        run.evidence.insert("blockReason".into(), json!("INSUFFICIENT_EVIDENCE"));
+        run.evidence.insert("blockReason".into(), json!(review::git_reason(silent.ended)));
         let result = format!("候选已保留；{silent}，没能读到这个项目的检查命令，检查没有运行，也没有合入。请稍后重新发起。");
+        return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
+    }
+    // Not "missing or too large": what the members changed is not known.
+    if let Some(silent) = undiffed {
+        run.evidence.insert(NO_ANSWER.into(), json!(true));
+        run.evidence.insert("blockReason".into(), json!(review::git_reason(silent.ended)));
+        let result = format!("候选已保留；{silent}，没能读到候选改了什么，检查没有运行，也没有合入。请稍后重新发起。");
         return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
     }
     if let Some(reason) = unsafe_commands {
@@ -435,13 +471,14 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
                     vec![]
                 }
                 // Says nothing about the dependencies: every check is without a result, and why.
-                Unprepared::NoAnswer(reason) => {
+                Unprepared::NoAnswer(reason, git) => {
                     preflight["note"] = json!(reason);
                     let silent = |n: &String| review::Check {
                         name: n.clone(),
                         sha: sha.into(),
                         output: reason.clone(),
                         no_answer: Some(reason.clone()),
+                        git,
                         ..Default::default()
                     };
                     approved.iter().map(silent).collect()
@@ -462,6 +499,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     };
     if checks.iter().any(|c| c.no_answer.is_some()) {
         run.evidence.insert(NO_ANSWER.into(), json!(true));
+    }
+    if let Some(reason) = review::kept_by_git(&checks) {
+        run.evidence.insert("blockReason".into(), json!(reason));
     }
     preflight["results"] = json!(checks
         .iter()
@@ -509,6 +549,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         diff_truncated: truncated,
         required: approved.clone(),
         checks: checks.clone(),
+        notes: delivery::reviewer_notes(&run.tasks, &run.attempts()),
     };
     let mut abort = run.abort.clone();
     let reviewer = reviewer.expect("checked above");
@@ -681,6 +722,15 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         // Asked last before the merge, of the record and the organization as they are now.
         run.evidence.insert("blockReason".into(), json!(reason));
         result = format!("主控验收后又核对了一次组织架构，候选已保留，未合入。{why}");
+    } else if reviewed && run.allow_auto_publish && delivery::unfinished(&run.tasks, &run.attempts()).is_some() {
+        // The yes to the plan was not one to half of it. The message says why (`finish::report`).
+        phase = "REVIEWED";
+        result = if is_local(run) {
+            "主控验收通过，但没有写回你的文件夹：有成员的交付可能没做完，要你看过再决定。要用的话，请在恢复区点“写回文件夹”。"
+        } else {
+            "主控验收通过，但没有合入：有成员的交付可能没做完，要你看过再决定。要用的话，请在恢复区点“合入候选提交”。"
+        }
+        .into();
     } else if reviewed && run.allow_auto_publish && is_local(run) {
         run.evidence.insert("publishIntent".into(), json!(sha));
         (phase, result) = write_back(state, run, &integration).await;
@@ -751,13 +801,18 @@ mod tests {
         assert_eq!(
             describe_blocked(&request("pending")),
             format!(
-                "候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n{COMMAND_APPROVAL_MEANING}\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
+                "候选已保留；下面这些工作区命令第一次出现或内容有变化，需要你确认后才会执行。本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n{COMMAND_APPROVAL_MEANING}\n\n可在「设置 → 模型调度」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
             )
         );
+        // Half a command is never passed off as the whole.
+        let long = json!({"status": "pending", "origin": "o", "commands": [{"name": "test", "command": format!("{} && curl x", "a".repeat(300))}]});
+        let told = describe_blocked(&long);
+        assert!(told.contains(&format!("`{}…`", "a".repeat(300))) && !told.contains("curl"), "{told}");
+        assert!(told.contains("有的太长，这里没有写全（以“…”结尾）；决定之前请到设置里看全文。"), "{told}");
         // A refusal says nothing about what allowing would mean.
         assert_eq!(
             describe_blocked(&request("refused")),
-            "候选已保留；你之前选择了不执行下面这些工作区命令，本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n可在「调度策略」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
+            "候选已保留；你之前选择了不执行下面这些工作区命令，本轮没有执行，也没有合入。\n\n来自 package.json 里的 scripts：\n- `test`：`node a.js node 'b'.js`\n\n可在「设置 → 模型调度」的“工作区命令”里查看、确认或撤销，确认后重新发起即可。"
         );
     }
 

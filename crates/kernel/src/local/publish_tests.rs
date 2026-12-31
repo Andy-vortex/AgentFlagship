@@ -1,7 +1,8 @@
 //! Who may write into a user's folder, read from the sources, and the words of a write-back.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use super::super::held::FREE;
 use super::*;
 
 /// Every source file of the kernel but the tests: its path with `/`, and its code.
@@ -34,6 +35,7 @@ fn calling(what: &str) -> Vec<String> {
 fn only_an_approved_run_and_the_users_click_write_back() {
     assert_eq!(calling("publish::land("), ["orchestrator/batch_review.rs", "orchestrator/recovery_ops.rs"]);
     assert_eq!(calling("undo::undo("), ["orchestrator/recovery_ops.rs"]);
+    assert_eq!(calling("lost::leave("), ["orchestrator/recovery_ops.rs"]);
     assert_eq!(calling("undo_write_back("), ["orchestrator/recovery_ops.rs", "run_routes.rs"]);
     assert_eq!(calling("recovery_ops::confirm("), ["run_routes.rs"]);
     let marks: Vec<String> = calling("\"userApproved\"");
@@ -101,4 +103,492 @@ fn what_a_power_cut_left_behind_is_told() {
         assert_eq!(all, theirs, "named once");
         assert_eq!(shown(&record), json!({"state": "restored", "at": record["at"], "message": ""}));
     }
+}
+
+// A backup has the content of a file, and not all there was of it: nobody may say that it is as it was.
+#[test]
+fn what_is_not_back_with_the_content_is_said() {
+    let theirs = Theirs { back: vec!["a.txt".into(), "b.txt".into()], ..Theirs::default() };
+    let but = Theirs { kept: vec!["c.txt".into()], ..theirs.clone() };
+    let all = [
+        (theirs.taken_back_by_name(), "已经写进去的，内容都恢复成写回之前的了：a.txt、b.txt（"),
+        (but.taken_back_by_name(), "除了下面点名的文件，已经写进去的，内容都恢复成写回之前的了：a.txt、b.txt（"),
+        (put_back_words(&theirs.back, "上次写回"), "上次写回动过这些文件，又都退回到写回之前的状态了：a.txt、b.txt（"),
+        (super::super::over::unsure_undo(false, &theirs), "没有撤销：已经换回去的，内容都恢复成撤销之前的了：a.txt、b.txt（"),
+    ];
+    for (said, begins) in all {
+        assert!(said.starts_with(begins) && !said.contains("原样"), "{said}");
+        for what in ["修改时间", "访问规则", "附加数据流", "扩展属性", "压缩标记", "不一定还在"] {
+            assert!(said.contains(what), "{what}: {said}");
+        }
+    }
+}
+
+// Of one that stopped in the middle: every file by what it is now, and the rest only if there is any.
+#[test]
+fn every_file_of_an_unfinished_one_is_told_as_what_it_is() {
+    let seen = |path: &str, now: Now| {
+        let end = json!({"now": now, "untouched": false, "aside": null, "copy": null});
+        Seen { path: path.into(), was: true, end: serde_json::from_value(end).unwrap() }
+    };
+    let mut held = Held {
+        files: vec!["a".into()],
+        seen: vec![seen("a", Now::Old), seen("b", Now::New), seen("c", Now::Other), seen("d", Now::Absent)],
+        ..Held::default()
+    };
+    for (undo, rest) in [(false, false), (false, true), (true, false), (true, true)] {
+        (held.undo, held.rest) = (undo, rest);
+        let (what, act) = if undo { ("写回之前的内容", "撤销") } else { ("成员写的版本", "写回") };
+        let others = format!(
+            "这些文件现在是{what}：b。这些文件你在{act}过程中改过，保留了你的内容：c。这些文件现在不在原来的位置：d。{}",
+            if rest { format!("这次{act}要动的其他文件，内容都和{act}之前一样。") } else { String::new() }
+        );
+        let words = held.words();
+        assert!(words.starts_with(&format!("这些文件旁边的临时文件还没收拾掉：a。{FREE}{others}")), "{words}");
+        assert!(held.half_words().starts_with(&others), "{}", held.half_words());
+        assert_eq!(words.contains("其他文件"), rest, "{words}");
+    }
+    (held.undo, held.code) = (false, Some(5));
+    let record = unfinished_stuck("wb-1", &held);
+    assert_eq!(Held::of(&record), held);
+    let keys = shown(&record).as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
+    assert_eq!(keys, ["at", "id", "message", "notRestored", "state"].map(str::to_string).into(), "only what is for the user");
+}
+
+// The one that could not be ended is not there at all: that is said of it, as what it is now.
+#[test]
+fn a_file_that_could_not_be_ended_and_is_missing_is_told_as_that() {
+    let end = json!({"now": Now::Absent, "untouched": false, "aside": null, "copy": null});
+    let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
+    for (undo, what) in [(false, "这些文件还没恢复：a，"), (true, "这些文件撤销还没做完：a，")] {
+        let held = Held { files: vec!["a".into()], seen: seen.clone(), undo, ..Held::default() };
+        for words in [held.words(), held.half_words()] {
+            assert!(words.contains(&format!("{what}它们现在不在原来的位置。")), "undo {undo}: {words}");
+        }
+    }
+}
+
+// One of those that could not be ended has what the user wrote meanwhile: "the others are as before" may not be all
+// that is said then.
+#[test]
+fn a_file_the_user_changed_is_named_beside_the_others_that_are_as_before() {
+    let end = json!({"now": Now::Other, "untouched": false, "aside": null, "copy": null});
+    let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
+    let held = Held { files: vec!["a".into()], seen, rest: true, ..Held::default() };
+    let words = held.half_words();
+    assert!(words.starts_with("这些文件你在写回过程中改过，保留了你的内容：a。这次写回要动的其他文件，"), "{words}");
+}
+
+// What an earlier try left on the record counts until the next one says something else, and no longer.
+#[test]
+fn nothing_of_a_try_that_stopped_is_left_once_it_is_written() {
+    let mut record = unfinished_stuck("wb-1", &Held { rest: true, ..Held::default() });
+    assert_eq!((&record[REST], &record[ENDED]), (&json!(true), &Value::Null));
+    assert!(shown(&record)[REST].is_null() && shown(&record)["unconfirmed"].is_null());
+    record[ENDED] = json!("in");
+    assert_eq!(shown(&record)["unconfirmed"], true);
+    let again = onto(record.clone(), unfinished_stuck("wb-1", &Held::default()));
+    assert!(shown(&again)["unconfirmed"].is_null() && again[REST] == false, "{again}");
+    let done = written(record, false);
+    assert!(done[REST].is_null() && done[ENDED].is_null() && shown(&done)["unconfirmed"].is_null(), "{done}");
+}
+
+// The new name finds the old file, so the half that comes looks done already: with the other half alone the only
+// copy would be deleted.
+#[test]
+fn a_renaming_in_the_case_alone_is_refused_whole() {
+    let root = util::test_dir("publish-case");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let blob = |text: &str| Some((MODE_FILE, journal::blob_id_bytes(text.as_bytes())));
+    let of = |rel: &str, before: Option<&str>, after: Option<&str>| Recorded {
+        rel: rel.into(),
+        before: before.and_then(blob),
+        after: after.and_then(blob),
+    };
+    fs::write(root.join("src/Readme.md"), "one").unwrap();
+    for text in ["one", "two"] {
+        for (new, old) in [("src/README.md", "src/Readme.md"), ("SRC/Readme.md", "src/Readme.md")] {
+            let changes = vec![of(new, None, Some(text)), of(old, Some("one"), None)];
+            let left = still_to_write(&root, changes, BTreeSet::from([new.to_string()]));
+            if !volume_ignores_case(&root) {
+                // Two files here, both still to be done.
+                assert_eq!(left.map(|all| all.len()).unwrap(), 2);
+                continue;
+            }
+            let found = left.err().unwrap();
+            assert_eq!(found, [Refusal { path: new.into(), reason: RefusalReason::CaseCollision(old.into()) }]);
+            let said = refusals(&found);
+            assert!(text_of(&said).contains(&format!("{new}：和“{old}”只差大小写")), "{said}");
+        }
+    }
+    // The control: what is there already is left out, and the rest stays.
+    let rest = vec![of("src/Readme.md", None, Some("one")), of("src/b.md", None, Some("b"))];
+    let left = still_to_write(&root, rest, BTreeSet::new()).unwrap();
+    assert_eq!(left.iter().map(|c| c.rel.as_str()).collect::<Vec<_>>(), ["src/b.md"]);
+}
+
+fn text_of(record: &Value) -> &str {
+    text(record, "message")
+}
+
+#[test]
+fn a_name_in_two_spellings_is_told_as_that_and_not_as_a_case() {
+    let said = refusal_text("\u{e9}.txt", &RefusalReason::CaseCollision("e\u{301}.txt".into()));
+    assert!(said.contains("两种写法") && !said.contains("大小写"), "{said}");
+}
+
+// `a.` finds `a` on Windows: it is refused before anybody looks what is in it.
+#[cfg(windows)]
+#[test]
+fn a_name_windows_cannot_use_is_refused_before_it_is_looked_at() {
+    let root = util::test_dir("publish-unsafe");
+    fs::write(root.join("a"), "one").unwrap();
+    for name in ["a.", "aux.txt", "sub/com1.log"] {
+        let change = Recorded { rel: name.into(), before: None, after: Some((MODE_FILE, journal::blob_id_bytes(b"one"))) };
+        let found = still_to_write(&root, vec![change], BTreeSet::new()).err().unwrap();
+        assert_eq!(found, [Refusal { path: name.into(), reason: RefusalReason::UnsafePath }]);
+    }
+}
+
+// It may be a file that the import left out, and then the user made nothing.
+#[test]
+fn a_file_that_is_there_already_is_not_blamed_on_the_user() {
+    let said = conflict_text(&ConflictReason::AlreadyExists);
+    assert!(!said.contains("你也新建") && said.contains("已经有同名的文件") && said.contains("导入时没有纳入"), "{said}");
+}
+
+fn place_of(root_path: PathBuf) -> Place {
+    let project = registry::LocalProject {
+        id: "p".into(),
+        root_path,
+        root_identity: None,
+        mirror_path: "mirror".into(),
+        consent_at: 1,
+        consent_text_hash: String::new(),
+        ignore_user: Vec::new(),
+        limits: Value::Null,
+        last_sync_sha: None,
+        last_sync_at: None,
+        status: registry::Status::Ready,
+        status_detail: String::new(),
+        created_at: 1,
+        updated_at: 1,
+    };
+    Place { project, base: "data".into() }
+}
+
+// Which of the two ways to say it belongs to which end: with files that are in the way, what helps; with anything else,
+// what the disk said. A start of the program and the end of the run ask the same.
+#[test]
+fn what_is_in_the_way_and_what_broke_are_not_mixed_up() {
+    let place = place_of("root".into());
+    let end = json!({"now": Now::New, "untouched": false, "aside": null, "copy": null});
+    let seen = vec![Seen { path: "a".into(), was: true, end: serde_json::from_value(end).unwrap() }];
+    for undo in [false, true] {
+        let left = Held {
+            files: vec!["a".into()],
+            seen: seen.clone(),
+            error: Some("磁盘报错：full。".into()),
+            code: Some(5),
+            undo,
+            ..Held::default()
+        };
+        for (fate, helps) in [(Fate::Stuck(left.clone()), true), (Fate::Broken(left.clone()), false)] {
+            let said = if undo {
+                crate::local::undo::after(&place, "wb-1", &json!({"id": "un-1"}), Some(&fate), true).1
+            } else {
+                text_of(&settle::after(json!({"id": "wb-1", "state": "writing"}), Some(&fate), true)).to_string()
+            };
+            assert_eq!((said.contains(FREE), said.contains("磁盘报错：full。")), (helps, !helps), "undo {undo}: {said}");
+        }
+    }
+}
+
+// The copy has the file as one that cannot be run, since it was made a program after the copy was; the member only wrote
+// in it. It is a program afterwards, also where the user's own version is written over, and it counts as done.
+#[test]
+fn a_program_stays_one_when_the_member_only_wrote_in_it() {
+    let root = util::test_dir("lp1-program");
+    std::fs::write(root.join("run.sh"), "new").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let now = mode_now(&root.join("run.sh"));
+    let blob = |bytes: &[u8]| journal::blob_id_bytes(bytes);
+    let written = Recorded { rel: "run.sh".into(), before: Some((MODE_FILE, blob(b"old"))), after: Some((MODE_FILE, blob(b"new"))) };
+    let made = Recorded { after: Some((MODE_EXEC, blob(b"new"))), ..written.clone() };
+    assert!(already_there(&root, &written));
+    let place = place_of(root.to_path_buf());
+    for (change, becomes) in [(&written, now), (&made, MODE_EXEC)] {
+        let plan = Plan {
+            changes: vec![change.clone()],
+            contents: BTreeMap::new(),
+            folders_before: BTreeSet::new(),
+            folders_after: BTreeSet::new(),
+            mine: [("run.sh".to_string(), Some(blob(b"the user's")))].into(),
+        };
+        let request = request("wb-1", &place, &plan);
+        assert_eq!((request.changes[0].old_mode, request.changes[0].new_mode), (Some(now), Some(becomes)));
+    }
+}
+
+/// Whatever has no file of the user's to it, such as the folder of the journal that cannot be made.
+#[test]
+fn an_error_without_a_file_is_of_the_disk_with_the_programs_data() {
+    let full = io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+    let said = disk_error(Path::new("nowhere"), &["a.txt".into()], None, full);
+    assert!(said.starts_with("程序数据所在的磁盘报错：") && !said.contains("a.txt"), "{said}");
+}
+
+// L6b #1: cancelling an unfinished_half (without diskError) or unfinished_away must not blame another program.
+#[test]
+fn cancelling_half_or_away_unfinished_does_not_blame_in_use() {
+    let half_rec = unfinished_half("wb-1", &Held { files: vec!["a.txt".into()], ..Held::default() });
+    let cancelled_half = settle::cancelled(half_rec);
+    let msg_half = text_of(&cancelled_half);
+    assert!(msg_half.contains("a.txt") && msg_half.contains("可能写了一半"), "half cancelled: {msg_half}");
+    assert!(!msg_half.contains("被别的程序占用") && !msg_half.contains("请关掉正在用这些文件的程序"), "half cancelled: {msg_half}");
+
+    let away_rec = unfinished_away("wb-2", &["b.txt".into()], false);
+    let cancelled_away = settle::cancelled(away_rec);
+    let msg_away = text_of(&cancelled_away);
+    assert!(msg_away.contains(AWAY) && msg_away.contains("b.txt") && msg_away.contains("下次派工"), "away cancelled: {msg_away}");
+    assert!(!msg_away.contains("被别的程序占用") && !msg_away.contains("请关掉正在用这些文件的程序"), "away cancelled: {msg_away}");
+}
+
+// L6b #2: non-writable directory is told as permission/cannot-write (not in-use), and delete-pending uses softer wording.
+#[test]
+fn non_writable_dir_and_delete_pending_are_not_blamed_as_open_in_other_program() {
+    let root = util::test_dir("l6b-dir-denied");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/a.txt"), "hello").unwrap();
+    {
+        let _lock = util::NoRight::to_add(&root.join("sub"));
+        let rec = held_up(&root, vec!["sub/a.txt".into()], None);
+        let msg = text_of(&rec);
+        assert_eq!(rec["state"], "failed", "{rec}");
+        assert!(msg.contains("没有权限") && msg.contains("新建文件") && !msg.contains("正被其他程序打开"), "{msg}");
+        assert_eq!(rec["denied"], json!(["sub/a.txt"]), "{rec}");
+        assert!(rec.get("busy").is_none(), "{rec}");
+    }
+    #[cfg(windows)]
+    {
+        let rec = held_up(&root, vec!["sub/a.txt".into()], Some(303));
+        let msg = text_of(&rec);
+        assert!(msg.contains("系统还没放开") && msg.contains("sub/a.txt") && !msg.contains("正被其他程序打开"), "{msg}");
+    }
+}
+
+// L6b #3 / L6B5: mixed denied + busy lists both, and every file the user has to deal with is named without truncation.
+#[cfg(windows)]
+#[test]
+fn mixed_denied_and_busy_names_every_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = util::test_dir("l6b-mixed");
+    let mut denied_guards = Vec::new();
+    let mut open_handles = Vec::new();
+    let mut all = Vec::new();
+    for i in 0..10 {
+        let dname = format!("d{i:02}.txt");
+        let dpath = root.join(&dname);
+        fs::write(&dpath, "d").unwrap();
+        denied_guards.push(util::NoRight::new(&dpath));
+        all.push(dname);
+
+        let bname = format!("b{i:02}.txt");
+        let bpath = root.join(&bname);
+        fs::write(&bpath, "b").unwrap();
+        open_handles.push(fs::OpenOptions::new().read(true).share_mode(0).open(&bpath).unwrap());
+        all.push(bname);
+    }
+    let rec = held_up(&root, all, Some(32));
+    drop(open_handles);
+    drop(denied_guards);
+    let msg = text_of(&rec);
+    for i in 0..10 {
+        assert!(msg.contains(&format!("d{i:02}.txt")), "missing denied d{i:02}.txt: {msg}");
+        assert!(msg.contains(&format!("b{i:02}.txt")), "missing busy b{i:02}.txt: {msg}");
+    }
+    assert!(!msg.contains("等 10 个文件"), "must not truncate user-actionable lists: {msg}");
+    assert_eq!(rec["denied"].as_array().map(Vec::len), Some(10), "{rec}");
+    assert_eq!(rec["busy"].as_array().map(Vec::len), Some(10), "{rec}");
+}
+
+// L6B5: 5 denied + 6 busy = 11 files (> 8): every filename in both lists must appear in the message.
+#[test]
+fn five_denied_and_six_busy_names_every_file_in_both_lists() {
+    let root = util::test_dir("l6b5-mixed-11");
+    let mut denied_guards = Vec::new();
+    #[cfg(windows)]
+    let mut open_handles = Vec::new();
+    let mut all = Vec::new();
+    for i in 0..5 {
+        let dname = format!("d{i:02}.txt");
+        let dpath = root.join(&dname);
+        fs::write(&dpath, "d").unwrap();
+        denied_guards.push(util::NoRight::new(&dpath));
+        all.push(dname);
+    }
+    for i in 0..6 {
+        let bname = format!("b{i:02}.txt");
+        let bpath = root.join(&bname);
+        fs::write(&bpath, "b").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            open_handles.push(fs::OpenOptions::new().read(true).share_mode(0).open(&bpath).unwrap());
+        }
+        all.push(bname);
+    }
+    let rec = held_up(&root, all, Some(32));
+    #[cfg(windows)]
+    drop(open_handles);
+    drop(denied_guards);
+    let msg = text_of(&rec);
+    for i in 0..5 {
+        assert!(msg.contains(&format!("d{i:02}.txt")), "missing denied d{i:02}.txt: {msg}");
+    }
+    for i in 0..6 {
+        assert!(msg.contains(&format!("b{i:02}.txt")), "missing busy b{i:02}.txt: {msg}");
+    }
+    assert!(!msg.contains("个文件"), "must not truncate either list: {msg}");
+    assert_eq!(rec["denied"].as_array().map(Vec::len), Some(5), "{rec}");
+    assert_eq!(rec["busy"].as_array().map(Vec::len), Some(6), "{rec}");
+}
+
+// L6b #3 / L6B5 (Unix): denied long list (> 8) names every file without truncation (verified on CI).
+#[cfg(unix)]
+#[test]
+fn unix_denied_long_list_names_every_file() {
+    let root = util::test_dir("l6b-unix-denied");
+    let mut guards = Vec::new();
+    let mut all = Vec::new();
+    for i in 0..10 {
+        let name = format!("d{i:02}.txt");
+        let path = root.join(&name);
+        fs::write(&path, "d").unwrap();
+        guards.push(util::NoRight::new(&path));
+        all.push(name);
+    }
+    let rec = held_up(&root, all, None);
+    drop(guards);
+    let msg = text_of(&rec);
+    for i in 0..10 {
+        assert!(msg.contains(&format!("d{i:02}.txt")), "missing d{i:02}.txt: {msg}");
+    }
+    assert!(!msg.contains("等 10 个文件"), "must not truncate denied list: {msg}");
+    assert_eq!(rec["denied"].as_array().map(Vec::len), Some(10), "{rec}");
+}
+
+// L6b #4 (LT1): while waiting for user decision, never promise "下次派工、刷新文件夹"; keep it when given up.
+#[test]
+fn waiting_for_decision_does_not_promise_next_dispatch_or_refresh() {
+    let left = Held { files: vec!["a.txt".into()], ..Held::default() };
+    for waiting_rec in [
+        unfinished_stuck("wb-1", &left),
+        unfinished_half("wb-1", &left),
+        unfinished_away("wb-1", &["a.txt".into()], false),
+        super::super::over::unsure_write("wb-1", true, &Theirs::default(), false),
+    ] {
+        let msg = text_of(&waiting_rec);
+        assert!(!msg.contains("下次派工") && !msg.contains("刷新文件夹"), "waiting must not promise dispatch/refresh: {msg}");
+        assert!(msg.contains("恢复区"), "waiting must point to recovery panel: {msg}");
+    }
+    for given_up_rec in [
+        settle::after(json!({"id": "wb-1", "state": "writing"}), Some(&Fate::Stuck(left.clone())), true),
+        settle::after(json!({"id": "wb-1", "state": "writing"}), Some(&Fate::Broken(left.clone())), true),
+        unfinished_away("wb-1", &["a.txt".into()], true),
+        super::super::over::unsure_write("wb-1", true, &Theirs::default(), true),
+    ] {
+        let msg = text_of(&given_up_rec);
+        assert!(msg.contains("下次派工、刷新文件夹"), "given_up should keep dispatch/refresh wording: {msg}");
+    }
+}
+
+// L6b #6: weird characters (newlines, tabs, bidi overrides) in filenames are escaped in user-facing sentences.
+#[test]
+fn weird_characters_in_filenames_are_escaped_in_messages() {
+    let weird = "bad\nline\r\t\u{202e}end.txt".to_string();
+    let expected = "bad\\nline\\r\\t\\u{202e}end.txt";
+    let root = util::test_dir("l6b-weird");
+    let rec_busy = held_up(&root, vec![weird.clone()], Some(32));
+    let rec_stuck = unfinished_stuck("wb-1", &Held { files: vec![weird.clone()], ..Held::default() });
+    let theirs = Theirs { kept: vec![weird.clone()], ..Theirs::default() };
+    let msg_theirs = theirs.words("写回");
+    let rec_refusal = refusals(&[Refusal { path: weird.clone(), reason: RefusalReason::UnsafePath }]);
+    let msg_aside = super::super::over::aside_words(std::slice::from_ref(&weird));
+    let msg_disk =
+        disk_error(&root, std::slice::from_ref(&weird), Some(&weird), io::Error::from_raw_os_error(if cfg!(windows) { 1117 } else { 5 }));
+
+    for (label, msg) in [
+        ("held_up", text_of(&rec_busy)),
+        ("unfinished", text_of(&rec_stuck)),
+        ("theirs", msg_theirs.as_str()),
+        ("aside", msg_aside.as_str()),
+        ("disk_error", msg_disk.as_str()),
+    ] {
+        assert!(msg.contains(expected), "{label} missing escaped name: {msg:?}");
+        assert!(
+            !msg.contains('\n') && !msg.contains('\r') && !msg.contains('\t') && !msg.contains('\u{202e}'),
+            "{label} raw ctrl: {msg:?}"
+        );
+    }
+    let msg_ref = text_of(&rec_refusal);
+    assert!(msg_ref.contains(expected), "refusals missing escaped name: {msg_ref:?}");
+    assert!(!msg_ref.contains('\r') && !msg_ref.contains('\t') && !msg_ref.contains('\u{202e}'), "refusals raw ctrl: {msg_ref:?}");
+}
+
+// L9C0: conflicts() states total and shown count when > 20, and stays byte-identical when <= 20.
+#[test]
+fn conflicts_message_reports_total_when_truncated_and_matches_exact_at_or_below_limit() {
+    let root = util::test_dir("l9c0-conflicts");
+    let make = |n: usize| -> Vec<Conflict> {
+        (1..=n)
+            .map(|i| {
+                let path = format!("c{i:02}.txt");
+                fs::write(root.join(&path), "mine").unwrap();
+                Conflict { path, reason: ConflictReason::Changed }
+            })
+            .collect()
+    };
+    let next = "可以改用成员的版本（你的版本会先存一份，也能撤销），或者结束这一轮，按你现在的内容重新派工。";
+
+    let one = conflicts(&root, "wb-1", &make(1));
+    assert_eq!(text_of(&one), format!("{AS_BEFORE}成员要改的这些文件，现在不能直接写：\n- c01.txt：你也改了它\n{next}"));
+
+    let twenty = conflicts(&root, "wb-20", &make(20));
+    let expected_20_lines = (1..=20).map(|i| format!("- c{i:02}.txt：你也改了它")).collect::<Vec<_>>().join("\n");
+    assert_eq!(text_of(&twenty), format!("{AS_BEFORE}成员要改的这些文件，现在不能直接写：\n{expected_20_lines}\n{next}"));
+
+    let twenty_one = conflicts(&root, "wb-21", &make(21));
+    let msg = text_of(&twenty_one);
+    assert!(msg.contains("一共 21 个文件") && msg.contains("只列了前 20 个"), "missing truncation note: {msg}");
+    assert!(!msg.contains("c21.txt"), "21st filename must not appear in message: {msg}");
+    let rows = twenty_one["conflicts"].as_array().unwrap();
+    assert_eq!(rows.len(), 21);
+    assert!(rows.iter().any(|r| text(r, "path") == "c21.txt"), "21st filename must remain in conflicts array: {twenty_one}");
+}
+
+// L9C0: refusals() states total and shown count when > 20, and stays byte-identical when <= 20.
+#[test]
+fn refusals_message_reports_total_when_truncated_and_matches_exact_at_or_below_limit() {
+    let make = |n: usize| -> Vec<Refusal> {
+        (1..=n).map(|i| Refusal { path: format!("r{i:02}.txt"), reason: RefusalReason::UnsafePath }).collect()
+    };
+    let tail = "可以结束这一轮，换个说法重新派工。";
+
+    let one = refusals(&make(1));
+    assert_eq!(text_of(&one), format!("{AS_BEFORE}这次的成果里有不能写回的内容：\n- r01.txt：这个文件名在这台电脑上不能用\n{tail}"));
+
+    let twenty = refusals(&make(20));
+    let expected_20_lines = (1..=20).map(|i| format!("- r{i:02}.txt：这个文件名在这台电脑上不能用")).collect::<Vec<_>>().join("\n");
+    assert_eq!(text_of(&twenty), format!("{AS_BEFORE}这次的成果里有不能写回的内容：\n{expected_20_lines}\n{tail}"));
+
+    let twenty_one = refusals(&make(21));
+    let msg = text_of(&twenty_one);
+    assert!(msg.contains("一共 21 个") && msg.contains("只列了前 20 个"), "missing truncation note: {msg}");
+    assert!(!msg.contains("r21.txt"), "21st filename must not appear in message: {msg}");
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -27,8 +27,9 @@ const workflow = withoutScope(readFileSync(path.join(root, '.github', 'workflows
 const NAMES = [...SHARDS.flatMap(s => s.owns.map(p => p + (p.endsWith('_') ? 'x_tests::' : 'tests::') + 'works')), 'full_cycle'];
 const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `local::writeback::tests::${m}::`);
 // Written out here too: a module that is taken off the list goes back to core, whose job has no time for it.
-const RUNS = ['batch_review::', 'late::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
+const RUNS = ['batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
 const GIT = ['worktree::', 'worktree_quarantine::', 'orchestrator::git_', 'orchestrator::take_back'];
+const UNDO = ['early_undo', 'lost', 'reasons', 'settle'].map(m => `orchestrator::local_${m}_tests::`);
 /** A copy of SHARDS in which the shard `name` is changed. */
 const changed = (name, change) => SHARDS.map(s => (s.name === name ? { ...s, ...change(s) } : s));
 
@@ -75,7 +76,7 @@ const modulesOf = (...file) => [...readFileSync(path.join(root, 'crates', 'kerne
 test('every top-level module of the kernel is in exactly one shard', () => {
   const modules = modulesOf('main.rs').map(m => m + '::tests::works');
   assert.ok(modules.includes('local::tests::works') && modules.includes('tests::tests::works'));
-  const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', ...CRASH.map(p => p + 'works'), ...[...RUNS, ...GIT.slice(2)].map(p => p + '::works'), 'full_cycle'];
+  const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', ...CRASH.map(p => p + 'works'), ...[...RUNS, ...GIT.slice(2), ...UNDO].map(p => p + '::works'), 'full_cycle'];
   assert.deepEqual(shardProblems([...modules, ...runs]), []);
 });
 
@@ -101,11 +102,13 @@ test('a shard without tests, and a table without exactly one rest, are refused',
 });
 
 test('filters are read as libtest reads them', () => {
-  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', ...CRASH.flatMap(p => ['--skip', p]), '--skip', 'local::small_model_tests::', '--skip', 'orchestrator::local_', ...[...RUNS, ...GIT].flatMap(p => ['--skip', p])]);
+  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', ...CRASH.flatMap(p => ['--skip', p]), '--skip', 'local::small_model_tests::', '--skip', 'orchestrator::local_', ...[...RUNS, ...GIT, ...UNDO].flatMap(p => ['--skip', p])]);
   assert.deepEqual(shardFilters(SHARDS[1]), ['local::', '--skip', 'local::small_model_tests::', ...CRASH.flatMap(p => ['--skip', p])]);
   assert.deepEqual(shardFilters(SHARDS[2]), CRASH);
   assert.deepEqual(shardFilters(SHARDS[5]), RUNS);
   assert.deepEqual(shardFilters(SHARDS[6]), GIT);
+  assert.deepEqual(shardFilters(SHARDS[4]), ['orchestrator::local_', ...UNDO.flatMap(p => ['--skip', p])]);
+  assert.deepEqual(shardFilters(SHARDS[7]), UNDO);
   assert.ok(selects([], 'a::b'));
   assert.ok(selects(['x', 'a::'], 'a::b'));
   assert.ok(selects(['b'], 'a::b'));
@@ -114,8 +117,8 @@ test('filters are read as libtest reads them', () => {
 });
 
 test('several shards as one run what each of them runs, no more and no less', () => {
-  const both = together(['core-runs', 'core-git']);
-  assert.deepEqual(NAMES.filter(n => claims(both, n)), NAMES.filter(n => claims(SHARDS[5], n) || claims(SHARDS[6], n)));
+  const both = together(['core-runs', 'core-git', 'local-undo']);
+  assert.deepEqual(NAMES.filter(n => claims(both, n)), NAMES.filter(n => [5, 6, 7].some(i => claims(SHARDS[i], n))));
   assert.deepEqual(NAMES.filter(n => selects(shardFilters(both), n)), NAMES.filter(n => claims(both, n)));
   assert.equal(together(['core']), SHARDS[0]);
   for (const names of [[], [undefined], ['nope'], ['core-runs', 'nope'], ['core-runs', 'core-runs'], ['core', 'core-runs']]) assert.equal(together(names), undefined, names.join());
@@ -142,9 +145,9 @@ test('the job matrix in ci.yml runs every shard on Windows and splits no other s
 
 test('a job matrix that misses, repeats or misspells a shard is refused', () => {
   const row = shard => ({ os: 'windows-2025', shard });
-  assert.deepEqual(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs'), row('core-git')]), []);
-  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs')]), /expected "core core-git core-runs /);
-  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states')]), /expected "core core-git core-runs local local-crash local-runs local-states"/);
+  assert.deepEqual(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs'), row('core-git'), row('local-undo')]), []);
+  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs'), row('local-undo')]), /expected "core core-git core-runs /);
+  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states')]), /expected "core core-git core-runs local local-crash local-runs local-states local-undo"/);
   assertProblem(matrixProblems([row('core')]), /runs the shards "core"/);
   assertProblem(matrixProblems([row('core'), row('local'), row('local'), row('local-states'), row('local-runs')]), /"core local local local-runs local-states"/);
   assertProblem(matrixProblems([row('core'), row('lokal'), row('local-states'), row('local-runs')]), /"core local-runs local-states lokal"/);
@@ -152,6 +155,107 @@ test('a job matrix that misses, repeats or misspells a shard is refused', () => 
   assertProblem(matrixProblems([]), /no rows/);
   assert.throws(() => matrixRows(workflow.replace('            shard: local-runs', '            part: local-runs')), /cannot read this line/);
   assert.throws(() => rustKernelJob('jobs:\n'), /no rust-kernel job/);
+});
+
+// The two steps that only look at the machine (scripts/ci-sample.ps1), whole: nothing else may hide in them.
+const sampleStep = (name, when, mode) => `      - name: ${name}
+        if: ${when}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: scripts/ci-sample.ps1 ${mode} "$env:RUNNER_TEMP/ci-sample"
+`;
+const SAMPLING = [
+  sampleStep('Start to sample the machine', "runner.os == 'Windows'", 'start'),
+  sampleStep('Print the samples of the machine', "always() && runner.os == 'Windows'", 'stop'),
+];
+const unsampled = text => SAMPLING.reduce((rest, step) => rest.replace(step, ''), text);
+
+test('nothing of ci.yml may fail unnoticed but the two steps that sample the machine, before and after all tests', () => {
+  const text = workflow.replace(/^ *#.*\n/gm, '');
+  let sampled = 0;
+  for (const job of text.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m)) {
+    const name = /^ {2}([\w-]+):\n/.exec(job)?.[1];
+    assert.doesNotMatch(unsampled(job), /continue-on-error|ci-sample/, name);
+    if (!job.includes('ci-sample')) continue;
+    sampled++;
+    const [before, during, after, ...more] = job.split(new RegExp(SAMPLING.map(s => s.replace(/[\\^$.|?+()[\]{}]/g, '\\$&')).join('|')));
+    assert.ok(after !== undefined && more.length === 0, name);
+    // Everything that builds or tests lies between them, and no later step may ask how they ended: they have no id.
+    const tests = /cargo (build|test|clippy|fmt)|kernel-unit\.mjs|test:kernel-rs|--test /;
+    assert.doesNotMatch(before.split(/^ {4}steps:\n/m)[1] + after, tests, name);
+    assert.match(during, tests, name);
+  }
+  assert.equal(sampled, 2);
+});
+
+// Where the tests of Windows keep their files. Whole and word for word: a folder that is new in every run (New-Item
+// without -Force fails on one that is there), with rights that are inherited as in the old one, on the disk of the workspace, for the two kinds of kernel job only.
+const WORK_DISK = `      - name: Put temporary folders on the work disk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $folder = "$env:RUNNER_TEMP\\tests-$env:GITHUB_RUN_ID"
+          $null = New-Item -ItemType Directory $folder -ErrorAction Stop
+          icacls $folder /inheritance:r /grant "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "\${env:USERNAME}:(OI)(CI)F"
+          "SYSTEM_TEMP=$env:TEMP", "TEMP=$folder", "TMP=$folder" | Tee-Object -Append $env:GITHUB_ENV
+`;
+const backOnSystemDisk = (name, when, rest) => `      - name: ${name}
+        if: runner.os == 'Windows' && ${when}
+        env:
+          TEMP: \${{ env.SYSTEM_TEMP }}
+          TMP: \${{ env.SYSTEM_TEMP }}
+${rest}`;
+// Tests that say nothing on the work disk, with their files: they pass there without having looked at anything.
+const SHORT_NAMES = {
+  'code_index::query::tests::the_symbol_body_source_refuses_short_names_of_credential_files': 'code_index/query.rs',
+  'orchestrator::delivery_check::tests::a_short_name_of_a_credential_file_does_not_count': 'orchestrator/delivery_check_tests.rs',
+  'workspace_files::tests::windows_aliases_of_sensitive_files_are_refused': 'workspace_files_tests.rs',
+};
+const ANOTHER_VOLUME = 'volume::tests::another_volume_is_an_error_and_not_a_copy';
+const SYSTEM_DISK = {
+  'rust-kernel': backOnSystemDisk('The tests that need the system disk', "matrix.shard == 'core'", `        shell: pwsh
+        run: |
+          cargo test --locked -p agentflagship-kernel -- --nocapture --exact ${Object.keys(SHORT_NAMES).join(' ')}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p contain -- --nocapture --exact ${ANOTHER_VOLUME}
+`),
+  'rust-kernel-conformance': backOnSystemDisk('The run that needs a short name in its path', "startsWith(matrix.shard, '1/')",
+    '        run: node scripts/kernel-rs.mjs --skip-build --only flow-quality.test.ts\n'),
+};
+
+test('the Windows tests of the kernel keep their files in a new folder on the work disk, and nothing else moves', () => {
+  const text = workflow.replace(/^ *#.*\n/gm, '');
+  const [head, all] = text.split(/^jobs:\n/m);
+  const moves = /(?<!runner\.)\b(TEMP|TMP|TMPDIR|SYSTEM_TEMP)\b/i;
+  assert.doesNotMatch(head, moves);
+  const moved = [];
+  for (const job of all.split(/^(?= {2}[\w-]+:\n)/m)) {
+    const name = /^ {2}([\w-]+):\n/.exec(job)?.[1];
+    const again = SYSTEM_DISK[name];
+    if (!again) { assert.doesNotMatch(job, moves, `${name}: only the kernel jobs of Windows have their temporary files moved`); continue; }
+    moved.push(name);
+    const parts = job.split(WORK_DISK);
+    assert.equal(parts.length, 2, `${name}: the step that makes the folder, once and as it is written here`);
+    assert.equal(parts[1].split(again).length, 2, `${name}: the step for the system disk, once and as it is written here`);
+    assert.doesNotMatch(parts[0] + parts[1].replace(again, ''), moves, `${name}: nothing else moves temporary files`);
+    // Before everything that builds or tests, so that one job has one place.
+    assert.doesNotMatch(parts[0].split(/^ {4}steps:\n/m)[1], /cargo (build|test|clippy|fmt)|kernel-unit\.mjs|test:kernel-rs|--test /, name);
+  }
+  assert.deepEqual(moved, ['rust-kernel', 'rust-kernel-conformance']);
+});
+
+test('the tests that are run again on the system disk are there, and are all that look for short names', () => {
+  const source = (...file) => readFileSync(path.join(root, 'crates', ...file), 'utf8');
+  for (const [name, file] of Object.entries(SHORT_NAMES)) {
+    const body = source('kernel', 'src', ...file.split('/')).split(`fn ${name.split('::').at(-1)}() {`);
+    assert.equal(body.length, 2, name);
+    assert.match(body[1].split(/^ *#\[test\]$/m)[0], /SKIPPED short-name aliases/, name);
+  }
+  assert.equal(source('contain', 'src', 'volume', 'tests.rs').split(`fn ${ANOTHER_VOLUME.split('::').at(-1)}() {`).length, 2);
+  const looking = readdirSync(path.join(root, 'crates'), { recursive: true, encoding: 'utf8' }).map(f => f.replaceAll('\\', '/')).filter(f => f.endsWith('.rs'))
+    .filter(f => source(...f.split('/')).includes('SKIPPED short-name aliases'));
+  assert.deepEqual(looking.sort(), Object.values(SHORT_NAMES).map(f => 'kernel/src/' + f).sort(), 'a new one needs the system disk as well');
 });
 
 test('the steps of rust-kernel run once for each system: unsplit, or in the core shard', () => {
@@ -171,7 +275,7 @@ test('the steps of rust-kernel run once for each system: unsplit, or in the core
   assert.equal(conditionOf('cargo test --locked -p agentflagship-kernel'), '${{ !matrix.shard }}');
   assert.equal(conditionOf('node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}'), '${{ matrix.shard }}');
   assert.equal(conditionOf('node scripts/kernel-unit.mjs --check'), "runner.os == 'Linux'");
-  assert.doesNotMatch(job, /continue-on-error/);
+  assert.doesNotMatch(unsampled(job), /continue-on-error/);
 });
 
 test('the command: exit 0 on a good list, exit 1 on a bad one and on bad arguments', t => {

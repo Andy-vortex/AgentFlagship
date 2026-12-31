@@ -182,9 +182,8 @@ pub fn check_plan(state: &AppState, conn: &Connection, session: &Value, card: &V
     let tasks = yes.tasks.as_ref().map_or(&[][..], |chosen| chosen.tasks.as_slice());
     // The user saw it and says yes all the same: positions are changed where they are set, not by a yes.
     if let Some(limits) = now.limits.filter(|limits| !limits.is_empty()) {
-        let code = if limits.refused.is_empty() { NO_WORKERS_CODE } else { Code::AssignmentRefused.as_str() };
         let why = format!("没有派工，方案还在等你批准。{}", limits.message(tasks));
-        return Err(ApiError::conflict(why, Some(code)).with("refusals", limits.refused));
+        return Err(ApiError::conflict(why, Some(limits.code())).with("refusals", limits.refused));
     }
     // A yes to nobody would leave the task waiting for ever.
     if let Some(task) = lineup::nobody_for(tasks, &now.routes) {
@@ -261,7 +260,10 @@ pub fn write_back(conn: &Connection, run: &Value) -> ApiResult<String> {
         ProjectKind::Git { .. } | ProjectKind::Unregistered => Value::Null,
     };
     let record = if run["writeBack"].is_object() { publish::shown(&run["writeBack"]) } else { Value::Null };
-    let result = json!([run["sessionId"], run["runId"], run["goal"], run["candidateBranch"], run["candidateSha"]]);
+    let mut result = json!([run["sessionId"], run["runId"], run["goal"], run["candidateBranch"], run["candidateSha"]]);
+    if let (Some(told), Some(parts)) = (super::delivery::unfinished_of(run), result.as_array_mut()) {
+        parts.push(json!(told));
+    }
     Ok(digest(&[result, record, json!([workspace, project])]))
 }
 

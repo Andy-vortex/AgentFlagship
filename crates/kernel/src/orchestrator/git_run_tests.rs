@@ -1,4 +1,5 @@
 use super::*;
+use crate::util::seed::Seed;
 
 /// What a command of a test's own printed.
 async fn git(cwd: &Path, args: &[&str]) -> R<String> {
@@ -14,18 +15,22 @@ async fn head(cwd: &Path) -> R<String> {
 }
 
 async fn repo() -> util::TestDir {
+    static SEED: Seed = Seed::new();
     let dir = util::test_dir("git-run");
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec!["config", "user.email", "test@example.invalid"],
-        vec!["config", "user.name", "test"],
-        vec!["config", "commit.gpgsign", "false"],
-    ] {
-        git(&dir, &args).await.unwrap();
-    }
-    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-    git(&dir, &["add", "."]).await.unwrap();
-    git(&dir, &["commit", "-qm", "init"]).await.unwrap();
+    let make = async |dir: &Path| {
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "test@example.invalid"],
+            vec!["config", "user.name", "test"],
+            vec!["config", "commit.gpgsign", "false"],
+        ] {
+            git(dir, &args).await.unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(dir, &["add", "."]).await.unwrap();
+        git(dir, &["commit", "-qm", "init"]).await.unwrap();
+    };
+    SEED.copy_to(&dir, make).await;
     dir
 }
 
@@ -234,18 +239,21 @@ impl GitFixture {
         let root = util::test_dir(label);
         let scratch = root.to_path_buf();
         let workspace = scratch.join("repo");
-        std::fs::create_dir_all(&workspace).unwrap();
-        for args in [
-            vec!["init", "-q", "-b", "main"],
-            vec!["config", "core.autocrlf", "false"],
-            vec!["config", "core.eol", "lf"],
-            vec!["config", "user.name", "AgentOffice Test"],
-            vec!["config", "user.email", "agentoffice@example.test"],
-            vec!["config", "commit.gpgsign", "false"],
-        ] {
-            git(&workspace, &args).await.unwrap();
-        }
-        let initial = commit_file(&workspace, "base.txt", "original\n").await;
+        static SEED: Seed<String> = Seed::new();
+        let make = async |workspace: &Path| {
+            for args in [
+                vec!["init", "-q", "-b", "main"],
+                vec!["config", "core.autocrlf", "false"],
+                vec!["config", "core.eol", "lf"],
+                vec!["config", "user.name", "AgentOffice Test"],
+                vec!["config", "user.email", "agentoffice@example.test"],
+                vec!["config", "commit.gpgsign", "false"],
+            ] {
+                git(workspace, &args).await.unwrap();
+            }
+            commit_file(workspace, "base.txt", "original\n").await
+        };
+        let initial = SEED.copy_to(&workspace, make).await;
         Self { _root: root, scratch, workspace, initial }
     }
 
@@ -1093,6 +1101,30 @@ async fn a_candidate_taken_over_in_a_check_keeps_none_of_its_answers() {
     assert!(refused.to_string().contains("上次收进成果以后又变过了"), "{refused}");
     std::fs::remove_file(run.execution_path.join("draft.txt")).unwrap();
     run.close(false).await.unwrap();
+}
+
+// In words, with the file named, and `a.` never taken for the `a` beside it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_name_windows_cannot_use_is_told_in_words() {
+    let ws = repo().await;
+    let run = RunIntegration::open(&ws, "run_n").await.unwrap();
+    let base = run.source_ref().await;
+    let data = util::test_dir("git-run-names");
+    let db = crate::db::Db::start(crate::db::open_database(&data).unwrap().conn);
+    let child = worktree::Worktrees::new(&data).prepare(&db, &ws, "s1", "t1", Some(&base)).await.unwrap();
+    let exact = std::fs::canonicalize(&child.execution_path).unwrap();
+    std::fs::write(exact.join("a"), "a\n").unwrap();
+    for name in ["aux.txt", "a."] {
+        std::fs::write(exact.join(name), "x\n").unwrap();
+        let said = run.stage(&child, &base, None, None).await.unwrap_err().to_string();
+        assert!(said.contains(&format!("“{name}”")) && said.contains("没有收进来") && !said.contains("error:"), "{said}");
+        std::fs::remove_file(exact.join(name)).unwrap();
+    }
+    assert_eq!(run.stage(&child, &base, None, None).await.unwrap().files, ["a"]);
+    run.close(false).await.unwrap();
+    db.close();
+    let _ = std::fs::remove_dir_all(&ws);
 }
 
 /// A question that failed is not an answer: not clean, and asked again.

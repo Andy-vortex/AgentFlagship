@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{oneshot, watch};
 
 use super::*;
-use crate::pty::{CONFIRM_QUICK, EXIT_UNCONFIRMED, STOP_UNCONFIRMED};
+use crate::pty::{CONFIRM_QUICK, EXIT_UNCONFIRMED, EXIT_UNSURE, STOP_UNCONFIRMED, exit_reason};
 use crate::util;
 
 const QUICK_POLL: Duration = Duration::from_millis(100);
@@ -186,7 +186,7 @@ impl Machine {
         let unconfirmed_start = clock.now();
         let since_ms = util::now_ms();
         let deadline = unconfirmed_start + self.config.limit;
-        let state = State::Unconfirmed { since_ms, reason: EXIT_UNCONFIRMED.into(), pids: last_pids.clone() };
+        let state = State::Unconfirmed { since_ms, reason: exit_reason(&last_pids).into(), pids: last_pids.clone() };
         on_state(&state);
 
         let mut seen_recheck = recheck.as_ref().map(|r| *r.borrow()).unwrap_or(0);
@@ -196,7 +196,7 @@ impl Machine {
                 return self.shutdown_abandon(probe, &mut on_state).await;
             }
             if now >= deadline {
-                let abandoned = State::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: last_pids };
+                let abandoned = State::Abandoned { reason: exit_reason(&last_pids).into(), pids: last_pids };
                 on_state(&abandoned);
                 return abandoned;
             }
@@ -228,11 +228,11 @@ impl Machine {
                 None => last_pids = Vec::new(),
             }
             if clock.now() >= deadline {
-                let abandoned = State::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: last_pids };
+                let abandoned = State::Abandoned { reason: exit_reason(&last_pids).into(), pids: last_pids };
                 on_state(&abandoned);
                 return abandoned;
             }
-            let next = State::Unconfirmed { since_ms, reason: EXIT_UNCONFIRMED.into(), pids: last_pids.clone() };
+            let next = State::Unconfirmed { since_ms, reason: exit_reason(&last_pids).into(), pids: last_pids.clone() };
             on_state(&next);
         }
     }
@@ -464,7 +464,7 @@ async fn probe_failure_counts_as_unconfirmed_not_confirmed() {
     });
 
     let result = drive_to_completion(&clock, handle).await;
-    assert_eq!(result, State::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: vec![] });
+    assert_eq!(result, State::Abandoned { reason: EXIT_UNSURE.into(), pids: vec![] });
 }
 
 #[tokio::test]

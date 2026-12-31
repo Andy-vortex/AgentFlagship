@@ -1,7 +1,7 @@
 import type { DeliveryReceipt, RecoveryAction, RecoveryPreview } from '@agent-office/shared';
 import type { StateCreator } from 'zustand';
 import { apiClient } from '../api/client';
-import { asksAgain } from '../api/errors';
+import { KernelError, asksAgain } from '../api/errors';
 import type { OfficeStoreState } from './useOfficeStore';
 
 export interface RecoverySlice {
@@ -14,6 +14,7 @@ export interface RecoverySlice {
   recoveriesKnown: boolean;
   recoveryPending: RecoveryPreview | null;
   recoveryError: string | null;
+  recoveryErrorCode: string | null;
   /** The kernel did not take the last click: what the user agreed to had changed. */
   recoveryAskedAgain: boolean;
   resetRecoveries: () => void;
@@ -22,14 +23,22 @@ export interface RecoverySlice {
   confirmRecovery: (preview: RecoveryPreview, action: RecoveryAction, agentId?: string) => Promise<void>;
 }
 
+/**
+ * Whether the receipts are read at all: until then that none waits for the user is not known, and is not to look so. `asked`:
+ * the kernel is about it; `unread`: it did not tell. Without the kernel everything is from before, and says so itself.
+ */
+export const receiptsUnread = (s: OfficeStoreState): 'asked' | 'unread' | undefined =>
+  s.wsStatus !== 'connected' || s.recoveriesKnown ? undefined : s.recoveryError ? 'unread' : 'asked';
+
 /** What the card told of this action: the digest of the member chosen, or of the preview. */
 export function shownFor(preview: RecoveryPreview, action: RecoveryAction, agentId?: string): { shown?: string } {
   const shown = action === 'reassign' ? preview.suggestion?.alternatives.find(a => a.id === agentId)?.shown
+    : action === 'resume' && preview.continues ? preview.continues.shown
     : action === 'publish' || action === 'overwrite' || action === 'resume' ? preview.shown : undefined;
   return shown ? { shown } : {};
 }
 
-const empty = { impactFocus:null, deliveryFocus:null, deliveries: [], recoveries: [], recoveryLoading: false, recoveriesKnown: false, recoveryPending: null, recoveryError: null, recoveryAskedAgain: false };
+const empty = { impactFocus:null, deliveryFocus:null, deliveries: [], recoveries: [], recoveryLoading: false, recoveriesKnown: false, recoveryPending: null, recoveryError: null, recoveryErrorCode: null, recoveryAskedAgain: false };
 
 export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], RecoverySlice> = (set, get) => {
   let generation = 0;
@@ -63,7 +72,7 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
       const { id, workspacePath } = activeSession;
       const current = () => version === generation && get().activeSession?.id === id &&
         get().activeSession?.workspacePath === workspacePath;
-      set({ recoveryLoading: true, recoveryError: null, recoveryAskedAgain: false });
+      set({ recoveryLoading: true, recoveryError: null, recoveryErrorCode: null, recoveryAskedAgain: false });
       try {
         const snapshot = await apiClient.listRecoveries(id);
         if (!current()) return;
@@ -98,8 +107,9 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
         sessionId !== activeSession?.id || workspace !== activeSession.workspacePath || !preview.actions.includes(action)) return;
       if (action === 'reassign' && (!suggestion?.taskId || !suggestion.alternatives.some(a => a.id === agentId))) return;
       invalidate();
-      set({ recoveryPending: preview, recoveryError: null });
+      set({ recoveryPending: preview, recoveryError: null, recoveryErrorCode: null });
       let failure: string | null = null;
+      let failureCode: string | null = null;
       let askedAgain = false;
       try {
         await apiClient.confirmRecovery(sessionId, runId, {
@@ -110,13 +120,14 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
         });
       } catch (error) {
         failure = error instanceof Error ? error.message : '操作结果未知，请重新核对';
+        failureCode = error instanceof KernelError && error.code ? error.code : null;
         askedAgain = !!asksAgain(error);
       }
       if (get().recoveryPending !== preview) return;
       set({ recoveryPending: null, recoveryLoading: true });
       await get().refreshRecoveries();
       if (failure && get().activeSession?.id === sessionId && get().activeSession?.workspacePath === workspace) {
-        set({ recoveryError: failure, recoveryAskedAgain: askedAgain });
+        set({ recoveryError: failure, recoveryErrorCode: failureCode, recoveryAskedAgain: askedAgain });
       }
     },
   };

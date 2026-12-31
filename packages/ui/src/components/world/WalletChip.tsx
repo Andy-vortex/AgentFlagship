@@ -8,7 +8,7 @@ import { useWorldStore } from '../../world/store.ts';
 import { describeWorldFailure } from '../../world/api.ts';
 import { useReducedMotion } from '../../office3d/hooks/useEnvironment';
 import { COUNT_UP_MS, currencyName, formatCoinAmount, formatCoins, tweenCoins } from './walletFormat.ts';
-import { walletMemberRows, walletVisible, type LedgerFilter } from './walletModel.ts';
+import { PAY_RULE, walletMemberRows, walletVisible, type LedgerFilter } from './walletModel.ts';
 import { memberLabel } from './ledgerText.ts';
 import { Dialog } from '../Dialog';
 import { retryWorld } from './walletActions.ts';
@@ -179,6 +179,7 @@ const WalletPopover: React.FC<{
               })}
             </ul>
           )}
+          <p className="px-3 pb-2 text-ao-caption text-ao-muted" data-testid="wallet-pay-rule">{PAY_RULE}</p>
           <div className="px-3 py-2 border-t border-ao-hairline flex items-center gap-2">
             <button
               type="button"

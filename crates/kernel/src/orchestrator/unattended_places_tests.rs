@@ -99,6 +99,7 @@ fn every_place_that_starts_a_supervisor_is_known() {
     let known = [
         "arguments: orchestrator/compact.rs  1",
         "arguments: orchestrator/compact.rs fast_inference 2",
+        "arguments: orchestrator/direct.rs by_stdin 2",
         "arguments: orchestrator/direct.rs cli_args 1",
         "arguments: orchestrator/direct.rs generate 2",
         "arguments: orchestrator/receipt.rs cli_args 1",

@@ -39,7 +39,9 @@ import {
 import { apiClient } from '../api/client';
 import { getPtyBuffer, useOfficeStore, type InspectorTab } from '../store/useOfficeStore';
 import { tabList, type TabList } from './tabList.ts';
-import { UI_TERMS } from './uiNames';
+import { BEFORE, UI_TERMS, inspectorOutput } from './uiNames';
+import { PastRound, THEN } from './PastRound';
+import { useSignals } from './useSignals';
 import { planDiffView } from './diff/diffHighlightPlan';
 import {
   formatDuration,
@@ -51,6 +53,9 @@ import {
 } from '../utils/exitConfirmation';
 import { useSharedSecondClock } from '../utils/useSharedClock';
 import { ENDED_WORD, endedByUser, stateOf } from '../utils/shownStatus';
+import { TONE_NAMES, threadNow } from '../utils/memberState';
+import { groupThreadsIntoRuns, pastRun } from '../utils/threadBatches';
+import { ToneSign } from './MemberToneMark';
 import { CliBrandIcon, getCliTheme } from '../utils/cliTheme';
 import {
   type WorktreeFileNode,
@@ -524,25 +529,35 @@ const CodeWorktreeView: React.FC<{
         {receipt && (
           <div className="p-2 rounded bg-ao-surface border border-ao-hairline space-y-1">
             <div className="text-ao-caption font-mono-tabular flex flex-wrap items-center gap-2 text-ao-secondary">
-              <span
-                className={
-                  receipt.status === 'PASSED'
-                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
-                    : receipt.status === 'NEEDS_REWORK'
-                      ? 'text-amber-600 dark:text-amber-400 font-medium'
-                      : thread && endedByUser(thread)
-                        ? 'text-ao-primary font-medium'
-                        : 'text-red-600 dark:text-red-400 font-medium'
-                }
-              >
-                {receipt.status === 'PASSED'
-                  ? '● 验收通过'
-                  : receipt.status === 'NEEDS_REWORK'
-                    ? '● 需返工'
-                    : thread && endedByUser(thread)
-                      ? `● ${ENDED_WORD}`
-                      : '● 执行未通过'}
-              </span>
+              {(() => {
+                const threadState = thread ? stateOf(thread) : null;
+                return threadState?.kind === 'UNFINISHED' ? (
+                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
+                    <ToneSign tone="waiting" />
+                    <span>{threadState.list}</span>
+                  </span>
+                ) : (
+                  <span
+                    className={
+                      receipt.status === 'PASSED'
+                        ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                        : receipt.status === 'NEEDS_REWORK'
+                          ? 'text-amber-600 dark:text-amber-400 font-medium'
+                          : thread && endedByUser(thread)
+                            ? 'text-ao-primary font-medium'
+                            : 'text-red-600 dark:text-red-400 font-medium'
+                    }
+                  >
+                    {receipt.status === 'PASSED'
+                      ? '● 验收通过'
+                      : receipt.status === 'NEEDS_REWORK'
+                        ? '● 需返工'
+                        : thread && endedByUser(thread)
+                          ? `● ${ENDED_WORD}`
+                          : '● 执行未通过'}
+                  </span>
+                );
+              })()}
               <span className="text-ao-muted">|</span>
               <span>耗时 {formatDuration(receipt.durationMs)}</span>
               <span className="text-ao-muted">|</span>
@@ -1137,6 +1152,8 @@ export const InspectorPane: React.FC = () => {
   const twoTabs = tabList({ keys: TWO_TABS, active: twoTabActive, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
   const threeTabs = tabList({ keys: THREE_TABS, active: activeTab, onSelect: setInspectorTab, idPrefix: 'inspector', label: '过程栏视图' });
   const [interveneOpen, setInterveneOpen] = useState(false);
+  const connected = useOfficeStore((s) => s.wsStatus === 'connected');
+  const signals = useSignals();
 
   const hasSupervisorStream = Boolean(supervisorBuffer || supervisorStreaming);
   const supervisorAgent = useMemo(() => {
@@ -1301,6 +1318,10 @@ export const InspectorPane: React.FC = () => {
 
   const state = stateOf(activeThread);
   const meta = getThreadStatusMeta(state.kind);
+  const now = threadNow(activeThread, signals);
+  const batches = groupThreadsIntoRuns(threads);
+  const older = pastRun(batches, batches.find((b) => b.threads.includes(activeThread))?.runId);
+  const outputTone = connected ? now.tone : 'idle';
   const exitView = describeExitConfirmation(activeThread.exitConfirmation, exitNowMs);
   const activeAgentObj = agents.find((a) => a.id === activeThread.agentId);
   const activeQuota = resolveAgentQuota({
@@ -1331,10 +1352,7 @@ export const InspectorPane: React.FC = () => {
       <div className="shrink-0 border-b border-ao-hairline px-4 py-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: meta.color }}
-            />
+            <ToneSign tone={outputTone} color={meta.color} />
             {threads.length > 1 || hasSupervisorStream ? (
               <select
                 aria-label="切换监视线程"
@@ -1390,8 +1408,9 @@ export const InspectorPane: React.FC = () => {
               <span>{activeThread.agentName}</span>
             </span>
             <span className="font-medium whitespace-nowrap shrink-0" style={{ color: meta.color }}>
-              {meta.label}
+              {!connected && BEFORE}{older && THEN}{now.why === 'receipt' ? TONE_NAMES.waiting : meta.label}
             </span>
+            {older && <PastRound index={older.index} />}
             <span className="text-ao-muted font-mono-tabular whitespace-nowrap shrink-0">
               #{activeThread.attempt}/{activeThread.maxAttempts}
             </span>
@@ -1608,19 +1627,9 @@ export const InspectorPane: React.FC = () => {
                 className="shrink-0 px-4 py-1 bg-ao-rail border-b border-ao-hairline flex items-center justify-between gap-2 text-ao-caption text-ao-secondary font-mono-tabular"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      state.shape || state.kind === 'ENDED' || state.kind === 'PENDING'
-                        ? 'bg-ao-secondary'
-                        : state.atWork
-                        ? 'bg-emerald-500 animate-pulse'
-                        : state.kind === 'FAILED'
-                          ? 'bg-red-500'
-                          : 'bg-emerald-500'
-                    }`}
-                  />
-                  <span className={state.atWork ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
-                    {state.output}
+                  <ToneSign tone={outputTone} />
+                  <span className={outputTone === 'working' ? 'text-emerald-500 font-medium shrink-0' : 'shrink-0'}>
+                    {inspectorOutput(now, state, connected)}
                   </span>
                   <span className="shrink-0">· {lineCount} 行</span>
                   <span className="truncate hidden sm:inline">

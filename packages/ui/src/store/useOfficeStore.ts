@@ -2,6 +2,7 @@ import { refreshBoardSoon, updateBoard } from './workbench';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { applyThreadUpdated } from '../utils/exitConfirmation';
+import { withRun, unplaced } from '../utils/threadBatches';
 import { hearAnswer, hearThreads } from './memberRuns.ts';
 import { create } from 'zustand';
 import {
@@ -45,12 +46,14 @@ import {
 import { apiClient } from '../api/client';
 import { connectKernelSocket, kernelVersion } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
+import { createRunPlacesSlice, type RunPlacesSlice } from './runPlaces';
 import { createSessionRenameSlice, type SessionRenameSlice } from './sessionRename';
 import { createDeleteUndoSlice, withoutPending, type DeleteUndoSlice } from './deleteUndo';
 import { KernelError, asksAgain, describeFailure, type ActionId, type UiError } from '../api/errors';
 import { cleanLegacySceneKeys } from '../office3d/logic/legacy';
 import { routeWorldEvent } from '../world/events';
 import { useLocalFolders } from '../localFolder';
+import { useCopyProgress } from '../localFolder/progress';
 import { routeOrgEvent } from '../org/store';
 import { routeScheduleEvent } from '../schedule/store';
 import { routeSettledInput } from './settledInputs';
@@ -88,6 +91,7 @@ export type SettingsTab =
   | 'providers'
   | 'relays'
   | 'routing'
+  | 'localFolders'
   | 'dispatch'
   | 'insights'
   | 'bench'
@@ -282,7 +286,7 @@ function extractLatestLine(chunk: string): string | null {
   return lines.length > 0 ? lines[lines.length - 1] : null;
 }
 
-export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, SessionRenameSlice {
+export interface OfficeStoreState extends RecoverySlice, RunPlacesSlice, DeleteUndoSlice, SessionRenameSlice {
   bootstrapped: boolean;
   loading: boolean;
   wsStatus: WsConnectionStatus;
@@ -442,8 +446,10 @@ export interface OfficeStoreState extends RecoverySlice, DeleteUndoSlice, Sessio
     report: RoutingSimulationReport;
     policy: ModelRoutingPolicy;
     pool: RoutingPoolSummary;
-    /** Worked out here: the kernel did not answer. */
+    /** Worked out here: the kernel did not answer or does not serve this route. */
     estimated?: true;
+    /** Why local estimation was used: kernel unreachable/5xx vs older kernel without the route (404/501). */
+    estimateReason?: 'unreachable' | 'unsupported';
   }>;
   refreshLocalRelays: (forceScan?: boolean) => Promise<LocalRelaySnapshot | null>;
   importLocalRelay: (payload: ImportLocalRelayRequest) => Promise<void>;
@@ -507,6 +513,7 @@ async function skillsWith(saved: SkillItem, known: SkillItem[]): Promise<SkillIt
 
 export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   ...createRecoverySlice(set, get, store),
+  ...createRunPlacesSlice(set, get, store),
   ...createSessionRenameSlice<OfficeStoreState>(apiClient)(set, get, store),
   ...createDeleteUndoSlice(set, get, store),
   bootstrapped: false,
@@ -730,6 +737,10 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       useLocalFolders.getState().receive(event);
       return;
     }
+    if (event.type === 'LOCAL_COPY_PROGRESS') {
+      useCopyProgress.getState().receive(event);
+      return;
+    }
     if (routeOrgEvent(event)) return;
     if (routeScheduleEvent(event)) return;
     if (routeSettledInput(event)) return;
@@ -838,10 +849,13 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         break;
 
       case 'THREAD_UPDATED': {
-        const incoming = event.thread;
-        if (incoming.sessionId !== state.activeSession?.id) break;
-        const prevThread = state.threads.find((t) => t.id === incoming.id);
-        if (prevThread?.status !== incoming.status) state.scheduleRecoveryRefresh();
+        if (event.thread.sessionId !== state.activeSession?.id) break;
+        const prevThread = state.threads.find((t) => t.id === event.thread.id);
+        const incoming = withRun(event.thread, prevThread);
+        if (prevThread?.status !== incoming.status) {
+          state.scheduleRecoveryRefresh();
+          if (unplaced(incoming)) state.askForRuns();
+        }
         const exists = Boolean(prevThread);
         const threads = applyThreadUpdated(state.threads, incoming);
 
@@ -1594,8 +1608,16 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         override ? { policy: override } : undefined,
       );
     } catch (err) {
-      // A position that bars the supervisor is an answer, not a kernel out of reach.
-      if (err instanceof KernelError && err.code === 'SUPERVISOR_NOT_PERMITTED') throw err;
+      // Any HTTP refusal with a business error code (SUPERVISOR_NOT_PERMITTED, ORG_NO_WORKERS,
+      // ORG_UNREADABLE, ORG_NOT_READ, or any other coded 4xx) is an explicit answer from the kernel
+      // and must surface honestly instead of being masked by a local estimate.
+      if (err instanceof KernelError && err.kind === 'http' && typeof err.code === 'string' && err.code.trim().length > 0) {
+        throw err;
+      }
+      const estimateReason: 'unreachable' | 'unsupported' =
+        err instanceof KernelError && err.kind === 'http' && (err.status === 404 || err.status === 501)
+          ? 'unsupported'
+          : 'unreachable';
       const s = get();
       const effective: ModelRoutingPolicy = override
         ? { ...s.routingPolicy, ...override, updatedAt: Date.now() }
@@ -1613,7 +1635,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         providers: s.providers,
         policy: effective,
       });
-      return { report, policy: effective, pool, estimated: true };
+      return { report, policy: effective, pool, estimated: true, estimateReason };
     }
   },
 

@@ -13,6 +13,7 @@ import {
   Cpu,
   Download,
   FileUp,
+  Folder,
   Building2,
   Layers,
   MessageSquareText,
@@ -50,15 +51,20 @@ import { CliInstallButton } from './CliInstallButton';
 import { CliCommandLine } from './CliCommandLine';
 import { keyLabel } from '../utils/shortcutLabel.ts';
 import { FormFailure } from './FormFailure';
+import { BalanceQuerySetting, useBalanceQuery } from './BalanceQuerySetting';
 import { useRefusal } from './useRefusal';
 import { DispatchLogsTab } from './DispatchLogsTab';
 import { LocalRelaysTab } from './LocalRelaysTab';
 import { RoutingPolicyTab } from './RoutingPolicyTab';
 import { MOTION_FAST } from '../utils/motion';
+import { keyNotice } from '../utils/balanceQuery.ts';
 import { useWorldAvailable } from '../world/hooks';
 import { WorldSettingsTab } from './world/WorldSettingsTab';
 import { OrgSettingsTab } from './org/OrgSettingsTab';
 import { UpdateTab } from './UpdateTab';
+import { LeftoverCopies } from './LeftoverCopies';
+import { LocalFoldersTab } from './LocalFoldersTab';
+import { useLocalFolders } from '../localFolder';
 
 // ============================================================================
 // Tab 1: 模型与 API（大厂一键预设 + 渐进披露：卡片一览 + 按需展开表单）
@@ -347,6 +353,9 @@ const ProvidersTab: React.FC = () => {
     }
   };
 
+  const balanceQuery = useBalanceQuery();
+  const balanceNotice = keyNotice(provBaseUrl, balanceQuery.state.enabled);
+
   const { attempt, refusal } = useRefusal();
   const editingNow = useRef(editingProviderId);
   useEffect(() => { editingNow.current = editingProviderId; });
@@ -624,10 +633,17 @@ const ProvidersTab: React.FC = () => {
                     value={provApiKey}
                     onChange={(e) => setProvApiKey(e.target.value)}
                     placeholder="sk-..."
+                    aria-describedby={balanceNotice ? 'provider-key-balance' : undefined}
                     className={`${inputClass} font-mono-tabular`}
                   />
                 </div>
               </div>
+
+              {balanceNotice && (
+                <p id="provider-key-balance" data-testid="provider-key-balance" className="text-ao-caption text-ao-secondary">
+                  {balanceNotice}
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                 <div>
@@ -720,6 +736,8 @@ const ProvidersTab: React.FC = () => {
             </motion.form>
           )}
         </AnimatePresence>
+
+        <BalanceQuerySetting state={balanceQuery.state} onChange={balanceQuery.save} onRetry={balanceQuery.reload} />
       </section>
 
       {/* 区块 2：自定义 API 虚拟群成员 */}
@@ -1506,6 +1524,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'cli', label: UI_TERMS.settingsCli, icon: <Download className="w-3 h-3" /> },
       { key: 'providers', label: UI_TERMS.settingsProviders, icon: <Cpu className="w-3 h-3" /> },
       { key: 'routing', label: '模型调度', icon: <Route className="w-3 h-3" /> },
+      { key: 'localFolders', label: '本地文件夹', icon: <Folder className="w-3 h-3" /> },
     ],
   },
   {
@@ -1552,6 +1571,10 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
     title: '模型调度',
     subtitle: '主控用最强的模型拆解任务，子任务优先用免费或便宜的模型',
   },
+  localFolders: {
+    title: '本地文件夹',
+    subtitle: '已登记的普通文件夹项目：查看同步状态、重新读取或移除内部副本（不碰你的原文件夹）',
+  },
   skills: {
     title: '技能与扩展插件',
     subtitle: '按项目启用 Skill / MCP 插件、检查权限与回执；规范库中的文件开关不等于授权',
@@ -1574,7 +1597,7 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   },
   update: {
     title: '关于与更新',
-    subtitle: '查看当前版本和更新方式',
+    subtitle: '当前版本、更新方式，以及没有项目在用的内部副本',
   },
   org: {
     title: '组织架构',
@@ -1602,6 +1625,7 @@ export const SettingsModal: React.FC = () => {
   const cliStore = useOfficeStore((s) => s.cliStore);
   const providers = useOfficeStore((s) => s.providers);
   const skills = useEnabledSkills();
+  const localFolderCount = useLocalFolders((s) => Object.keys(s.projects).length);
   const closeSettings = useOfficeStore((s) => s.closeSettings);
   const setSettingsTab = useOfficeStore((s) => s.setSettingsTab);
   const setThemeMode = useOfficeStore((s) => s.setThemeMode);
@@ -1614,9 +1638,10 @@ export const SettingsModal: React.FC = () => {
     return {
       cli: cliStore.length > 0 ? `${installedCli}/${cliStore.length}` : undefined,
       providers: providers.length > 0 ? String(providers.length) : undefined,
+      localFolders: localFolderCount > 0 ? String(localFolderCount) : undefined,
       skills: enabledSkills > 0 ? String(enabledSkills) : undefined,
     };
-  }, [cliStore, providers.length, skills]);
+  }, [cliStore, localFolderCount, providers.length, skills]);
 
   const headerMeta = TAB_HEADER_META[activeTab];
   const tabKeys = navGroups.flatMap((group) => group.items.map((item) => item.key));
@@ -1631,7 +1656,8 @@ export const SettingsModal: React.FC = () => {
       title="设置中心"
       describedBy="settings-header-title"
       testId="settings-modal"
-      className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-hidden"
+      // 窗口窄（或放大到 200%）时上下排，分类和标题已经占去大半：整个窗口一起滚，滚轮和方向键才到得了内容。
+      className="w-full max-w-[920px] h-[82vh] max-h-[700px] bg-ao-surface rounded-2xl shadow-ao-modal flex flex-col sm:flex-row overflow-x-hidden overflow-y-auto scroll-pt-12 sm:scroll-pt-0 sm:overflow-hidden"
     >
             {/* 左侧分组导航栏 */}
             <nav aria-label="设置分类" className="w-full sm:w-[206px] shrink-0 border-b sm:border-b-0 sm:border-r border-ao-hairline p-3 flex sm:flex-col justify-between gap-3 bg-ao-rail">
@@ -1721,12 +1747,12 @@ export const SettingsModal: React.FC = () => {
               {...tabs.panel()}
               className="flex-1 min-w-0 flex flex-col bg-ao-surface"
             >
-              <div className="shrink-0 px-5 py-4 border-b border-ao-hairline flex items-start justify-between gap-4">
+              <div className="sticky top-0 z-10 bg-ao-surface sm:static shrink-0 px-5 py-2 sm:py-4 border-b border-ao-hairline flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <h2 id="settings-header-title" className="text-ao-heading font-semibold tracking-tight text-ao-primary">
                     {headerMeta.title}
                   </h2>
-                  <p className="text-ao-body text-ao-muted mt-0.5">{headerMeta.subtitle}</p>
+                  <p className="hidden sm:block text-ao-body text-ao-muted mt-0.5">{headerMeta.subtitle}</p>
                 </div>
                 <button
                   type="button"
@@ -1739,9 +1765,13 @@ export const SettingsModal: React.FC = () => {
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+                {(activeTab === 'insights' || activeTab === 'bench') && (
+                  <p className="sm:hidden text-ao-body text-ao-muted mb-3">{headerMeta.subtitle}</p>
+                )}
                 {activeTab === 'providers' && <ProvidersTab />}
                 {activeTab === 'relays' && <LocalRelaysTab />}
                 {activeTab === 'routing' && <RoutingPolicyTab />}
+                {activeTab === 'localFolders' && <LocalFoldersTab />}
                 {activeTab === 'insights' && (
                   <React.Suspense fallback={<p role="status">正在打开项目实绩…</p>}>
                     <InsightsTab />
@@ -1757,7 +1787,7 @@ export const SettingsModal: React.FC = () => {
                 {activeTab === 'org' && <OrgSettingsTab />}
                 {activeTab === 'worldOffice' && <WorldSettingsTab />}
                 {activeTab === 'cli' && <CliStoreTab />}
-                {activeTab === 'update' && <UpdateTab />}
+                {activeTab === 'update' && <><UpdateTab /><LeftoverCopies /></>}
               </div>
             </div>
     </Dialog>

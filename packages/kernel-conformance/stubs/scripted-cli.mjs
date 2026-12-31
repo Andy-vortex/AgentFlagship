@@ -7,7 +7,7 @@
 // {
 //   "plan":   { "markdown": "...", "tasks": [ProposedTask...] } | { "fail": true } | { "hang": true },
 //   "reply":  { "text": "..." },
-//   "review": { "verdict": "PASS" | "NEEDS_REWORK" | "BLOCKED" },
+//   "review": { "verdict": "PASS" | "NEEDS_REWORK" | "BLOCKED", "blame": "the only task that is not passed" },
 //   "workers": [{ "match": "text in the prompt", "write": { "file": "content" }, "lines": ["..."],
 //                 "exit": 0, "hang": false, "leaveAt": "words that end a hang", "lineDelayMs": 30, "env": ["NAME"] }]
 // }
@@ -89,6 +89,7 @@ async function hang(leaveAt) {
 /** The batch review: answer every acceptance criterion with the diff and every required check. */
 function reviewAnswer(input, script) {
   const verdict = script.review?.verdict ?? 'PASS';
+  const blame = script.review?.blame;
   const evidence = ['diff', ...(Array.isArray(input.requiredEvidenceIds) ? input.requiredEvidenceIds : [])];
   const criteria = Array.isArray(input.acceptanceCriteria) ? input.acceptanceCriteria : [];
   const omitByCriterion = script.review?.omitEvidenceByCriterion ?? {};
@@ -102,7 +103,7 @@ function reviewAnswer(input, script) {
       criterionIds: [c.id],
     };
   });
-  return JSON.stringify({ verdict, candidateSha: input.candidateSha, reasons: reasons.slice(0, verdict === 'PASS' ? reasons.length : 1) });
+  return JSON.stringify({ verdict, candidateSha: input.candidateSha, reasons: verdict === 'PASS' ? reasons : (blame ? reasons.filter((r) => r.taskIds.includes(blame)) : reasons).slice(0, 1) });
 }
 
 async function supervisor(script) {

@@ -14,7 +14,7 @@ use super::*;
 use crate::local::scan::{GIB, Native, Thresholds, Tier};
 use crate::util;
 
-fn put(root: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
+pub(super) fn put(root: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, bytes).unwrap();
@@ -22,18 +22,18 @@ fn put(root: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
 }
 
 /// A user folder, a data folder and the project area `<data>/p1` (not created yet).
-fn setup(label: &str) -> (util::TestDir, util::TestDir, Area) {
+pub(super) fn setup(label: &str) -> (util::TestDir, util::TestDir, Area) {
     let user = util::test_dir(&format!("{label}-user"));
     let data = util::test_dir(&format!("{label}-data"));
     let area = Area::new(&data.join("p1"), &user).unwrap();
     (user, data, area)
 }
 
-async fn import_plain(area: &Area, options: &ScanOptions<'_>, source: &dyn Source) -> Result<Outcome, MirrorError> {
+pub(super) async fn import_plain(area: &Area, options: &ScanOptions<'_>, source: &dyn Source) -> Result<Outcome, MirrorError> {
     import(area, options, source, None, &AtomicBool::new(false), &mut |_, _, _| {}).await
 }
 
-async fn sync_plain(area: &Area, options: &ScanOptions<'_>, source: &dyn Source) -> Result<Outcome, MirrorError> {
+pub(super) async fn sync_plain(area: &Area, options: &ScanOptions<'_>, source: &dyn Source) -> Result<Outcome, MirrorError> {
     sync(area, options, source, None, &AtomicBool::new(false), &mut |_, _, _| {}).await
 }
 
@@ -54,11 +54,11 @@ fn git_raw(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> std::process::O
     out
 }
 
-fn git_text(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git_text(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(git_raw(dir, args, &[]).stdout).unwrap().trim_end().to_string()
 }
 
-fn tracked(mirror: &Path) -> Vec<String> {
+pub(super) fn tracked(mirror: &Path) -> Vec<String> {
     let out = git_raw(mirror, &["ls-files", "-z"], &[]).stdout;
     let mut list: Vec<String> = String::from_utf8(out).unwrap().split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect();
     list.sort();
@@ -132,28 +132,28 @@ fn blob_id(bytes: &[u8]) -> String {
     util::hex(&h.finalize())
 }
 
-type MakeError = fn() -> io::Error;
-type AfterCopy = Box<dyn Fn(&str, u64) -> io::Result<()>>;
+pub(super) type MakeError = fn() -> io::Error;
+pub(super) type AfterCopy = Box<dyn Fn(&str, u64) -> io::Result<()>>;
 
 /// Reads like `Native`, with problems injected by file name.
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     /// `Probe::open` fails (seen by the scan).
-    denied_at_scan: Vec<&'static str>,
+    pub(super) denied_at_scan: Vec<&'static str>,
     /// `Probe::attributes` says "only in the cloud" (seen by the scan).
-    cloud_at_scan: Vec<&'static str>,
+    pub(super) cloud_at_scan: Vec<&'static str>,
     /// `Source::stamp` says "only in the cloud" (seen at copy time).
-    cloud_at_copy: Vec<&'static str>,
+    pub(super) cloud_at_copy: Vec<&'static str>,
     /// `Source::stamp` fails as if the file were gone (seen at copy time).
-    gone_at_copy: Vec<&'static str>,
+    pub(super) gone_at_copy: Vec<&'static str>,
     /// `Source::read` fails with this error (seen at copy time).
-    unreadable: Vec<(&'static str, MakeError)>,
+    pub(super) unreadable: Vec<(&'static str, MakeError)>,
     /// The file's size seems to change during the first `n` copy attempts.
-    changing: Vec<(&'static str, u32)>,
-    stamps: RefCell<BTreeMap<String, u32>>,
-    copied_files: Cell<u64>,
+    pub(super) changing: Vec<(&'static str, u32)>,
+    pub(super) stamps: RefCell<BTreeMap<String, u32>>,
+    pub(super) copied_files: Cell<u64>,
     /// Runs after each file is in the mirror with (name, files so far).
-    after: Option<AfterCopy>,
+    pub(super) after: Option<AfterCopy>,
 }
 
 fn named(path: &Path, list: &[&str]) -> bool {
@@ -359,6 +359,13 @@ async fn every_mirror_has_the_fixed_settings() {
     let hooks = mirror.join(".git").join(NO_HOOKS);
     assert_eq!(PathBuf::from(git_text(&mirror, &["config", "--local", "--get", "core.hookspath"])), hooks);
     assert!(hooks.is_dir() && names(&hooks).is_empty());
+    // Without them the user's global ignore list hides what members write, and their global attributes
+    // (`merge=ours`) settle the conflicts of members: work is lost without a word.
+    for (key, name) in [("core.excludesfile", "agentoffice-no-ignores"), ("core.attributesfile", "agentoffice-no-attributes")] {
+        let list = mirror.join(".git").join(name);
+        assert_eq!(PathBuf::from(git_text(&mirror, &["config", "--local", "--get", key])), list);
+        assert_eq!(fs::read(&list).unwrap(), b"", "{name}");
+    }
     #[cfg(windows)]
     assert_eq!(git_text(&mirror, &["config", "--local", "--get", "core.filemode"]), "false");
     assert_eq!(fs::read_to_string(mirror.join(".git/info/attributes")).unwrap(), "* -text -eol -filter -ident -working-tree-encoding\n");
@@ -468,7 +475,7 @@ async fn a_changing_file_is_tried_three_times_then_left_out() {
     assert_eq!(fs::read(area.mirror().join("once.txt")).unwrap(), b"settles");
     let stamps = fake.stamps.borrow();
     assert_eq!((stamps["always.txt"], stamps["once.txt"], stamps["calm.txt"]), (6, 4, 2));
-    assert!(!area.mirror().join(".git").join(COPY_TMP).exists());
+    assert!(copy_tmps_in(&area.mirror()).is_empty());
     assert_eq!(snapshot(&user, true), before);
 }
 
@@ -817,7 +824,7 @@ async fn a_failed_sync_puts_the_mirror_back() {
         assert_eq!(fs::read(mirror.join(name)).unwrap(), b"v1", "{name}");
     }
     assert!(!mirror.join("new.txt").exists());
-    assert!(!mirror.join(".git").join(COPY_TMP).exists());
+    assert!(copy_tmps_in(&mirror).is_empty());
     assert_eq!(snapshot(&user, true), before);
 
     let outcome = sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
@@ -975,6 +982,7 @@ fn the_mirror_writes_only_through_its_area_and_starts_only_git() {
         "fn discard",
         "fn drop_staging",
         "fn move_into_place",
+        "fn move_out",
     ] {
         let at = area_code.find(method).unwrap_or_else(|| panic!("{method} missing"));
         let body = &area_code[at..];
@@ -1139,4 +1147,106 @@ async fn a_broken_mirror_git_never_lets_sync_reach_the_repository_around_it() {
         assert!(mirror.join("stray.txt").exists(), "{case}: clean ran");
         assert_eq!(snapshot(&user, true), before, "{case}");
     }
+}
+
+// How long an import, a sync and a look at the copy may wait for git: the user waits as long. Longer is a decision.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_time_git_is_given_on_the_copy() {
+    use crate::process::pretend::{End, in_dir, pretend};
+    let (user, _data, area) = setup("time-limits");
+    put(&user, "a.txt", b"a");
+    area.prepare().unwrap();
+    type Limits = Vec<(String, Option<Duration>)>;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Limits::new()));
+    let (here, list) = (in_dir(&area.base, &[]), seen.clone());
+    // Answers for nothing: it only looks at what is started.
+    let _watch = pretend(End::TimedOut, move |s| {
+        if here(s) {
+            let known = ["init", "config", "rev-parse", "add", "commit", "status", "ls-files", "diff", "cat-file"];
+            let name = s.args.iter().find(|a| known.contains(&a.as_str())).cloned().unwrap_or_else(|| s.args.join(" "));
+            list.lock().unwrap().push((name, s.time_limit));
+        }
+        false
+    });
+    let check = |work: &str, long: u64, some: &[&str]| {
+        let seen = std::mem::take(&mut *seen.lock().unwrap());
+        for name in some {
+            assert!(seen.iter().any(|(n, _)| n == name), "{work}: no {name} in {seen:?}");
+        }
+        for (name, limit) in seen {
+            let want = if ["init", "config", "rev-parse"].contains(&name.as_str()) { 60 } else { long };
+            assert_eq!(limit, Some(Duration::from_secs(want)), "{work}: git {name}");
+        }
+    };
+    import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    check("import", 30 * 60, &["init", "config", "add", "commit", "status"]);
+    let from = head(&area.mirror()).await.unwrap();
+    put(&user, "a.txt", b"second");
+    sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    check("sync", 5 * 60, &["add", "commit", "status"]);
+    let to = head(&area.mirror()).await.unwrap();
+    let blobs = out::changes(&area.mirror(), &from, &to).await.unwrap().into_iter().filter_map(|c| c.after.map(|(_, b)| b)).collect();
+    out::export(&area, &blobs).await.unwrap();
+    check("read", 5 * 60, &["diff", "cat-file"]);
+}
+
+fn copy_tmps_in(mirror: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(mirror.join(".git"))
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            is_copy_tmp_name(&name).then_some(name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+// TMPN: placing two files in one round must never truncate the first through a hard-linked
+// legacy `.git/agentoffice-copy.tmp`.
+#[tokio::test]
+async fn sync_placing_two_files_never_truncates_the_first_through_legacy_tmp() {
+    let (user, _data, area) = setup("tmpn-two-files");
+    put(&user, "init.txt", b"init");
+    import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+
+    put(&user, "a.txt", b"first-file-content");
+    put(&user, "b.txt", b"second-file-content");
+    let mirror = area.mirror();
+    let mirror_cb = mirror.clone();
+    let fake = Fake {
+        after: Some(Box::new(move |rel, n| {
+            if n == 1 {
+                fs::hard_link(mirror_cb.join(rel), mirror_cb.join(".git").join("agentoffice-copy.tmp"))?;
+            }
+            Ok(())
+        })),
+        ..Fake::default()
+    };
+
+    let outcome = sync_plain(&area, &ScanOptions::v1(), &fake).await.unwrap();
+    assert!(outcome.committed);
+    assert_eq!(fs::read(mirror.join("a.txt")).unwrap(), b"first-file-content", "first placed file must not be truncated by the second");
+    assert_eq!(fs::read(mirror.join("b.txt")).unwrap(), b"second-file-content");
+    assert_eq!(tracked(&mirror), vec!["a.txt".to_string(), "b.txt".to_string(), "init.txt".to_string()]);
+    assert_eq!(git_text(&mirror, &["status", "--porcelain", "--untracked-files=all", "--ignored"]), "");
+    assert_eq!(copy_tmps_in(&mirror), vec!["agentoffice-copy.tmp".to_string()]);
+}
+
+// TMPN: restore cleans up both legacy fixed and unique `.git/agentoffice-copy*.tmp` leftovers.
+#[tokio::test]
+async fn restore_cleans_up_legacy_and_unique_copy_tmps() {
+    let (user, _data, area) = setup("tmpn-restore-tmps");
+    put(&user, "a.txt", b"v1");
+    import_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    let mirror = area.mirror();
+    fs::write(mirror.join(".git/agentoffice-copy.tmp"), b"legacy").unwrap();
+    fs::write(mirror.join(".git/agentoffice-copy.4242-0-0123456789ab.tmp"), b"unique").unwrap();
+    fs::write(mirror.join(".git/agentoffice-copy.other.tmp"), b"keep").unwrap();
+    put(&mirror, "a.txt", b"dirty");
+
+    sync_plain(&area, &ScanOptions::v1(), &Native).await.unwrap();
+    assert!(copy_tmps_in(&mirror).is_empty());
+    assert!(mirror.join(".git/agentoffice-copy.other.tmp").exists(), "unrelated .tmp must not be removed");
 }

@@ -33,12 +33,13 @@ const SOURCE: &str = include_str!("../../../assets/world-catalog.json");
 
 /// How many items each category has in this version of the catalog (retired ones included).
 ///
-/// The one place where the numbers are written down: the tests here, of the UI (`packages/ui/test/fixtures/catalogCounts.ts`)
-/// and of the contract (`packages/kernel-conformance/test/world-catalog.test.ts`) all read this table.
+/// The one place where the numbers are written down, together with `EXPECTED_SETS`: the tests here, of the UI
+/// (`packages/ui/test/fixtures/catalogCounts.ts`) and of the contract
+/// (`packages/kernel-conformance/test/world-catalog.test.ts`) all read them here.
 /// 并入别的小世界块时由计划方重算。
 pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
-    (Category::Character, 8),
-    (Category::Apparel, 87),
+    (Category::Character, 16),
+    (Category::Apparel, 107),
     (Category::Gear, 12),
     (Category::Furniture, 78),
     (Category::Decor, 38),
@@ -46,6 +47,9 @@ pub const EXPECTED_COUNTS: [(Category, usize); 8] = [
     (Category::Facility, 10),
     (Category::Pet, 6),
 ];
+/// How many sets it has: outfits, furnishings and seasons.
+#[cfg(test)]
+const EXPECTED_SETS: usize = 25;
 
 /// Upper bound of every price (`WorldCatalogItem.price`).
 pub const MAX_PRICE: i64 = 100_000;
@@ -219,6 +223,7 @@ impl Item {
 
     /// Can be bought at all: not free, not retired and not a milestone reward. Ownership,
     /// prerequisites and the balance are the purchase's own checks.
+    #[cfg(test)]
     pub fn is_purchasable(&self) -> bool {
         !self.is_free() && !self.is_retired() && !self.is_reward()
     }
@@ -232,6 +237,7 @@ impl Item {
     }
 
     /// The equipment slot of an apparel item; `None` for every other category.
+    #[cfg(test)]
     pub fn apparel_slot(&self) -> Option<&str> {
         if self.category == Category::Apparel { self.slot.as_deref() } else { None }
     }
@@ -304,6 +310,7 @@ pub fn catalog() -> &'static Value {
 }
 
 /// `WorldCatalog.version` (the snapshot's `catalogVersion`).
+#[cfg(test)]
 pub fn version() -> &'static str {
     &builtin().version
 }

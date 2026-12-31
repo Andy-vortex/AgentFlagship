@@ -77,6 +77,8 @@ export const ORG_LIMITS = {
   timeLimitSecs: { min: 30, max: 7200 },      // P11
   maxTasksPerRun: { min: 1, max: 12 },        // P12
   maxAttempts: { min: 1, max: 6 },            // P13; the kernel's own cap is 6
+  skills: { maxCount: 100, min: 1, max: 120 },  // P14, per key
+  mcpTools: { maxCount: 32, min: 1, max: 64 },  // P15, per name
   positions: { min: 1, max: 32 },             // ruling: presets may be deleted, but one position must remain
   departments: { max: 32 },
   members: { max: 500 },                      // rows of the assignment table; far more than anybody has, and keeps a write quick
@@ -96,7 +98,7 @@ export interface OrgDuties {
 }
 
 /**
- * What a position allows (P1–P13, all enforced by the kernel once the organization is enforced).
+ * What a position allows (P1–P15, all enforced by the kernel once the organization is enforced).
  * Effective permission = position ∩ the member's own limits ∩ today's rules; a position can only
  * restrict, never widen today's rules. The user's own gates (approving plans, granting commands
  * and plugins, consenting to read other tools' settings) are not permissions and no position has them.
@@ -132,9 +134,28 @@ export interface OrgGrants {
   maxTasksPerRun: number | null;
   /** P13: at most this many attempts per task, 1..6; null = the kernel's 6. Effective = the smaller one. */
   maxAttempts: number | null;
+  /**
+   * P14: which of the skills the project allows may be used, by plugin id (`skill:<source>:<id>`, orgSkillKey; the id
+   * comes from the file name, so it is the same in every project). Absent or null = no limit, [] = none at all. The
+   * project's own grant comes first: a skill listed here is still away while the project does not allow it.
+   */
+  skills?: string[] | null;
+  /**
+   * P15: which of the MCP tools the project allows may be called (ORG_MCP_TOOLS), by whoever is the session's
+   * supervisor. Absent, null and [] as in `skills`; the project's own grant comes first here too.
+   */
+  mcpTools?: string[] | null;
 }
+/** The `skills` entry of a skill, as the kernel's `skill_key` writes it. */
+export const orgSkillKey = (skill: { source?: 'global' | 'workspace'; id: string }): string => `skill:${skill.source ?? 'global'}:${skill.id}`;
+/** The MCP tools there are, in the kernel's order (`ACTIONS` in crates/kernel/src/orchestrator/plugins.rs). */
+export const ORG_MCP_TOOLS = [
+  'match_and_load_skill', 'propose_execution_plan', 'dispatch_worker', 'inspect_and_verify', 'search_conversation_history', 'read_history_message',
+  'get_repo_map', 'find_symbol', 'read_symbol_body', 'find_references', 'get_project_blueprint',
+] as const;
+export type OrgMcpTool = (typeof ORG_MCP_TOOLS)[number];
 export type OrgGrantKey = keyof OrgGrants;
-export type OrgGrantCode = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6' | 'P7' | 'P8' | 'P9' | 'P10' | 'P11' | 'P12' | 'P13';
+export type OrgGrantCode = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6' | 'P7' | 'P8' | 'P9' | 'P10' | 'P11' | 'P12' | 'P13' | 'P14' | 'P15';
 
 /** Every grant with its code, in P order (the UI lists them in this order). */
 export const ORG_GRANT_INFO: readonly { key: OrgGrantKey; code: OrgGrantCode }[] = [
@@ -151,9 +172,11 @@ export const ORG_GRANT_INFO: readonly { key: OrgGrantKey; code: OrgGrantCode }[]
   { key: 'timeLimitSecs', code: 'P11' },
   { key: 'maxTasksPerRun', code: 'P12' },
   { key: 'maxAttempts', code: 'P13' },
+  { key: 'skills', code: 'P14' },
+  { key: 'mcpTools', code: 'P15' },
 ];
 
-/** Grants that restrict nothing: what a member without a position, or any member while the organization is not enforced, gets. */
+/** Grants that restrict nothing (`skills` and `mcpTools` are absent then): what a member without a position, or any member while the organization is not enforced, gets. */
 export const ORG_UNRESTRICTED_GRANTS: OrgGrants = {
   canSupervise: true, canReview: true, canWrite: true, roles: ['design', 'implement', 'verify', 'docs'],
   autoDispatch: true, advisable: true, mentionable: true, mcpDispatchable: true, recoveryPickable: true,
@@ -254,10 +277,18 @@ export const ORG_DIAGNOSTIC_CODES = [
   'SUBTREE_EMPTY',
   'REPORTS_CYCLE',
   'UNKNOWN_MEMBER',
+  'UNKNOWN_MCP_TOOL',
+  'POSITION_LOST',
+  'MEMBER_ID_CLASH',
+  'MEMBER_OLD_ROWS',
 ] as const;
 export type OrgDiagnosticCode = (typeof ORG_DIAGNOSTIC_CODES)[number];
 export type OrgDiagnosticSeverity = 'error' | 'warn';
-/** ext-roles.md 5.4. REPORTS_CYCLE is never found: a write, a check and an import refuse a cycle with 400 INVALID_ORG. */
+/**
+ * ext-roles.md 5.4. REPORTS_CYCLE is never found: a write, a check and an import refuse a cycle with 400 INVALID_ORG.
+ * MEMBER_ID_CLASH: members there really are whose ids are the same but for case; neither may do anything while limits hold.
+ * MEMBER_OLD_ROWS (GET /api/org alone): what is stored for a member was written otherwise than under its own id.
+ */
 export const ORG_DIAGNOSTIC_SEVERITY: Readonly<Record<OrgDiagnosticCode, OrgDiagnosticSeverity>> = {
   NO_SUPERVISOR_ELIGIBLE: 'error',
   CURRENT_SUPERVISOR_NOT_ELIGIBLE: 'error',
@@ -267,6 +298,10 @@ export const ORG_DIAGNOSTIC_SEVERITY: Readonly<Record<OrgDiagnosticCode, OrgDiag
   SUBTREE_EMPTY: 'warn',
   REPORTS_CYCLE: 'error',
   UNKNOWN_MEMBER: 'warn',
+  UNKNOWN_MCP_TOOL: 'warn',
+  POSITION_LOST: 'error',
+  MEMBER_ID_CLASH: 'error',
+  MEMBER_OLD_ROWS: 'warn',
 };
 
 export interface OrgDiagnostic {
@@ -274,11 +309,19 @@ export interface OrgDiagnostic {
   severity: OrgDiagnosticSeverity;
   /** Plain Chinese for the user. */
   message: string;
+  /** Stable digest of an error-level finding (code + involved object ids in canonical order). Absent on warnings. */
+  digest?: string;
   agentIds?: string[];
   /** CURRENT_SUPERVISOR_NOT_ELIGIBLE: the sessions whose supervisor lost eligibility. */
   sessionIds?: string[];
   /** NO_EXECUTOR_FOR_ROLE: the role nobody can take. */
   role?: OrgTaskRole;
+}
+
+/** One error-level finding the user saw and confirmed: both `code` and `digest` must match what the kernel computes on save. */
+export interface OrgAcknowledge {
+  code: OrgDiagnosticCode;
+  digest: string;
 }
 
 /**
@@ -297,6 +340,28 @@ export interface OrgSnapshot {
   departments: OrgDepartment[];
   members: OrgMember[];
   diagnostics: OrgDiagnostic[];
+  /** Only after the limits went off in spite of damage, and until they are on again. */
+  switchedOff?: OrgSwitchedOff;
+}
+
+/** The limits are off since `at` because the user switched them off while the stored organization was damaged. Shown, and nothing else goes by it. */
+export interface OrgSwitchedOff {
+  at: number;
+  /** By `?repair=true`; else by the first way out, with something lost. */
+  repaired: boolean;
+  /** The rules that could not be read then and were stored as off; what they were is not known. */
+  rulesLost: (keyof OrgRules)[];
+}
+
+/** `readable` of 409 ORG_UNREADABLE while `limits` is 'on': which parts can be read, each by itself. All of them, when the damage is in none of these. */
+export interface OrgReadable { switch: boolean; rules: boolean; positions: boolean; departments: boolean; members: boolean }
+
+/** A member id a write or a file had in another case, or with blanks around it, and the member's own it was stored under. */
+export interface OrgRenamedMember { from: string; to: string }
+/** The answer to `PUT /api/org` and to an import. Other pages get the OrgSnapshot of the event, without this. */
+export interface OrgSavedSnapshot extends OrgSnapshot {
+  /** Each once; absent when every id was the member's own. An id that belongs to nobody stays as it is (UNKNOWN_MEMBER). */
+  renamedMembers?: OrgRenamedMember[];
 }
 
 /** "未生效 / 已生效" (ruling Q4 b, c): the UI shows this state on the organization page and member profiles. */
@@ -322,13 +387,15 @@ export interface PutOrgRequest {
   departments: OrgDepartmentInput[];
   members: OrgMemberInput[];
   /**
-   * Turning enforcement on with error-level diagnostics needs each of their codes here; otherwise 409
-   * ORG_NOT_READY. It must be the only change of its request (400 INVALID_ORG, path `enforced`), so a
-   * template or an import never brings it along. While it is on, a write needs the codes of the error-level
-   * diagnostics it adds (one about other members than before counts as added), otherwise the same 409; its
-   * `diagnostics` are all there would be, also those there were before. While nothing applies positions it is always 409 ORG_NOT_READY.
+   * Turning enforcement on with error-level diagnostics needs each of them here with both its code and
+   * its digest; otherwise 409 ORG_NOT_READY. Legacy requests with code only (no digest) are treated as
+   * unacknowledged (409). It must be the only change of its request (400 INVALID_ORG, path `enforced`),
+   * so a template or an import never brings it along. While it is on, a write needs the code and digest
+   * of each error-level diagnostic it adds (one about other members or sessions than before counts as
+   * added), otherwise the same 409; its `diagnostics` are all there would be, also those there were
+   * before. While nothing applies positions it is always 409 ORG_NOT_READY.
    */
-  acknowledge?: OrgDiagnosticCode[];
+  acknowledge?: OrgAcknowledge[];
   /**
    * The stored positions whose salary multiplier this request changes: exactly those, each with the multiplier stored now
    * and the one it gets. Otherwise 409 ORG_PAY_NOT_CONFIRMED with OrgPayDifference[] and nothing is stored. A client puts a
@@ -409,6 +476,8 @@ export interface OrgCheckResponse {
   pay: OrgPayChange[];
   /** The findings of the organization as the file has it. */
   diagnostics: OrgDiagnostic[];
+  /** Ids of the file that are taken for a member's own; `changes` and `pay` have the own ones. As in OrgSavedSnapshot. */
+  renamedMembers?: OrgRenamedMember[];
 }
 export interface OrgPayPlace { id: string; name: string }
 /** Names one row of OrgCheckResponse.pay. */
@@ -482,6 +551,8 @@ export const ORG_ROUTES = {
   /** `?members=false` leaves the assignments out. */
   exportOrg: { method: 'GET', path: '/api/org/export' },
   importOrg: { method: 'POST', path: '/api/org/import' },
+  /** 204. Only for an organization that cannot be read (409 ORG_UNREADABLE) or saved (POSITION_LOST): the limits go off, nothing else changes. `?repair=true`, after a yes of its own: also when the switch takes no writing (409 ORG_SWITCH_DAMAGED); its table is set aside and made anew. */
+  switchOffOrg: { method: 'POST', path: '/api/org/switch-off' },
   getEffective: { method: 'GET', path: '/api/org/effective/{agentId}' },
 } as const;
 export type OrgRouteName = keyof typeof ORG_ROUTES;
@@ -492,6 +563,14 @@ export const ORG_ERROR_CODES = [
   'REVISION_CONFLICT',         // 409
   'ORG_NOT_READY',             // 409, enforcing with unacknowledged error diagnostics
   'ORG_PAY_NOT_CONFIRMED',     // 409, with `payDifferences`: a stored salary multiplier would change without its row in `payChanges`
+  'ORG_UNREADABLE',            // 409, the stored data is damaged; the organization's own routes add `limits`: 'on' (nobody is let through; with `readable`) or 'off', and `switchedOff` as in OrgSnapshot
+  'ORG_NEEDS_UNREADABLE',      // 409 of getOrg and putOrg: the organization can be read, and something else its page is made of cannot (the members, their connections, the sessions); `error` says what and why, and `limits`, `readable` and `switchedOff` are there as with ORG_UNREADABLE
+  'ORG_NOT_READ',              // 409, the stored data was not reached this time (locked, or its file does not open): try again; ORG_UNREADABLE once the disk failed several times in a row
+  'ORG_NOT_SWITCHED_OFF',      // 409 of switchOffOrg and putOrg: the database takes no writing at all, so the limits are as they were
+  'ORG_SWITCH_DAMAGED',        // 409 of the same: only the table of the switch takes none; switchOffOrg with `?repair=true` helps
+  'ORG_SWITCH_NOT_REACHED',    // 409 of the same: the limits still hold because of something else than the switch (what the page needs beside the organization does not read, a save failed elsewhere); `error` says what, and switchOffOrg with `?repair=true` asks for the switch alone
+  'ORG_SWITCH_NOT_MENDED',     // 409 of `?repair=true`: that did not work, and nothing was changed; `error` says what is in the way
+  'ORG_POSITION_LOST',         // 409, a plan is approved whose run needs a member whose position is not there any more; the card still waits
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
   'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again
   'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan; plan approval when nobody may do one of its tasks

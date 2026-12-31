@@ -8,12 +8,13 @@
 // the registry does not know falls back to the default for its place, never an error, so a catalog that
 // is newer than the UI still renders. Pure (no three, no React); covered by test/office3d/appearance.test.ts.
 import type { ApparelSlot, EquippedItem, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
+import { isMemberAid } from '@agent-office/shared/world';
 import type { ACCESSORY_MODELS } from './furniture.ts';
 import {
   SEASON_BOTTOMS, SEASON_FACEWEAR, SEASON_HANDHELD, SEASON_HEADWEAR, SEASON_ORNAMENTS, SEASON_TOPS,
   type SeasonFaceShape, type SeasonHandShape, type SeasonHeadShape, type SeasonOrnamentShape,
 } from './seasonLooks.ts';
-import { CHARACTER_MODELS, assignCharacterModels, stableHash, type CharacterModel } from './profile.ts';
+import { CHARACTER_MODELS, FIRST_CHARACTERS, assignCharacterModels, stableHash, type CharacterModel } from './profile.ts';
 
 /** The five equipment slots, in the order of ApparelSlot (packages/shared/src/world.ts). */
 export const SLOTS = ['top', 'bottom', 'head', 'face', 'desk'] as const satisfies readonly ApparelSlot[];
@@ -50,9 +51,18 @@ export type AccessoryModel = (typeof ACCESSORY_MODELS)[number];
 /** Procedural desk ornaments: built in scene/accessoryShapes.ts, stood on a desk at a place the layout gives. */
 export type OrnamentShape = 'cactus' | 'trophy' | 'duck' | 'cup-100' | SeasonOrnamentShape;
 
+/** Patterns woven into tops and bottoms, drawn by the outfit shader (scene/palette.ts). */
+export type ClothPattern = 'stripe' | 'dot' | 'plaid' | 'gradient';
+/** What one region of an outfit is made of: a colour, a pattern, and the pattern's second colour (the lower end of a gradient; the strings of a hoodie). */
+export interface Cloth {
+  color: string;
+  pattern?: ClothPattern;
+  accent?: string;
+}
+
 export type AppearanceEntry =
   | { key: string; place: 'character'; label: string; kind: 'model'; model: CharacterModel }
-  | { key: string; place: 'top' | 'bottom'; label: string; kind: 'palette'; color: string }
+  | { key: string; place: 'top' | 'bottom'; label: string; kind: 'palette'; color: string; pattern?: ClothPattern; accent?: string; cut?: 'hoodie' }
   | { key: string; place: 'head' | 'face'; label: string; kind: 'procedural'; shape: WearableShape; color: string; accent: string }
   | { key: string; place: 'face'; label: string; kind: 'accessory-model'; model: AccessoryModel; color: string; accent: string }
   | { key: string; place: 'hand'; label: string; kind: 'procedural'; shape: HandShape; color: string; accent: string }
@@ -69,10 +79,14 @@ export const CHARACTER_KEY_VARIANT = 'default';
 const CHARACTER_LABELS: Record<string, string> = {
   'female-a': '女生 A', 'female-b': '女生 B', 'female-c': '女生 C', 'female-d': '女生 D',
   'male-a': '男生 A', 'male-b': '男生 B', 'male-c': '男生 C', 'male-d': '男生 D',
+  'female-e': '女生 E', 'female-f': '女生 F', 'male-e': '男生 E', 'male-f': '男生 F', 'male-g': '男生 G',
+  worker: '工程师傅', robot: '小机器人', alien: '外星朋友',
 };
 
 /** Skin of the characters, by file name; everybody else is light. */
-const SKIN: Readonly<Record<string, SkinTone>> = { 'female-a': 'dark', 'male-a': 'dark', 'female-c': 'tan' };
+const SKIN: Readonly<Record<string, SkinTone>> = {
+  'female-a': 'dark', 'male-a': 'dark', 'female-c': 'tan', 'male-f': 'tan', worker: 'dark', alien: 'dark',
+};
 
 export function skinToneOf(model: string): SkinTone {
   return SKIN[model.slice(model.lastIndexOf('/') + 1).replace(/^character-|\.glb$/g, '')] ?? 'light';
@@ -88,7 +102,7 @@ export function characterKeyOf(model: CharacterModel): string {
 export const TOP_COLORS: ReadonlyArray<[variant: string, label: string, hex: string]> = [
   ['red', '红色上衣', '#d9534f'], ['orange', '橙色上衣', '#ee8a3c'], ['yellow', '黄色上衣', '#efc54a'],
   ['green', '绿色上衣', '#58ad68'], ['teal', '青色上衣', '#2fa197'], ['sky', '天蓝上衣', '#6cb6e4'],
-  ['blue', '蓝色卫衣', '#4a76cf'], ['indigo', '靛蓝上衣', '#5b5bb6'], ['purple', '紫色上衣', '#9a6ad4'],
+  ['blue', '蓝色上衣', '#4a76cf'], ['indigo', '靛蓝上衣', '#5b5bb6'], ['purple', '紫色上衣', '#9a6ad4'],
   ['pink', '粉色上衣', '#e98db3'], ['white', '白色上衣', '#e9ecf2'], ['charcoal', '炭灰上衣', '#4b505c'],
 ];
 
@@ -97,6 +111,32 @@ export const BOTTOM_COLORS: ReadonlyArray<[variant: string, label: string, hex: 
   ['navy', '藏青下装', '#34406b'], ['denim', '牛仔蓝下装', '#4d6fa8'], ['black', '黑色下装', '#2f3136'],
   ['grey', '灰色下装', '#7a808c'], ['khaki', '卡其下装', '#c2a878'], ['brown', '棕色下装', '#7b5a43'],
   ['olive', '橄榄绿下装', '#6b7a46'], ['burgundy', '酒红下装', '#7d3a4a'],
+];
+
+type Patterned = readonly [variant: string, label: string, pattern: ClothPattern, color: string, accent: string];
+
+/** Patterned tops: four patterns in three colours each. Never picked as a default. */
+export const TOP_PATTERNS: readonly Patterned[] = [
+  ['stripe.navy', '海军条纹上衣', 'stripe', '#f3efe6', '#35528f'], ['stripe.red', '红白条纹上衣', 'stripe', '#f6efe4', '#d9534f'],
+  ['stripe.honey', '蜜蜂条纹上衣', 'stripe', '#f2c247', '#4a3d36'],
+  ['dot.pink', '粉色波点上衣', 'dot', '#ec8bb0', '#fff8f0'], ['dot.navy', '藏青波点上衣', 'dot', '#3b4f8c', '#f6ecd6'],
+  ['dot.lemon', '柠檬波点上衣', 'dot', '#f7de78', '#ec7a4f'],
+  ['plaid.red', '红色格子上衣', 'plaid', '#d4504c', '#3a2a33'], ['plaid.green', '绿色格子上衣', 'plaid', '#5b9a6c', '#f2e6c2'],
+  ['plaid.blue', '蓝色格子上衣', 'plaid', '#6596d8', '#f5f1e8'],
+  ['gradient.sunset', '落日渐变上衣', 'gradient', '#ffc061', '#e0507f'], ['gradient.ocean', '海洋渐变上衣', 'gradient', '#8fe0e4', '#3a5cc0'],
+  ['gradient.aurora', '极光渐变上衣', 'gradient', '#93e6b4', '#8a68d8'],
+];
+
+/** Patterned bottoms, one of each pattern. Never picked as a default. */
+export const BOTTOM_PATTERNS: readonly Patterned[] = [
+  ['stripe.navy', '藏青条纹下装', 'stripe', '#3c4a78', '#dfe4ef'], ['dot.berry', '莓果波点下装', 'dot', '#8c4562', '#f8e6ea'],
+  ['plaid.khaki', '卡其格子下装', 'plaid', '#c9ae7c', '#6b4a34'], ['gradient.denim', '水洗渐变下装', 'gradient', '#9cc0ea', '#33508c'],
+];
+
+/** Hoodies: the hood, the pocket and the strings are a shape of their own (scene/hoodie.ts), the sleeves are painted. */
+export const HOODIES: ReadonlyArray<[variant: string, label: string, hex: string, strings: string]> = [
+  ['blue', '蓝色卫衣', '#4a76cf', '#f4f1ea'], ['oat', '燕麦色卫衣', '#d9c6a5', '#8a6b4c'],
+  ['pink', '粉色卫衣', '#ee9dbb', '#fffaf5'], ['forest', '森林绿卫衣', '#4f8a68', '#f2d9a0'],
 ];
 
 type Worn<S> = readonly [key: string, label: string, shape: S, color: string, accent: string];
@@ -143,7 +183,10 @@ function buildRegistry(): Record<string, AppearanceEntry> {
       return { key, place: 'character', label: CHARACTER_LABELS[key.split('.')[1]] ?? key, kind: 'model', model };
     }),
     ...TOP_COLORS.map(([v, label, color]): AppearanceEntry => ({ key: `top.shirt.${v}`, place: 'top', label, kind: 'palette', color })),
+    ...TOP_PATTERNS.map(([v, label, pattern, color, accent]): AppearanceEntry => ({ key: `top.${v}`, place: 'top', label, kind: 'palette', color, pattern, accent })),
+    ...HOODIES.map(([v, label, color, accent]): AppearanceEntry => ({ key: `top.hoodie.${v}`, place: 'top', label, kind: 'palette', color, accent, cut: 'hoodie' })),
     ...BOTTOM_COLORS.map(([v, label, color]): AppearanceEntry => ({ key: `bottom.pants.${v}`, place: 'bottom', label, kind: 'palette', color })),
+    ...BOTTOM_PATTERNS.map(([v, label, pattern, color, accent]): AppearanceEntry => ({ key: `bottom.${v}`, place: 'bottom', label, kind: 'palette', color, pattern, accent })),
     ...HEADWEAR.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `head.${k}`, place: 'head', label, kind: 'procedural', shape, color, accent })),
     ...FACEWEAR.map(([k, label, shape, color, accent]): AppearanceEntry => ({ key: `face.${k}`, place: 'face', label, kind: 'procedural', shape, color, accent })),
     { key: 'face.sunglasses.black', place: 'face', label: '墨镜', kind: 'accessory-model', model: '/models/characters/aid-sunglasses.glb', color: '#22252c', accent: '#3c4a63' },
@@ -200,14 +243,14 @@ function pick<T>(list: readonly T[], hash: number, shift: number): T {
 
 /**
  * Default look of one member, from its id alone: the same on every machine and in every session.
- * The character is the one the id prefers (stableHash % 8), which is what assignCharacterModels gives a
+ * The character is the one the id prefers (stableHash % FIRST_CHARACTERS), which is what assignCharacterModels gives a
  * member whose preferred model is free; use defaultAppearances for a whole team. Headwear, face, hand and
  * desk stay empty by default.
  */
 export function defaultAppearance(agentId: string): Appearance {
   const h = stableHash(agentId);
   return {
-    character: characterKeyOf(CHARACTER_MODELS[h % CHARACTER_MODELS.length]),
+    character: characterKeyOf(CHARACTER_MODELS[h % FIRST_CHARACTERS]),
     top: `top.shirt.${pick(TOP_COLORS, h, 8)[0]}`,
     bottom: `bottom.pants.${pick(BOTTOM_COLORS, h, 16)[0]}`,
     head: null,
@@ -219,7 +262,7 @@ export function defaultAppearance(agentId: string): Appearance {
 
 /**
  * Default looks of a team. The character of each member is exactly the one assignCharacterModels gives
- * over the same ids (two members on screen share a model only once all 8 are in use); the rest is
+ * over the same ids (two members on screen share a model only once all 16 are in use); the rest is
  * defaultAppearance(id).
  */
 export function defaultAppearances(ids: readonly string[]): Map<string, Appearance> {
@@ -285,13 +328,20 @@ export function resolveAppearances(
 /** The model file of a resolved look (falls back to the id's preferred model if the key is somehow unknown). */
 export function characterModelOf(look: Appearance, agentId: string): CharacterModel {
   const entry = lookupAsset(look.character, 'character');
-  return entry?.kind === 'model' ? entry.model : CHARACTER_MODELS[stableHash(agentId) % CHARACTER_MODELS.length];
+  return entry?.kind === 'model' ? entry.model : CHARACTER_MODELS[stableHash(agentId) % FIRST_CHARACTERS];
 }
 
 /** Colour (#rrggbb) of a top or bottom key; null when the key is not a colour of that slot. */
 export function paletteColor(key: string | null, slot: 'top' | 'bottom'): string | null {
   const entry = lookupAsset(key, slot);
   return entry?.kind === 'palette' ? entry.color : null;
+}
+
+/** What a top or bottom key is made of; null when the key is not cloth of that slot. */
+export function clothOf(key: string | null, slot: 'top' | 'bottom'): Cloth | null {
+  const entry = lookupAsset(key, slot);
+  if (entry?.kind !== 'palette') return null;
+  return { color: entry.color, ...(entry.pattern ? { pattern: entry.pattern } : {}), ...(entry.accent ? { accent: entry.accent } : {}) };
 }
 
 // ---- Test and demo data -------------------------------------------------------------------------
@@ -301,7 +351,7 @@ type DemoProfile = Omit<WorldMemberProfile, 'equipment'> & LookProfile;
 /**
  * Test and demo only: looks set on `window.__AO_OFFICE3D_LOOKS__` before the view opens (the same kind
  * of page global as `__AO_OFFICE3D_TEAM__`). Accepts an array of
- * `{ agentId, characterKey?, equipment?: { <slot>: assetKey | { assetKey } } }`; anything else is
+ * `{ agentId, characterKey?, aid?, equipment?: { <slot>: assetKey | { assetKey } } }`; anything else is
  * ignored. Nothing is stored or sent; without the global this returns null.
  */
 export function looksOverride(globalObject: unknown): DemoProfile[] | null {
@@ -323,6 +373,7 @@ export function looksOverride(globalObject: unknown): DemoProfile[] | null {
     out.push({
       agentId: r.agentId, displayName: null, characterKey: typeof r.characterKey === 'string' ? r.characterKey : null,
       tonePreset: 'default', toneText: '', catchphrase: '', equipment, revision: 0, updatedAt: null, known: true,
+      ...(isMemberAid(r.aid) ? { aid: r.aid } : {}),
     });
   }
   return out;

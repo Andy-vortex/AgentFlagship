@@ -10,19 +10,21 @@ use serde_json::{Value, json};
 
 use super::adjustment::alternatives;
 use super::batch_review::MERGE_LEFT;
+use super::carry_on;
 use super::delivery::has_review;
 use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base, Merge};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{TaskState, emit};
-use super::recovery::{agents, assert_approved, assert_policy, inspect, verify_landed, visible};
+use super::recovery::{agents, assert_approved, assert_policy, inspect, stopped_removal, verify_landed, visible};
 use super::stopping::{self, Asked};
 use super::{runs, shown, take_back};
 use crate::error::ApiError;
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
-use crate::local::{settle, undo};
-use crate::org::effective::{Way, stamp_ways};
+use crate::local::{lost, settle, undo};
+use crate::org::effective::{Code, Way, stamp_ways};
+use crate::org::unreadable;
 use crate::repo;
 use crate::server::Shared;
 
@@ -75,33 +77,85 @@ fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::conflict(message, Some("RECOVERY_CONFLICT"))
 }
 
+fn position_refused(message: impl Into<String>) -> ApiError {
+    ApiError::conflict(message, Some(Code::AssignmentRefused.as_str()))
+}
+
+fn org_unread(code: Option<&'static str>, message: impl Into<String>) -> ApiError {
+    match code {
+        Some(code) => ApiError::conflict(message, Some(code)),
+        None => conflict(message),
+    }
+}
+
+/// Who may do each task of a run from a click on, and the tasks that are taken over by it (P9).
+struct Agreed {
+    routes: Value,
+    handed_over: Vec<String>,
+}
+
 /// The lists of `run` after "go on" or "give it to somebody else", once the click was given to exactly them.
 /// `held`: the task is on the card because a position holds it, and the member was offered for that.
-fn agreed_routes(crew: &Crew, run: &Value, request: &Value, roster: &[Value], held: bool) -> Result<Option<Value>, ApiError> {
+fn agreed_routes(
+    crew: &Crew,
+    run: &Value,
+    request: &Value,
+    roster: &[Value],
+    open_ids: &std::collections::HashSet<String>,
+    held: bool,
+) -> Result<Agreed, ApiError> {
     let sent = request["shown"].as_str();
     let mut routes = run["routes"].as_object().cloned().unwrap_or_default();
     if request["action"] == "resume" {
         let lists = lineup::resumed(crew, run);
+        for (id, next) in &lists {
+            if next.entries.is_empty()
+                && open_ids.contains(id)
+                && let Some(task) = arr(&run["tasks"]).into_iter().find(|t| t["id"] == id.as_str())
+                && let Some(why) = lineup::halted(crew, run, &task)
+            {
+                return Err(match crew.positions.unread_info() {
+                    Some((unread_why, code)) => org_unread(code, format!("现在继续不了。{unread_why}")),
+                    None => position_refused(format!("现在继续不了：“{}”按组织架构不能派工。{why}", s(&task, "title"))),
+                });
+            }
+        }
         shown::check_resume(run, &lists, sent)?;
+        let handed_over = lineup::handed_over(crew, run, &lists);
         routes.extend(lists.into_iter().map(|(id, next)| (id, json!(next.entries))));
+        Ok(Agreed { routes: Value::Object(routes), handed_over })
     } else {
         let (task_id, member) = (s(request, "taskId"), s(request, "agentId"));
         let locked = s(&run["lockedAgentIds"], task_id);
-        let task = arr(&run["tasks"]).into_iter().find(|t| t["id"] == task_id).filter(|t| {
+        let task = arr(&run["tasks"]).into_iter().find(|t| t["id"] == task_id);
+        if task.is_some()
+            && let Some((why, code)) = crew.positions.unread_info()
+        {
+            return Err(org_unread(code, not_reassigned(why)));
+        }
+        let task = task.filter(|t| {
             let others = alternatives(roster, locked, t, last_model(run, task_id).as_deref());
             (!locked.is_empty() && others.iter().any(|a| a["id"] == member))
                 || held
                 || lineup::stuck(crew, run, t).is_some_and(|m| m.iter().any(|id| id == member))
         });
         let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
+        // On its own: a yes to nobody at all has a digest too.
+        if let Some(why) = crew.against_member(&task, member, Way::Recovery) {
+            return Err(position_refused(not_reassigned(&why)));
+        }
         let entries = lineup::shown(&crew.takeover(&task, Some(member)));
         if held && entries.is_empty() {
             return Err(ApiError::conflict("改派成员或任务状态已变化", None));
         }
         shown::check_reassign(run, task_id, member, &entries, sent)?;
         routes.insert(task_id.into(), json!(entries));
+        Ok(Agreed { routes: Value::Object(routes), handed_over: vec![task_id.into()] })
     }
-    Ok(Some(Value::Object(routes)))
+}
+
+fn not_reassigned(why: &str) -> String {
+    format!("没有改派。{why}")
 }
 
 /// The model the last attempt of `task` broke off with.
@@ -142,6 +196,12 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     if state.orchestrator.shutting_down() || !visible(state, &run) || run["workspaceKey"] != session["workspacePath"] {
         return Err(conflict("当前会话没有可操作的恢复记录"));
     }
+    // Before git is asked: it would only find no repository there.
+    if !matches!(s(&request, "action"), "end" | "dismiss")
+        && let Some(why) = stopped_removal(state, &run).await
+    {
+        return Err(conflict(why));
+    }
     let active = run["phase"] == "RUNNING";
     let live = state.orchestrator.registry().run(run_id);
     let supervisor = s(&session, "supervisorAgentId").to_string();
@@ -152,20 +212,52 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let agent_id = s(&request, "agentId").to_string();
     let preview = &checked.preview;
     let integration = checked.integration.clone();
+    if action == "reassign" {
+        let suggestion = &preview["suggestion"];
+        if let Some(refused) =
+            arr(&suggestion["refused"]).into_iter().find(|r| suggestion["taskId"] == task_id.as_str() && r["id"] == agent_id.as_str())
+        {
+            return Err(position_refused(not_reassigned(s(&refused, "message"))));
+        }
+    }
     if !has_action(preview, &action) {
+        if action == "resume"
+            && let Some(why) = &checked.resume_refused
+        {
+            return Err(match &checked.unread {
+                Some((_, code)) => org_unread(*code, why),
+                None => position_refused(why),
+            });
+        }
+        if action == "reassign"
+            && let Some((why, code)) = &checked.unread
+        {
+            return Err(org_unread(*code, not_reassigned(why)));
+        }
         return Err(conflict(s(preview, "reason")));
     }
     let live_pending = async |task: &str| match &live {
         Some((r, _)) => r.lock().await.states.get(task) == Some(&TaskState::Pending),
         None => false,
     };
+    #[cfg(test)]
+    state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Checked).await;
+    // The end of the run is stored before its candidate is put in order: the click waits for that.
+    if action == "resume"
+        && !active
+        && let Some((r, _)) = &live
+    {
+        drop(r.lock().await);
+    }
     if action == "reassign" {
         let suggestion = &preview["suggestion"];
         if suggestion["taskId"] != task_id.as_str()
             || !arr(&suggestion["alternatives"]).iter().any(|a| a["id"] == agent_id.as_str())
             || (active && !live_pending(&task_id).await)
         {
-            return Err(conflict("该改派不符合当前任务或成员限制"));
+            let refused =
+                arr(&suggestion["refused"]).into_iter().find(|r| suggestion["taskId"] == task_id.as_str() && r["id"] == agent_id.as_str());
+            return Err(conflict(refused.map_or("该改派不符合当前任务或成员限制".into(), |r| not_reassigned(s(&r, "message")))));
         }
         if active {
             let candidate = match &live {
@@ -179,6 +271,11 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let publishing = action == "publish" || action == "overwrite";
     if publishing && !has_review(&run) {
         return Err(conflict("验收依据不完整，请重新核对"));
+    }
+    // It goes on from the copy as it is; that something is wrong with the folder is not to be found out at its end.
+    if matches!(action.as_str(), "prepare" | "resume") && run["targetKind"] == LOCAL_FOLDER {
+        let known = crate::local::work::nothing_unknown(state, s(&run, "workspaceKey")).await;
+        known.map_err(|why| conflict(format!("{why}这一轮还停着的时候不能撤销，要撤销的话请先结束这一轮。")))?;
     }
     if (publishing || matches!(action.as_str(), "prepare" | "resume"))
         && let Some(i) = &integration
@@ -197,6 +294,11 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let asked = stopping::asked();
     // Offered for a task that is blocked: only a position does that.
     let held = arr(&preview["tasks"]).iter().any(|t| t["id"] == task_id.as_str() && t["status"] == "blocked");
+    let open_ids: std::collections::HashSet<String> = arr(&preview["tasks"])
+        .into_iter()
+        .filter(|r| r["status"] != "reuse" || arr(&preview["continues"]["tasks"]).contains(&r["id"]))
+        .map(|r| s(&r, "id").to_string())
+        .collect();
     let (claimed, said, routes) = state
         .db
         .call(move |conn: &mut Connection| {
@@ -215,18 +317,21 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             }
             let run = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
             // Who may go on is made again here, and only that is kept.
-            let routes = match act.as_str() {
+            let agreed = match act.as_str() {
                 "resume" | "reassign" => {
                     let positions = Positions::of_run(&tx, &rid, &arr(&before["attempts"]));
                     let asked = lineup::asked_of(&before);
                     let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]), asked, positions)?;
-                    agreed_routes(&crew, &before, &req, &roster_tx, held)?
+                    Some(agreed_routes(&crew, &before, &req, &roster_tx, &open_ids, held)?)
                 }
                 _ => None,
             };
             let mut run = run;
-            if let Some(routes) = &routes {
+            if let Some(Agreed { routes, handed_over }) = &agreed {
                 run["routes"] = routes.clone();
+                if let Some(run) = run.as_object_mut().filter(|_| !handed_over.is_empty()) {
+                    stamp_ways(run, handed_over.iter().map(|id| (id.as_str(), Way::Recovery)));
+                }
             }
             let result = claim_change(&st, &tx, &run, &act, &tid, &aid, &roster_tx, still_pending, &expected_tx);
             let mut said = None;
@@ -246,10 +351,18 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             if result.is_ok() {
                 tx.commit()?;
             }
-            Ok(result.map(|_| (true, said, routes)))
+            Ok(result.map(|_| (true, said, agreed.map(|a| a.routes))))
         })
         .await
-        .map_err(|e| if shown::is_refusal(&e) { e } else { conflict(e.message) })?
+        .map_err(|e| {
+            if shown::is_refusal(&e)
+                || matches!(e.code, Some(c) if c == Code::AssignmentRefused.as_str() || c == unreadable::CODE || c == unreadable::NOT_READ_CODE)
+            {
+                e
+            } else {
+                conflict(e.message)
+            }
+        })?
         .map_err(conflict)?;
     drop(put_away);
     if !claimed {
@@ -275,6 +388,8 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     }
     if let Some(turn) = turn.as_ref().filter(|_| action == "resume" || action == "prepare") {
         #[cfg(test)]
+        state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Claimed).await;
+        #[cfg(test)]
         take_back::reach(state, super::wrap_up::At::GoingOn).await;
         // `prepareLock`: only the `prepare` dispatch installs the locked packages for its review.
         match s(&run["preflight"], "lockHash") {
@@ -283,7 +398,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         }
         if let Err(e) = resume(state, turn, &run, preview, integration.clone()).await {
             super::preflight::clear_prepare_lock(run_id);
-            return Err(conflict(e));
+            return Err(conflict(not_begun(state, &run, e).await));
         }
     }
     if publishing && run["targetKind"] == LOCAL_FOLDER {
@@ -434,10 +549,13 @@ async fn reconcile_local(state: &Shared, run: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// `POST /api/sessions/{id}/deliveries/{runId}/undo`: the user takes a write-back back.
+/// `POST /api/sessions/{id}/deliveries/{runId}/undo`: the user takes a write-back back. With `leaveUndo`, the id of
+/// an undo that could not be done, they decide instead that the folder stays as they were told it is.
 pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, input: &Value) -> Result<Value, String> {
     let fields = input.as_object();
-    if !fields.is_some_and(|m| m.len() == 2 && m.contains_key("revision") && m.contains_key("writeBackId")) {
+    let leaving = input["leaveUndo"].as_str();
+    let known = if leaving.is_some() { 3 } else { 2 };
+    if !fields.is_some_and(|m| m.len() == known && m.contains_key("revision") && m.contains_key("writeBackId")) {
         return Err("撤销参数不完整".into());
     }
     // What cannot be undone is refused at once. A click that counts may have to wait until the end of the
@@ -454,6 +572,15 @@ pub async fn undo_write_back(state: &Shared, session_id: &str, run_id: &str, inp
     let record = &run["writeBack"];
     if record["undo"]["state"] == "undone" {
         return Ok(json!({"ok": true, "duplicate": true, "writeBack": publish::shown(record)}));
+    }
+    if let Some(undo_id) = leaving {
+        // They decide on what they were shown, and on nothing newer.
+        if !runs::shows_write_back(&run, &input["revision"]) {
+            return Err("状态已变化，请刷新后再看一遍".into());
+        }
+        let record = lost::leave(state, &run, undo_id).await?;
+        undo::tell(state, &run, &record).await;
+        return Ok(json!({"ok": true, "duplicate": false, "writeBack": publish::shown(&record)}));
     }
     let record = undo::undo(state, &run).await?;
     undo::tell(state, &run, &record).await;
@@ -515,6 +642,11 @@ fn claim_change(
                     return Err("接手成员或模型配置已变化，请重新核对".into());
                 }
             }
+            if carry_on::open(run) {
+                // `run` has the lists of this click already.
+                let stored = runs::get_run(conn, s(run, "runId")).map_err(|e| e.message)?;
+                carry_on::claim(&mut next, stored.map_or(Value::Null, |r| r["routes"].clone()));
+            }
             next["phase"] = json!("PREPARING");
             next["resumed"] = json!(true);
             next["settled"] = json!(false);
@@ -526,9 +658,6 @@ fn claim_change(
                 return Err("改派成员或任务状态已变化".into());
             }
             next["lockedAgentIds"][task_id] = json!(agent_id);
-            if let Some(next) = next.as_object_mut() {
-                stamp_ways(next, [(task_id, Way::Recovery)]);
-            }
         }
         "end" => {
             next["cancelled"] = json!(true);
@@ -554,6 +683,42 @@ fn claim_change(
     Ok(())
 }
 
+/// A click was stored, and then nothing could be started: `run` is again what it was before. What is told.
+async fn not_begun(state: &Shared, run: &Value, why: String) -> String {
+    let (before, rid, told) = (run.clone(), s(run, "runId").to_string(), why.clone());
+    let stored = state
+        .db
+        .call(move |conn: &mut Connection| {
+            let tx = conn.transaction()?;
+            let Some(mut now) = runs::get_run(&tx, &rid)?.filter(|now| ["PREPARING", "RUNNING"].contains(&s(now, "phase"))) else {
+                return Ok(()); // told already
+            };
+            if now[carry_on::CONTINUED].is_object() {
+                runs::mark_unstarted(&tx, &rid, &format!("没有开始：{told}。"))?;
+            } else {
+                for key in ["phase", "settled", "resumed", "feedbackId", "publishIntent"] {
+                    now[key] = before[key].clone();
+                }
+                runs::save_run(&tx, &rid, &now)?;
+            }
+            Ok(tx.commit()?)
+        })
+        .await;
+    match stored {
+        Ok(()) => {
+            let sid = s(run, "sessionId").to_string();
+            if let Ok(Some(session)) = state.db.call(move |conn| repo::get_session(conn, &sid)).await {
+                emit(state, "SESSION_UPDATED", "session", session);
+            }
+            why
+        }
+        Err(e) => {
+            crate::logging::error("RUN", "没有开始的运行未能放回", json!({"runId": run["runId"], "error": e.message}));
+            format!("{why}。没有派工，但记录没能改回来：重启程序以后，它会带着原来的交付回到恢复区")
+        }
+    }
+}
+
 /// Dispatches a resumed run again from the inspected rows.
 async fn resume(
     state: &Shared,
@@ -571,34 +736,55 @@ async fn resume(
     let (tasks, attachments) = state.db.call(move |conn| Ok(assert_approved(conn, &r))).await.map_err(|e| e.message)??;
     let rows: Vec<ResumeRow> = arr(&preview["tasks"])
         .iter()
-        .map(|row| ResumeRow {
-            id: s(row, "id").into(),
-            reuse: row["status"] == "reuse",
-            attempts: row["attempts"].as_i64().unwrap_or(0),
-            checkpoint: row["checkpoint"].is_object(),
-            sha: row["sha"].as_str().map(str::to_string),
+        .map(|row| {
+            let again = arr(&preview["continues"]["tasks"]).contains(&row["id"]);
+            ResumeRow {
+                id: s(row, "id").into(),
+                reuse: row["status"] == "reuse" && !again,
+                attempts: row["attempts"].as_i64().unwrap_or(0),
+                checkpoint: row["checkpoint"].is_object(),
+                sha: row["sha"].as_str().filter(|_| !again).map(str::to_string),
+                why: if again { carry_on::why(run, s(row, "id")) } else { None },
+            }
         })
         .collect();
     let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    // What waits stays as it is: a "go on" works on a candidate of its own.
+    let fork = match &integration {
+        Some(waits) if carry_on::open(run) => {
+            // Nobody was started and what waits is as it was; a click may come again.
+            let made = waits.fork(run_id).await;
+            Some(Arc::new(made.map_err(|e| super::dispatch::no_candidate(&e))?))
+        }
+        _ => None,
+    };
+    #[cfg(test)]
+    registry.wrap_ups.reach(super::wrap_up::At::Forked).await;
     let options = DispatchOptions {
         run_id: run_id.into(),
         attachments,
         locked,
         allow_auto_publish: false,
         level: None,
-        recovery: Some((integration, rows)),
+        recovery: Some((fork.clone().or(integration), rows)),
         disable_prerequisites: false,
         hold: None,
         way: None, // the record's
         turn: Some(turn.clone()),
     };
-    let done = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
-    match done {
-        // No member was started, and the record still has the card: it could not be put back before.
+    let begun = dispatch(state, session_id, &tasks, s(run, "goal"), options).await;
+    if let (Err(_), Some(fork)) = (&begun, fork)
+        && let Err(e) = fork.close(false).await
+    {
+        crate::logging::warn("REVIEW", "续做的候选工作树未清理", json!({"error": e.to_string()}));
+    }
+    match begun {
+        // No member was started, and the record still has the card: it could not be put back before. A "go on" has none:
+        // somebody worked for its run.
         Err(why) if run[take_back::CARD_BEFORE].is_object() && take_back::never_began(run) => {
             Err(take_back::take_back(state, turn, s(run, "workspaceKey"), &why).await)
         }
-        done => done,
+        begun => begun,
     }
 }
 
@@ -607,7 +793,11 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
     let run_id = s(run, "runId").to_string();
     let session_id = s(run, "sessionId").to_string();
     let phase = if run["phase"] == "NO_CHANGES" { "NO_CHANGES" } else { "PUBLISHED" };
-    let (st, rid, sid, expected, text) = (state.clone(), run_id.clone(), session_id.clone(), run["revision"].clone(), content.to_string());
+    let mut text = content.to_string();
+    if super::delivery::unfinished_of(run).is_some() {
+        text.push_str("\n\n⚠️ 有成员因为账号的用量或付款问题停下了，这个结果可能没做完。");
+    }
+    let (st, rid, sid, expected) = (state.clone(), run_id.clone(), session_id.clone(), run["revision"].clone());
     let recorded = state
         .db
         .call(move |conn: &mut Connection| {
@@ -836,5 +1026,97 @@ mod tests {
         for value in refused {
             assert!(read_request(&value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn agreed_routes_tells_org_not_read_like_limits_code() {
+        let busy = unreadable::refused(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None));
+        assert_eq!((busy.status, busy.code), (axum::http::StatusCode::CONFLICT, Some(unreadable::NOT_READ_CODE)));
+        let positions = Positions::unread(&busy);
+        let crew = Crew {
+            supervisor: "claude".into(),
+            agents: vec![
+                json!({"id": "claude", "displayName": "Claude", "kind": "cli", "installed": true, "executablePath": "/bin/c", "roleTag": ""}),
+                json!({"id": "qwen", "displayName": "Qwen", "kind": "cli", "installed": true, "executablePath": "/bin/q", "roleTag": ""}),
+            ],
+            providers: vec![],
+            policy: json!({}),
+            asked: None,
+            positions,
+        };
+        let task = json!({"id": "t1", "title": "改 a", "agentId": "kimi", "role": "implement", "writeScope": ["a.txt"]});
+        let limits = crew.limits(std::slice::from_ref(&task), &serde_json::Map::new());
+        assert_eq!(limits.code(), unreadable::NOT_READ_CODE);
+
+        let run = json!({
+            "sessionId": "s", "runId": "r", "goal": "g", "candidateSha": "abc",
+            "tasks": [task], "lockedAgentIds": {"t1": "kimi"}, "routes": {}, "attempts": []
+        });
+        let open: std::collections::HashSet<String> = ["t1".into()].into_iter().collect();
+
+        let resume_req = json!({"action": "resume", "shown": "x"});
+        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open, false).err().unwrap();
+        assert_eq!((no_resume.status, no_resume.code), (axum::http::StatusCode::CONFLICT, Some(limits.code())), "{}", no_resume.message);
+        assert!(no_resume.message.contains("没有读到") && !no_resume.message.contains("按组织架构不能派工"), "{}", no_resume.message);
+
+        let reassign_req = json!({"action": "reassign", "taskId": "t1", "agentId": "qwen", "shown": "x"});
+        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open, false).err().unwrap();
+        assert_eq!(
+            (no_reassign.status, no_reassign.code),
+            (axum::http::StatusCode::CONFLICT, Some(limits.code())),
+            "{}",
+            no_reassign.message
+        );
+        assert!(no_reassign.message.contains("没有读到"), "{}", no_reassign.message);
+    }
+
+    #[test]
+    fn agreed_routes_tells_recovery_conflict_when_unread_has_no_code() {
+        let db_err = ApiError::from(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), None));
+        assert_ne!(db_err.status, axum::http::StatusCode::CONFLICT);
+        let positions = Positions::unread(&db_err);
+        let (unread_why, unread_code) = positions.unread_info().expect("unread_info should be set");
+        assert_eq!(unread_code, None);
+        let unread_why = unread_why.to_string();
+
+        let crew = Crew {
+            supervisor: "claude".into(),
+            agents: vec![
+                json!({"id": "claude", "displayName": "Claude", "kind": "cli", "installed": true, "executablePath": "/bin/c", "roleTag": ""}),
+                json!({"id": "qwen", "displayName": "Qwen", "kind": "cli", "installed": true, "executablePath": "/bin/q", "roleTag": ""}),
+            ],
+            providers: vec![],
+            policy: json!({}),
+            asked: None,
+            positions,
+        };
+        let task = json!({"id": "t1", "title": "改 a", "agentId": "kimi", "role": "implement", "writeScope": ["a.txt"]});
+        let run = json!({
+            "sessionId": "s", "runId": "r", "goal": "g", "candidateSha": "abc",
+            "tasks": [task], "lockedAgentIds": {"t1": "kimi"}, "routes": {}, "attempts": []
+        });
+        let open: std::collections::HashSet<String> = ["t1".into()].into_iter().collect();
+
+        let resume_req = json!({"action": "resume", "shown": "x"});
+        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open, false).err().unwrap();
+        assert_ne!(no_resume.code, Some(Code::AssignmentRefused.as_str()), "{}", no_resume.message);
+        assert_eq!(
+            (no_resume.status, no_resume.code),
+            (axum::http::StatusCode::CONFLICT, Some("RECOVERY_CONFLICT")),
+            "{}",
+            no_resume.message
+        );
+        assert!(no_resume.message.starts_with("现在继续不了。") && no_resume.message.contains(&unread_why), "{}", no_resume.message);
+
+        let reassign_req = json!({"action": "reassign", "taskId": "t1", "agentId": "qwen", "shown": "x"});
+        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open, false).err().unwrap();
+        assert_ne!(no_reassign.code, Some(Code::AssignmentRefused.as_str()), "{}", no_reassign.message);
+        assert_eq!(
+            (no_reassign.status, no_reassign.code),
+            (axum::http::StatusCode::CONFLICT, Some("RECOVERY_CONFLICT")),
+            "{}",
+            no_reassign.message
+        );
+        assert!(no_reassign.message.starts_with("没有改派。") && no_reassign.message.contains(&unread_why), "{}", no_reassign.message);
     }
 }

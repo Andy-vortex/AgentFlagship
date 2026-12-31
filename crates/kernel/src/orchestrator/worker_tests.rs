@@ -91,21 +91,25 @@ async fn abandoned_worker_returning_after_abandon_all_is_noop() {
 }
 
 async fn init_test_repo(tag: &str) -> util::TestDir {
+    static SEED: util::seed::Seed = util::seed::Seed::new();
     let dir = util::test_dir(tag);
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec!["config", "user.email", "test@example.invalid"],
-        vec!["config", "user.name", "test"],
-        vec!["config", "commit.gpgsign", "false"],
-    ] {
-        let out = crate::worktree::git_limited(&dir, &args, Duration::from_secs(10)).await;
-        assert!(out.ok, "git {args:?} failed: {out:?}");
-    }
-    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-    let out = crate::worktree::git_limited(&dir, &["add", "."], Duration::from_secs(10)).await;
-    assert!(out.ok, "git add failed: {out:?}");
-    let out = crate::worktree::git_limited(&dir, &["commit", "-qm", "init"], Duration::from_secs(10)).await;
-    assert!(out.ok, "git commit failed: {out:?}");
+    let make = async |dir: &std::path::Path| {
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "test@example.invalid"],
+            vec!["config", "user.name", "test"],
+            vec!["config", "commit.gpgsign", "false"],
+        ] {
+            let out = crate::worktree::git_limited(dir, &args, Duration::from_secs(10)).await;
+            assert!(out.ok, "git {args:?} failed: {out:?}");
+        }
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        let out = crate::worktree::git_limited(dir, &["add", "."], Duration::from_secs(10)).await;
+        assert!(out.ok, "git add failed: {out:?}");
+        let out = crate::worktree::git_limited(dir, &["commit", "-qm", "init"], Duration::from_secs(10)).await;
+        assert!(out.ok, "git commit failed: {out:?}");
+    };
+    SEED.copy_to(&dir, make).await;
     dir
 }
 

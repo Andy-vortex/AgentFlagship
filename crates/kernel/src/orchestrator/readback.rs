@@ -44,7 +44,12 @@ pub fn prior_files(run: &Run, task_id: &str) -> Vec<String> {
 fn prior_in(attempts: &[Value], task_id: &str) -> Vec<String> {
     attempts
         .iter()
-        .filter(|a| a["taskId"] == task_id && a["after"].as_str().is_some_and(|s| !s.is_empty()) && a["receipt"] == "PASSED")
+        .filter(|a| {
+            a[super::delivery::ASIDE] != true
+                && a["taskId"] == task_id
+                && a["after"].as_str().is_some_and(|s| !s.is_empty())
+                && a["receipt"] == "PASSED"
+        })
         .flat_map(|a| a["files"].as_array().cloned().unwrap_or_default())
         .filter_map(|f| f.as_str().map(str::to_string))
         .collect()
@@ -162,12 +167,15 @@ pub fn read_back(root: &Path, task: &Value, files: &[(String, bool)], base: &str
     if files.is_empty() && scope.as_ref().is_some_and(|s| !s.is_empty()) && (role == "implement" || role == "docs") {
         return Err("未检测到本次写入，请在授权范围内提交实际文件变更".into());
     }
+    // What is inherited lies within a target, and so within the scope.
+    let outside: Vec<&str> =
+        writes.iter().copied().filter(|name| scope.as_ref().is_some_and(|s| !s.iter().any(|dir| within(name, dir)))).collect();
+    if !outside.is_empty() {
+        return Err(out_of_scope(&outside));
+    }
     let dir = super::git_run::realpath(root).map_err(|_| "执行工作树无法回读".to_string())?;
     let mut total = 0u64;
     for name in writes.iter().map(|w| w.to_string()).chain(inherited.iter().cloned()) {
-        if scope.as_ref().is_some_and(|s| !s.iter().any(|dir| within(&name, dir))) {
-            return Err("文件超出本次授权写入范围".into());
-        }
         if name.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p == ".git") || name.chars().any(|c| c == '\\' || c < '\u{20}')
         {
             return Err("文件名不可核对".into());
@@ -182,6 +190,29 @@ pub fn read_back(root: &Path, task: &Value, files: &[(String, bool)], base: &str
         }
     }
     Ok(blobs)
+}
+
+/// Names the files outside of the write scope: the member reads this before the next attempt, which is
+/// paid for, and can only do better when it knows which files are meant. They may be files a tool made.
+fn out_of_scope(names: &[&str]) -> String {
+    const SHOWN: usize = 5;
+    const NAME_CHARS: usize = 160;
+    let shown: Vec<String> = names
+        .iter()
+        .take(SHOWN)
+        .map(|name| {
+            // On one line, whatever is in it.
+            let plain: String = name.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect();
+            let from = plain.chars().count().saturating_sub(NAME_CHARS);
+            // The end of a long path tells more than its beginning.
+            if from == 0 { format!("「{plain}」") } else { format!("「…{}」", plain.chars().skip(from).collect::<String>()) }
+        })
+        .collect();
+    let count = if names.len() > SHOWN { format!("等 {} 个", names.len()) } else { String::new() };
+    format!(
+        "{}{count}文件超出本次授权写入范围。请只写授权范围内的文件；范围外新生成的文件（包括工具自动生成的）请在结束前删掉，改动过的原有文件请恢复原样",
+        shown.join("、")
+    )
 }
 
 /// Reads one delivered file: a regular file at its own real path (no link on the way), within the
@@ -506,6 +537,8 @@ mod tests {
             json!({"taskId": "t2", "after": "fed", "receipt": "PASSED", "files": ["e.ts"]}),
             json!({"taskId": "t1", "after": "", "receipt": "PASSED", "files": ["f.ts"]}),
             json!({"taskId": "t1", "after": "123", "receipt": "PASSED"}),
+            // Of a "go on" that came to nothing: none of it is in the candidate.
+            json!({"taskId": "t1", "after": "456", "receipt": "PASSED", "files": ["g.ts"], "aside": true}),
         ];
         assert_eq!(prior_in(&attempts, "t1"), ["a.ts", "b.ts"]);
         assert!(prior_in(&attempts, "t3").is_empty());
@@ -612,6 +645,15 @@ mod tests {
         list.iter().map(|(p, d)| (p.to_string(), *d)).collect()
     }
 
+    // Five are all there; from the sixth on the reader has to know that there are more.
+    #[test]
+    fn names_that_are_left_out_are_counted_from_the_first_on() {
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let five = "「a」、「b」、「c」、「d」、「e」";
+        assert!(out_of_scope(&names[..5]).starts_with(&format!("{five}文件超出")), "{}", out_of_scope(&names[..5]));
+        assert!(out_of_scope(&names).starts_with(&format!("{five}等 6 个文件超出")), "{}", out_of_scope(&names));
+    }
+
     #[test]
     fn the_read_back_follows_readback_ts() {
         let dir = crate::util::test_dir("readback");
@@ -643,7 +685,20 @@ mod tests {
         assert_eq!(read(&no_targets, &[], &[]).unwrap_err(), "未检测到本次写入，请在授权范围内提交实际文件变更");
         assert_eq!(read(&task("other", Some(&["src"]), &[]), &[], &[]).unwrap(), Blobs::new());
         // Outside the scope, unreadable names, broken content.
-        assert_eq!(read(&no_targets, &[("notes.md", false)], &[]).unwrap_err(), "文件超出本次授权写入范围");
+        let outside = |files: &[(&str, bool)]| read(&no_targets, files, &[]).unwrap_err();
+        let told = "文件超出本次授权写入范围。请只写授权范围内的文件；范围外新生成的文件（包括工具自动生成的）请在结束前删掉，改动过的原有文件请恢复原样";
+        assert_eq!(outside(&[("notes.md", false)]), format!("「notes.md」{told}"));
+        // All of them at once, also behind one that is broken: each attempt is paid for.
+        assert_eq!(
+            outside(&[("src/b.json", false), (".vscode/a.json", false), ("src/a.ts", false), ("x\ny.log", false)]),
+            format!("「.vscode/a.json」、「x\u{fffd}y.log」{told}")
+        );
+        let many: Vec<String> = (0..7).map(|i| format!("junk/{i}.log")).collect();
+        let many: Vec<(&str, bool)> = many.iter().map(|name| (name.as_str(), false)).collect();
+        assert_eq!(outside(&many), format!("「junk/0.log」、「junk/1.log」、「junk/2.log」、「junk/3.log」、「junk/4.log」等 7 个{told}"));
+        let long = format!("{}/end.log", "d".repeat(400));
+        let said = outside(&[(&long, false)]);
+        assert!(said.starts_with("「…d") && said.contains("d/end.log」") && said.chars().count() < 300, "{said}");
         let anywhere = task("implement", None, &[]);
         for bad in ["src//a.ts", "./a.ts", "src/../a.ts", ".git/config", "a\\b.ts", "a\u{1}.ts"] {
             assert_eq!(read(&anywhere, &[(bad, false)], &[]).unwrap_err(), "文件名不可核对", "{bad:?}");

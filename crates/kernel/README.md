@@ -50,7 +50,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `secret.rs` | `secret.key` and the `afsec:v1:` AES-256-GCM sealing of provider keys; masking |
 | `cli.rs` | scan for AI CLIs on `PATH` and known folders, `--version` probe, the agent list |
 | `net.rs` | outbound HTTP, the one place the kernel uses the network: `https://`, or `http://` to a loopback host only, no credentials in the address, time limits, bounded answers, no redirects, proxy variables ignored |
-| `provider_retry.rs`, `providers/` | failure policy of provider calls (audit P1-14), one model call (`call.rs`), connectivity test, balance probes (`balance.rs`) |
+| `provider_retry.rs`, `providers/` | failure policy of provider calls (audit P1-14), one model call (`call.rs`), connectivity test, OpenRouter balance query with its switch (`balance.rs`) |
 | `provider_routes.rs` | providers, connectivity test, custom API agents, quota refresh |
 | `quota.rs` | the model and usage view of each agent |
 | `external_read.rs`, `cli_configs.rs` | reading other tools' config files after consent: documented paths only, no symlink out, size bound |
@@ -65,7 +65,9 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `pty.rs` | worker terminals (`portable-pty`): create, write, resize, pause, stop, exit, scrollback; output becomes `PTY_DATA` |
 | `install.rs` | `POST /api/cli-store/{id}/install`: install policy, progress events, rescan |
 | `consent.rs` | workspace command approvals (hash, records, routes, running approved package scripts) and the consent-gated local relay routes |
-| `worktree.rs`, `worktree_quarantine.rs` | git work trees per thread and the `worktree_quarantine:v1` quarantine list with start-up reclaim |
+| `worktree.rs`, `worktree_quarantine.rs` | git work trees per thread and the `worktree_quarantine:v1` quarantine list |
+| `worktree_deleting.rs` | what goes with a conversation that the user deletes, and what the user is told of it before |
+| `worktree_unused.rs`, `worktree_list.rs`, `worktree_leftovers.rs`, `worktree_disk.rs`, `worktree_removing.rs` | work trees no conversation uses: found at start, the list of them, what is in one, deleting one when the user says so |
 | `world/` | small world (Rust-only): world and member profiles, append-only coin ledger, salaries, catalog, purchases, equipment, office layout (furniture placements and decor), milestones (`milestones.rs`: what was reached, its bonus coins and items), persona tone injection, background ledger recheck |
 | `sources.rs` | the fixed catalog of other tools' config sources for `/api/external-sources` |
 | `ui.rs` | static UI files with the Content-Security-Policy and cache rules |
@@ -125,7 +127,7 @@ ones in [`process.md`](../../docs/kernel-contract/process.md). The crate forbids
 | `control.rs` | `ops-lifecycle.ts` | `interveneThread`, `stopAll`, shutdown of runs and workers |
 | `nested.rs` | (Rust only) | refuses what lies in another work tree or repository inside of a member's own |
 | `git_run.rs` | `pty/run-integration.ts` | the candidate branch and work tree, staging an attempt, publishing (fast-forward only), target checks, recovery reconnection |
-| `orphans.rs` | (none; open-questions.md item 26) | at start, removes `agentoffice-run-*` candidate folders whose repository was deleted and that no run names |
+| `orphans.rs` | (none; open-questions.md item 26) | at start, tells of `agentoffice-run-*` candidate folders whose repository is out of reach and that no run names |
 | `late.rs` | (none) | paid results (run ends, deliveries, reviews, plans, answers, usage): each is put down in a file under `<data>/late-verdicts` before the database is waited for, stored by a task no caller can cancel (retried with growing pauses while the write lock is taken, and at the next start), and the file goes once it is stored; stored once and never over something newer, however often a file is read and by whichever kernel: what is stored is noted in the same transaction (`app_settings`, `late_marks:<run>`); the user's stop, which goes the same way and before any plan of its session; why a run at rest cannot go on (`held_up`); the order of a start's clean-up |
 | `finish.rs` | `ops-scheduling.ts` `finishManagedRun`, `requeueReviewedTasks` | the end of a run: feedback message, merge result, session completion; the verdict is stored through `late::keep`, so a busy database does not lose it |
 | `batch_review.rs` | `ops-scheduling.ts` | preflight, coverage, the consent gate, trusted checks and the supervisor review of a candidate |
@@ -213,17 +215,28 @@ The rules (no shell, Windows shims, groups, stop, limits) are platforms.md items
 `worktree::Worktrees` keeps one work tree per thread at `<data>/worktrees/<session>/<thread>` on
 branch `agentoffice/<thread>`, ported from the former TypeScript `worktree-manager.ts`:
 
-- `prepare` validates both ids (`[A-Za-z0-9_-]+`), replaces a leftover work tree and branch, adds
+- `prepare` validates both ids (`[A-Za-z0-9_-]+`), adds
   the work tree from `HEAD` (or from an explicit base commit, checked with
-  `rev-parse --verify --end-of-options <ref>^{commit}`, without shared folders or setup), links
+  `rev-parse --verify --end-of-options <ref>^{commit}`, without shared folders or setup) in the first slot that has neither a folder nor a branch, links
   shared dependency folders (`node_modules`, `.venv`, … and `worktree.sharedDirs`, never outside
   the workspace or into `.git`) and hides them in `info/exclude`. Setup commands from
   `.agentoffice.json` need an approval of their exact text (`consent.rs`); without it the work
   tree is removed again. Approved ones run without a shell.
 - A folder that is not a git repository with a commit is used as it is.
-- `cleanup`, `cleanup_session` and `prune_stale` remove work trees, branches and stale session
-  folders, and never touch a path outside `<data>/worktrees`. The kernel prunes on start and when
-  a session is deleted.
+- `cleanup` removes a work tree its own run is done with. Everything else that deletes one takes a
+  `routes::confirmed::Confirmed`, which only a route can make: the user said so. `removing` puts it down on the list
+  of leftovers first, takes one folder at a time, and says when the registration stays. The branches stay. Nothing
+  here touches a path outside `<data>/worktrees`.
+- When the user deletes a session, `deleting::left_by` tells what its work trees have that nothing else has (`leftovers::look`)
+  and which branches stay. The route makes a `Confirmed` of what was seen in each folder; `give_up` removes those that are
+  still as they were seen. The rest, and what was not seen as a whole, stays and goes on the list.
+  When one that should have gone stays, the session is not deleted either. When only its registration stays, it is, and
+  the answer says so.
+- At a start, `unused::list_on_start` puts the folders no conversation uses on that list (`list`,
+  `<data>/worktree-leftovers.json`) and touches none; a test reads its source for calls that could, and
+  `flow-leftovers.test.ts` starts the whole kernel with one leftover of every kind.
+- `leftovers::look` tells what a folder has that nothing else has. The folder is walked (`worktree_disk.rs`) and its own
+  git asked. It changes nothing, and stops when nobody waits for it.
 - All git calls go through `worktree::git` (fixed argv, 15 s, `core.fsmonitor=false`); `worktree`
   and `branch` commands are serialized per common git folder.
 

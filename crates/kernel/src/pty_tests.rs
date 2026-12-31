@@ -592,7 +592,11 @@ fn undrained_release_marks_terminal_abandoned() {
 
     let (tx, rx) = watch::channel(Confirmation::Confirming);
     assert!(finalize_confirmation(false, &[], containment::ReleaseOutcome::unconfirmed(None), &tx));
-    assert_eq!(*rx.borrow(), Confirmation::Abandoned { reason: EXIT_UNCONFIRMED.into(), pids: Vec::new() });
+    // The shim said nothing, or that it saw nobody: that a process is left is not said then.
+    assert_eq!(*rx.borrow(), Confirmation::Abandoned { reason: EXIT_UNSURE.into(), pids: Vec::new() });
+    let (tx, rx) = watch::channel(Confirmation::Confirming);
+    assert!(finalize_confirmation(false, &[], containment::ReleaseOutcome::unconfirmed(Some(0)), &tx));
+    assert_eq!(*rx.borrow(), Confirmation::Abandoned { reason: EXIT_UNSURE.into(), pids: Vec::new() });
 
     // Already abandoned with surviving pids: keep the existing abandoned state intact.
     let existing = Confirmation::Abandoned { reason: STOP_UNCONFIRMED.into(), pids: vec![42] };
@@ -1120,6 +1124,34 @@ async fn confirm_succeeds_once_members_are_gone_with_the_injected_timing() {
     assert!(!manager.has("t-e7-recover"));
 }
 
+/// Nobody is seen, and it cannot be confirmed that nobody is there: neither state says that a process is left.
+#[tokio::test]
+async fn an_exit_that_is_unsure_does_not_speak_of_survivors() {
+    let timing = ConfirmTiming { quick: Duration::from_millis(50), retry: Duration::from_millis(30), limit: Duration::from_millis(300) };
+    let hooks = TestHooks { check: Some(Arc::new(|_| containment::Check { confirmed: false, pids: Vec::new() })), ..Default::default() };
+    let (manager, _, _, _) = tuned_manager(timing, hooks);
+    let (_, watched) = manager.create_watched(node("t-unsure", "", &[])).unwrap();
+    let mut states = watched.confirmation();
+    let seen = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while states.changed().await.is_ok() {
+            seen.push(states.borrow().clone());
+        }
+        seen
+    });
+    let (exit, _) = tokio::time::timeout(Duration::from_secs(15), watched.wait()).await.expect("it settles");
+    assert!(exit.abandoned && exit.survivors.is_empty(), "{exit:?}");
+    drop(watched);
+    let seen = tokio::time::timeout(Duration::from_secs(5), seen).await.expect("the terminal is gone").unwrap();
+    let said = |s: &Confirmation| match s {
+        Confirmation::Unconfirmed { reason, .. } | Confirmation::Abandoned { reason, .. } => Some(reason.clone()),
+        _ => None,
+    };
+    assert!(matches!(seen.last(), Some(Confirmation::Abandoned { .. })), "{seen:?}");
+    let said: Vec<String> = seen.iter().filter_map(said).collect();
+    assert!(said.len() >= 2 && said.iter().all(|reason| reason == EXIT_UNSURE), "{said:?}");
+}
+
 // TS: exit-confirm.test.ts — 停止请求未得到退出回报时进入退出未确认状态，重试结束进程组；确认后照常结算
 #[cfg(unix)]
 #[tokio::test]
@@ -1195,6 +1227,19 @@ fn pty_refuses_a_command_line_over_budget() {
     let spec = node("t-too-long", "process.exit(0)", &[&big]);
     let err = manager.create(spec).expect_err("expected CommandLineTooLong");
     assert!(matches!(err, PtyError::CommandLineTooLong(_)), "expected CommandLineTooLong, got: {err:?}");
+    assert_eq!(manager.running(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn pty_refuses_an_argument_longer_than_linux_takes() {
+    use crate::process::cmdline::{LINUX_ARG_MAX_BYTES, TooLong};
+    let (manager, _, _, _) = manager();
+    // Bytes count, not characters: 43 690 characters and two letters are 131 072 bytes.
+    let over = format!("{}ab", "字".repeat(LINUX_ARG_MAX_BYTES / 3));
+    let err = manager.create(node("t-too-long", "process.exit(0)", &[&over])).expect_err("expected CommandLineTooLong");
+    let PtyError::CommandLineTooLong(too_long) = err else { panic!("expected CommandLineTooLong, got: {err:?}") };
+    assert_eq!(too_long, TooLong { units: LINUX_ARG_MAX_BYTES + 1, limit: LINUX_ARG_MAX_BYTES });
     assert_eq!(manager.running(), 0);
 }
 

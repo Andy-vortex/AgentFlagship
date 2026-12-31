@@ -90,6 +90,9 @@ fn draft(value: &Value) -> Draft {
 fn changed(pointer: &str, value: Value) -> Value {
     let mut sample = sample();
     let (parent, key) = pointer.rsplit_once('/').unwrap();
+    if key == "0" && sample.pointer(parent).is_none() {
+        return changed(parent, json!([value])); // a list `sample()` leaves out
+    }
     let parent = sample.pointer_mut(parent).unwrap();
     match parent {
         Value::Array(list) => {
@@ -381,6 +384,32 @@ fn an_organization_is_stored_and_read_back() {
     assert_eq!(flags, [("pos.gm".to_string(), 1), ("pos_0123456789abcdef".to_string(), 0)]);
 }
 
+// R9: the two lists are kept as written, absent and null alike are "no limit" and leave no key behind, so
+// what was stored before there were lists keeps its bytes; an empty list is another thing.
+#[test]
+fn the_two_lists_are_stored_and_what_is_older_is_read() {
+    let mut conn = at_version_10();
+    let row = |conn: &Connection| -> String {
+        conn.query_row("SELECT grants_json FROM org_positions WHERE id = 'pos.gm'", [], |r| r.get(0)).unwrap()
+    };
+    let (org, _) = stored(&mut conn, 1, &sample());
+    assert!(org.draft.positions.iter().all(|p| p.grants.skills.is_none() && p.grants.mcp_tools.is_none()));
+    let older = row(&conn);
+    assert!(!older.contains("skills") && !older.contains("mcpTools"));
+    let mut value = sample();
+    value["positions"][0]["grants"]["skills"] = json!(null);
+    let (org, was_changed) = stored(&mut conn, org.revision, &value);
+    assert!(!was_changed && row(&conn) == older);
+    value["positions"][0]["grants"]["skills"] = json!(["skill:global:b", "skill:workspace:a"]);
+    value["positions"][0]["grants"]["mcpTools"] = json!([]);
+    let (org, was_changed) = stored(&mut conn, org.revision, &value);
+    assert!(was_changed);
+    assert_eq!(serde_json::to_value(&org.draft).unwrap(), value);
+    assert_eq!(load(&conn).unwrap(), org);
+    value["positions"][0]["grants"]["skills"] = json!(["skill:global:b", "skill:global:b"]);
+    assert_eq!(refused(&value).path, "positions[0].grants.skills[1]");
+}
+
 // R1: T9 - one revision for everything: a stale write is refused, a write without a change keeps
 // the revision and the times, and only the rows that changed get a new time.
 #[test]
@@ -440,6 +469,7 @@ fn the_rules_name_the_field_they_refuse() {
     let long = |n: usize| json!("字".repeat(n));
     let many = |n: usize, value: Value| Value::Array(vec![value; n]);
     let folders = |n: usize| Value::Array((0..n).map(|i| json!(format!("d{i}/"))).collect());
+    let numbered = |stem: &str, n: usize| Value::Array((0..n).map(|i| json!(format!("{stem}{i}"))).collect());
     // (pointer, accepted values, refused values, path when it is not the pointer itself)
     let cases: Vec<(&str, Vec<Value>, Vec<Value>, &str)> = vec![
         ("/positions/0/id", vec![json!("pos.staff")], vec![json!("pos.boss"), json!("pos_0123456789ABCDEF"), json!("pos_0123")], ""),
@@ -468,6 +498,40 @@ fn the_rules_name_the_field_they_refuse() {
         ("/positions/0/grants/timeLimitSecs", vec![json!(null), json!(30), json!(7200)], vec![json!(29), json!(7201)], ""),
         ("/positions/0/grants/maxTasksPerRun", vec![json!(null), json!(1), json!(12)], vec![json!(0), json!(13)], ""),
         ("/positions/0/grants/maxAttempts", vec![json!(null), json!(1), json!(6)], vec![json!(0), json!(7)], ""),
+        (
+            "/positions/0/grants/skills",
+            vec![json!(null), json!([]), numbered("skill:global:s", 100)],
+            vec![numbered("skill:global:s", 101)],
+            "",
+        ),
+        (
+            "/positions/0/grants/skills/0",
+            vec![json!("skill:workspace:skill_0123456789"), json!(format!("skill:global:{}", "a".repeat(107)))],
+            [
+                "",
+                "skill",
+                "skill:global",
+                "skill:global:",
+                "skill::a",
+                "mcp:global:a",
+                "skill:global:a:b",
+                "skill:global:a\n",
+                "skill:global:\u{200B}",
+            ]
+            .iter()
+            .map(|s| json!(s))
+            .chain([json!(format!("skill:global:{}", "a".repeat(108)))])
+            .collect(),
+            "",
+        ),
+        ("/positions/0/grants/mcpTools", vec![json!(null), json!([]), numbered("t", 32)], vec![numbered("t", 33)], ""),
+        // A tool of another version is none of this one's business here; `diagnose` tells of it.
+        (
+            "/positions/0/grants/mcpTools/0",
+            vec![json!("get_repo_map"), json!("not_here_2"), json!("a".repeat(64))],
+            vec![json!(""), json!("a b"), json!("Get"), json!("mcp:x"), json!("工具"), json!("a".repeat(65))],
+            "",
+        ),
         ("/positions/0/duties/summary", vec![long(1), long(40)], vec![json!(""), long(41)], ""),
         ("/positions/0/duties/items", vec![json!([]), many(5, json!("事"))], vec![many(6, json!("事"))], ""),
         ("/positions/0/duties/items/0", vec![long(1), long(60)], vec![json!(""), long(61)], ""),
@@ -579,6 +643,7 @@ fn unknown_missing_and_mistyped_fields_are_refused() {
         "/positions/0/grants/canGrantCommands",
         "/positions/0/duties/prompt",
         "/departments/0/head",
+        "/positions/0/grants/plugins",
         "/members/0/rank",
         "/members/0/limits/maxAttempts",
     ] {
@@ -600,6 +665,12 @@ fn unknown_missing_and_mistyped_fields_are_refused() {
         ("/positions/0/grants/canReview", json!(1)),
         ("/positions/0/grants/canReview", json!(null)),
         ("/positions/0/grants/roles", json!(["review"])),
+        // Never read as "no limit".
+        ("/positions/0/grants/skills", json!("all")),
+        ("/positions/0/grants/skills", json!({})),
+        ("/positions/0/grants/skills", json!(true)),
+        ("/positions/0/grants/mcpTools", json!([1])),
+        ("/positions/0/grants/mcpTools", json!([null])),
         ("/enforced", json!("true")),
     ] {
         assert!(parse(&changed(pointer, value.clone())).is_err(), "{pointer} = {value}");
@@ -683,12 +754,15 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 30] = [
+    const READERS: [&str; 38] = [
         "db.rs",
-        "mcp/tools.rs",                 // R3b: how a task came to its member
+        "mcp/limits_tests.rs",
+        "mcp/tools.rs",                 // R3b: how a task came to its member; R9: P15
         "orchestrator/approve.rs",      // R3b
         "orchestrator/batch_review.rs", // R6: P1, P2 and G2 before the review and before the merge
         "orchestrator/dispatch.rs",     // R3b
+        "orchestrator/entry_limits_tests.rs",
+        "orchestrator/given.rs", // R5b: a member named with `@` or by the supervisor's tool, before anything is touched
         "orchestrator/limits_flow_tests.rs",
         "orchestrator/lineup.rs", // R5a: whom positions let take a task, for every list
         "orchestrator/lineup_limits_tests.rs",
@@ -702,17 +776,22 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/plans.rs", // R3b; R4: who may be routed to as the planner
         "orchestrator/position_flow_tests.rs",
         "orchestrator/position_limits.rs", // R7: what a member may deliver, how long and how often it tries
+        "orchestrator/recovery.rs",        // R5b: why somebody is no offer for a task
         "orchestrator/recovery_matrix_tests.rs",
         "orchestrator/recovery_ops.rs", // R3b
         "orchestrator/review_gate_tests.rs",
-        "orchestrator/shown.rs",               // R5a: what of them a yes is for, and the refusal
+        "orchestrator/shown.rs", // R5a: what of them a yes is for, and the refusal
+        "orchestrator/skill_gate_tests.rs",
+        "orchestrator/skill_use.rs",           // R9: P14
         "orchestrator/stages.rs",              // R4: P1 before the next stage's card
+        "orchestrator/teams.rs",               // R5b: whom the advice may suggest, and a template before its approval
         "orchestrator/worker_limits_tests.rs", // R7: with nothing enforced a delivery, its time and its tries are as before
         "orchestrator/worker_prompt.rs",       // R8b: a member's own duties
         "orchestrator/worker_prompt_duty_tests.rs",
-        "plan_routes.rs",   // R4: the pool and the rehearsal
-        "routes.rs",        // the route table; R4: P1 of a session's supervisor
-        "world/payroll.rs", // R10: the pay multiplier
+        "plan_routes.rs",    // R4: the pool and the rehearsal
+        "repo/providers.rs", // R9: a new member whose id is another's but for case is refused; looks at the member list only
+        "routes.rs",         // the route table; R4: P1 of a session's supervisor
+        "world/payroll.rs",  // R10: the pay multiplier
         "world/payroll_multiplier_tests.rs",
     ];
     let mut files = Vec::new();

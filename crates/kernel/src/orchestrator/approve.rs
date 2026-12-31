@@ -14,13 +14,14 @@ use super::stopping::{self, Asked};
 use super::take_back;
 use crate::error::ApiError;
 use crate::local::work::{self, Hold};
-use crate::org::effective::{Way, start_facts};
+use crate::org::effective::Way;
+use crate::org::supervise::{self, Needed, start_facts};
 use crate::repo;
 use crate::server::Shared;
 use crate::worktree::{Answers, NoStart, Place, can_look};
 
 /// Why an approval was not taken. With a `code` the user agreed to something else than what holds now, or to what
-/// positions do not allow (`shown.rs`), and has to be asked again.
+/// positions do not allow (`shown.rs`), and has to be asked again, or the organization let no run begin; the card still waits.
 #[derive(Debug)]
 pub struct Refusal {
     pub message: String,
@@ -53,7 +54,7 @@ impl From<&str> for Refusal {
 
 impl From<ApiError> for Refusal {
     fn from(error: ApiError) -> Self {
-        let code = error.code.filter(|_| shown::is_refusal(&error));
+        let code = error.code.filter(|_| shown::is_refusal(&error) || supervise::is_refusal(&error));
         Refusal { message: error.message.clone(), code, error: Some(error) }
     }
 }
@@ -125,7 +126,13 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     state.db.call(move |conn| shown::check_plan(&st, conn, &session_now, &card_now, &yes)).await?;
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
     // A local folder project (never a Git one) is held from here until its run is dispatched.
-    let hold = work::hold(state, &workspace).await?;
+    let hold = match work::hold(state, &workspace).await {
+        Ok(hold) => hold,
+        Err(why) => {
+            super::plans::tell_stopped_removal(state, session_id, &workspace, &why).await;
+            return Err(why.into());
+        }
+    };
     if hold.is_some() && approved_meanwhile(state, &card).await? {
         return Ok(());
     }
@@ -187,7 +194,9 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
             }
         },
         Some(hold) => {
-            let mut facts = hold.sync(state).await?;
+            let synced = hold.sync(state).await;
+            super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
+            let mut facts = synced?;
             // This function runs for the user's own approval only; a plan that starts without one goes
             // through `plans.rs` and never gets this mark. `batch_review` writes back only with it.
             facts.insert("userApproved".into(), json!(true));
@@ -390,7 +399,10 @@ pub async fn record_approval(
                 before.shift_remove(take_back::NOT_BEGUN);
             }
             record[take_back::CARD_BEFORE] = before;
-            for (key, value) in start_facts(&tx, &ways)? {
+            let tasks = plan["proposedTasks"].as_array().map_or(&[][..], Vec::as_slice);
+            let leads = session["supervisorAgentId"].as_str().unwrap_or("claude");
+            let (facts, routes) = start_facts(&st, &tx, &ways, Needed { supervisor: leads, locked: &locked, tasks, routes })?;
+            for (key, value) in facts {
                 record[key] = value;
             }
             // Whatever starts a task of this run later chooses from these.

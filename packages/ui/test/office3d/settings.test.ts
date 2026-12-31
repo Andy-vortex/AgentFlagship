@@ -2,15 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Office3DDiyConfig, Office3DDiyItem } from '@agent-office/shared';
 import {
-  ACCESSORY_MODELS, FURNITURE_MODELS, ITEM_PREFIX, OPTIONAL_PIECES, STAGED_FURNITURE_MODELS, STORAGE_OFFSET,
-  activePieces, isAllowedModelPath, isAllowedResourceUrl, normalizeConfig, readArrangement, withLighting, withPiece,
+  ACCESSORY_MODELS, FURNITURE_MODELS, ITEM_PREFIX, MADE_MODELS, OPTIONAL_PIECES, STORAGE_OFFSET,
+  activePieces, drawnModel, isAllowedModelPath, isAllowedResourceUrl, normalizeConfig, readArrangement, withLighting, withPiece,
 } from '../../src/office3d/logic/furniture.ts';
 import { planRoom } from '../../src/office3d/logic/layout.ts';
 import { LEGACY_SCENE_KEYS, cleanLegacySceneKeys } from '../../src/office3d/logic/legacy.ts';
 import {
-  CHARACTER_MODELS, STAGED_CHARACTER_MODELS, assignCharacterModels, buildProfile, nameWithTool, stableHash,
+  CHARACTER_MODELS, assignCharacterModels, buildProfile, nameWithTool, stableHash,
 } from '../../src/office3d/logic/profile.ts';
-import { initialQuality, nextQuality } from '../../src/office3d/logic/quality.ts';
+import { canBeCheaper, cheaperQuality, dearerQuality, initialQuality, isSimplest, nextQuality } from '../../src/office3d/logic/quality.ts';
 import { clockOverride, lampLevel, lightAt, phaseAt } from '../../src/office3d/logic/lighting.ts';
 import * as assets from '../../../../scripts/assets-notices.mjs';
 import type { AssetFacts } from '../../../../scripts/assets-notices.mjs';
@@ -24,8 +24,8 @@ const legacyLocalUnknown: Office3DDiyItem = { ...legacyBox, id: 'diy_3', shape: 
 const oldConfig: Office3DDiyConfig = { lightingMode: 'on', items: [legacyBox, legacyRemote, legacyLocalUnknown],
   avatarGlbUrl: 'https://example.com/avatar.glb', updatedAt: 1 };
 
-test('only the 8 characters and the 67 Kenney furniture models can be loaded', () => {
-  assert.equal(Object.keys(FURNITURE_MODELS).length, 67);
+test('only the characters and the 65 Kenney furniture models can be loaded', () => {
+  assert.equal(Object.keys(FURNITURE_MODELS).length, 65);
   for (const p of [...Object.values(FURNITURE_MODELS), ...CHARACTER_MODELS]) assert.ok(isAllowedModelPath(p), p);
   for (const bad of ['https://example.com/a.glb', '//example.com/models/furniture/desk.glb', '/models/furniture/pingPongTable.glb',
     '/models/furniture/../characters/x.glb', '/models/furniture/desk.glb?x=1', 'models/furniture/desk.glb', '', null, 42,
@@ -80,6 +80,40 @@ test('switching a piece off keeps its place; switching again updates the same it
   assert.deepEqual(activePieces(readArrangement(cfg), planRoom(4)), []);
   cfg = withPiece(cfg, 'bear', { on: true, spot: 0 });
   assert.equal(activePieces(readArrangement(cfg), planRoom(4))[0].piece.id, 'bear');
+});
+
+test('a legacy bear record with glbUrl /models/furniture/bear.glb stays allow-listed, reads back unchanged and draws as made:teddy', () => {
+  const legacyBearPath = '/models/furniture/bear.glb';
+  const storedBear: Office3DDiyItem = {
+    id: ITEM_PREFIX + 'bear',
+    name: '小熊',
+    shape: 'glb',
+    glbUrl: legacyBearPath,
+    x: -2.45 + STORAGE_OFFSET.x,
+    y: 0,
+    z: 2.2 + STORAGE_OFFSET.z,
+    sx: 1,
+    sy: 1,
+    sz: 1,
+    rotationY: 30,
+    color: '#ffffff',
+    material: 'matte',
+    animation: 'none',
+    visible: true,
+  };
+  const cfg = normalizeConfig({ lightingMode: 'auto', items: [storedBear] });
+  assert.deepEqual(cfg.items, [storedBear]);
+  assert.equal(isAllowedModelPath(legacyBearPath), true);
+  assert.equal(isAllowedResourceUrl(ORIGIN + legacyBearPath, ORIGIN), true);
+  const arrangement = readArrangement(cfg);
+  assert.deepEqual(arrangement.get('bear'), { on: true, spot: 0 });
+  const active = activePieces(arrangement, planRoom(4));
+  assert.equal(active.length, 1);
+  assert.equal(active[0].piece.id, 'bear');
+  assert.equal(active[0].piece.model, legacyBearPath);
+  assert.equal(drawnModel(active[0].piece.model), MADE_MODELS.teddy);
+  const rewritten = withPiece({ lightingMode: 'auto', items: [] }, 'bear', { on: true, spot: 0 });
+  assert.deepEqual(rewritten.items, [storedBear]);
 });
 
 test('an item with our prefix but a model that is not the piece\'s model is ignored', () => {
@@ -163,7 +197,7 @@ test('the test clock is read only from a numeric global and ignored otherwise', 
   }
 });
 
-test('quality is picked from the device once and only steps down when frames are slow', () => {
+test('quality is picked from the device and steps down when frames are slow; every step has shadows', () => {
   const fast = initialQuality({ devicePixelRatio: 2, hardwareConcurrency: 8 });
   assert.deepEqual(fast, { level: 0, dpr: 2, shadowMapSize: 2048 });
   const soft = initialQuality({ devicePixelRatio: 1, softwareRenderer: true });
@@ -173,7 +207,18 @@ test('quality is picked from the device once and only steps down when frames are
   assert.ok(lower.level === 1 && lower.dpr === 1.5);
   let q = fast;
   for (let i = 0; i < 10; i++) q = nextQuality(q, 80, 2);
-  assert.deepEqual(q, { level: 3, dpr: 1, shadowMapSize: 0 });
+  assert.deepEqual(q, { level: 3, dpr: 1, shadowMapSize: 512 });
+  assert.deepEqual([fast, lower, soft, q].map(isSimplest), [false, false, false, true]);
+  // An office left alone never goes down to the step on which nobody walks.
+  assert.deepEqual([fast, lower, soft, q].map(canBeCheaper), [true, true, false, false]);
+  assert.deepEqual(cheaperQuality(fast, 2), lower);
+  assert.equal(cheaperQuality(soft, 1), soft);
+  // And back up a step at a time, to what the device began with and no further.
+  const up: number[] = [];
+  for (let i = 0; i < 5; i++) { q = dearerQuality(q, lower, 2); up.push(q.level); }
+  assert.deepEqual(up, [2, 1, 1, 1, 1]);
+  assert.deepEqual(q, lower);
+  assert.equal(dearerQuality(q, q, 2), q);
 });
 
 // The asset manifest (public/models/ASSETS.json): the folder, the manifest and the code's allow-list must
@@ -183,9 +228,7 @@ const actualAssets = assets.readAssetFacts();
 const registry = {
   models: new Set<string>([
     ...Object.values(FURNITURE_MODELS),
-    ...Object.values(STAGED_FURNITURE_MODELS),
     ...CHARACTER_MODELS,
-    ...STAGED_CHARACTER_MODELS,
     ...ACCESSORY_MODELS,
   ]),
   isAllowedTexture: (p: string) => isAllowedResourceUrl(ORIGIN + p, ORIGIN),
@@ -301,10 +344,10 @@ test('official files must point at a recorded kenney.nl download; mirror files m
   const red = (m: unknown): string => assets.checkAssets(m, actualAssets, registry).join('\n');
   const pick = (m: { files: ManifestEntry[] }, f: string) => m.files.find(e => e.file === f) as Record<string, any>;
 
-  // The exact set of mirror files is pinned: none. All 88 files (70 furniture, 16 characters, 1 face accessory, 1 colour map) are official.
+  // The exact set of mirror files is pinned: none. All 83 files (65 furniture, 16 characters, 1 face accessory, 1 colour map) are official.
   assert.deepEqual(manifest.files.filter((e: ManifestEntry) => e.provenance === 'mirror').map((e: ManifestEntry) => e.file).sort(),
     Object.keys(MIRROR_EXCEPTIONS).sort());
-  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 88);
+  assert.equal(manifest.files.filter((e: ManifestEntry) => e.provenance === 'official').length, 83);
   const B9B_REPLACED = new Set([
     'characters/Textures/colormap.png',
     'characters/character-female-a.glb',
@@ -406,8 +449,8 @@ test('official files must point at a recorded kenney.nl download; mirror files m
 });
 
 test('every asset key of a catalog must be in the manifest or the UI registry, and file-backed keys must be CC0', () => {
-  // World ruling 23. The kernel's catalog (GET /api/world/catalog) does not exist on this line yet; this
-  // sample stands in for it. TODO(catalog): run checkCatalogAssetKeys on the real built-in catalog.
+  // World ruling 23. The real built-in catalog is checked by test/office3d/catalogArt.test.ts; this
+  // unit test exercises checkCatalogAssetKeys edge cases and error branches with a minimal sample.
   const sample = { items: [
     { id: 'character.male-a', category: 'character', assetKey: 'character.male-a.default' },
     { id: 'apparel.sombrero-red', category: 'apparel', slot: 'head', assetKey: 'head.sombrero.red' },

@@ -2,9 +2,10 @@
 // (LOCAL_PROJECT_UPDATED) are the source of truth; an answer to a request is used only when no event
 // about that project arrived while it was under way, because the two travel on different connections.
 import { create } from 'zustand';
-import type { LocalFolderInspection, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectServerEvent, LocalProjectVolume, UpdateLocalProjectRequest } from '@agent-office/shared';
+import type { LocalCopyCheck, LocalFolderInspection, LocalProject, LocalProjectDetail, LocalProjectReport, LocalProjectServerEvent, LocalProjectVolume, UpdateLocalProjectRequest } from '@agent-office/shared';
 import type { LocalFolderApi } from './api.ts';
-import { ASK_TITLE, CONSENT_TITLE, askLines, awayState, consentLines, textHash } from './model.ts';
+import { useCopyProgress } from './progress.ts';
+import { ASK_TITLE, CONSENT_TITLE, askLines, awayState, checkOf, consentLines, textHash, wasStopped } from './model.ts';
 
 /** The panel: opened for a picked folder (`openAfter`) or for the report of an existing project. */
 export interface FolderFlow {
@@ -16,6 +17,14 @@ export interface FolderFlow {
   volume: LocalProjectVolume | null;
   /** The kernel's own ignore list, read together with the report. */
   defaultRules: LocalProjectDetail['defaultRules'];
+  /** Where the folder itself is, read together with the report. */
+  folder: LocalProjectDetail['folder'] | null;
+  /** What was moved out of the copy because it may be nowhere else. */
+  setAside: LocalProjectDetail['setAside'];
+  /** What is in the copy, while the question whether to remove the project is open. */
+  check: LocalCopyCheck | null;
+  /** The look into the copy was stopped by the user, and nothing came of the removal. */
+  stopped: boolean;
   /** A request is under way. */
   busy: boolean;
   error: unknown;
@@ -43,6 +52,15 @@ export interface LocalFolderState {
   cancel(): Promise<void>;
   /** The user does not want the folder after all: removes the record (there is no copy yet) and closes. */
   giveUp(): Promise<void>;
+  /**
+   * Asks what would go with the project (`flow.check`); with `seen`, the digest of what the user was shown, it is their
+   * yes to removing it with everything the app keeps of it. The folder stays as it is.
+   */
+  remove(seen?: string): Promise<void>;
+  /** The user does not want to wait for what is being looked up for `remove`. Too late once the deletion has begun. */
+  stopRemoving(): Promise<void>;
+  /** The user's no. */
+  keep(): void;
   /** Drops the open question of a project that already has a copy. */
   keepOld(): Promise<void>;
   open(): Promise<void>;
@@ -87,16 +105,37 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
         if (get().flow?.path === path) patch({ busy: false, error });
       }
     };
-    const accept = async (id: string, request: () => Promise<{ project: LocalProject }>) => {
+    const accept = async (id: string, request: () => Promise<{ project: LocalProject | null }>) => {
       const before = count(id);
       const { project } = await request();
-      if (count(id) === before) put(project);
+      if (project && count(id) === before) put(project);
     };
     const loadReport = async (id: string) => {
       const before = count(id);
       const detail = await api.detail(id);
       if (count(id) === before) put(detail.project);
-      if (get().flow?.projectId === id) patch({ report: detail.report, volume: detail.volume, defaultRules: detail.defaultRules });
+      if (get().flow?.projectId === id) patch({ report: detail.report, volume: detail.volume, defaultRules: detail.defaultRules, folder: detail.folder ?? null, setAside: detail.setAside ?? [] });
+    };
+    /** Removes it, or shows why it is not: what is in the copy is a question and no failure. */
+    const removed = async (id: string, seen?: string): Promise<LocalCopyCheck | null> => {
+      useCopyProgress.getState().forget(id);
+      if (get().flow?.projectId === id) patch({ stopped: false });
+      try {
+        await (seen === undefined ? api.remove(id) : api.remove(id, seen));
+      } catch (error) {
+        if (wasStopped(error)) {
+          if (get().flow?.projectId === id) patch({ check: null, stopped: true });
+          return null;
+        }
+        const check = checkOf(error);
+        if (get().flow?.projectId === id) patch({ check });
+        if (check) return check;
+        throw error;
+      }
+      drop(id);
+      takeBack(id);
+      if (get().flow?.projectId === id) set({ flow: null });
+      return null;
     };
     const inspect = async (path: string) => {
       const inspection = await api.inspect(path);
@@ -119,7 +158,7 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       }
     };
     const fresh = (path: string): FolderFlow =>
-      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], busy: false, error: null });
+      ({ path, inspection: null, projectId: null, report: null, volume: null, defaultRules: [], folder: null, setAside: [], check: null, stopped: false, busy: false, error: null });
     const current = () => {
       const id = get().flow?.projectId;
       return id ? get().projects[id] : undefined;
@@ -205,12 +244,21 @@ export function createLocalFolderStore(api: LocalFolderApi, openProject: (path: 
       }),
       giveUp: () => step(async () => {
         const project = current();
-        if (project && !project.hasCopy) {
-          await api.remove(project.id);
-          drop(project.id);
-        }
-        set({ flow: null });
+        if (!project || project.hasCopy) return set({ flow: null });
+        const check = await removed(project.id);
+        // Nothing was ever kept of it: there is nothing to agree to but what the user just said.
+        if (check && !check.found.length && !check.files && !check.changed) await removed(project.id, check.digest);
       }),
+      remove: seen => step(async () => {
+        const project = current();
+        if (project) await removed(project.id, seen);
+      }),
+      stopRemoving: async () => {
+        const project = current();
+        // What it was stopped at, or that it was too late, is the answer to the removal itself.
+        if (project) await api.cancel(project.id).catch(() => undefined);
+      },
+      keep: () => patch({ check: null, stopped: false, error: null }),
       keepOld: () => step(async () => {
         const project = current();
         if (!project) return;

@@ -436,20 +436,18 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
         Ok(late) => late,
         Err(error) => fail_start(&format!("无法核对中断的运行: {}", error.message)),
     };
-    // Candidate folders of runs whose repository was deleted, and that no run names, are removed.
-    if let Ok(references) = database.call(|conn| orchestrator::orphans::referenced(conn)).await {
-        let owner = orchestrator::orphans::owner_of(&data_dir);
-        tokio::task::spawn_blocking(move || {
-            for path in orchestrator::orphans::sweep(&std::env::temp_dir(), owner, &references) {
-                logging::info("RUN", "已清理遗留的候选目录", json!({ "path": path.to_string_lossy() }));
-            }
-        });
-    }
-    let active_sessions: Option<Vec<String>> = database
-        .call(|conn| repo::list_sessions(conn))
-        .await
-        .ok()
-        .map(|sessions| sessions.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect());
+    let runs_left = late.runs_left().to_vec();
+    // Candidate folders of runs whose repository is out of reach, and that no run names, go on the list of leftovers.
+    // Nobody waits for it.
+    let references = database.call(|conn| orchestrator::orphans::referenced(conn)).await;
+    let owner = orchestrator::orphans::owner_of(&data_dir);
+    let candidates = tokio::task::spawn_blocking(move || {
+        let references = references.map_err(|e| e.message)?;
+        let temp = std::env::temp_dir();
+        let mut all = orchestrator::orphans::unaccounted(&temp, owner, &references).map_err(|e| e.to_string())?;
+        all.iter_mut().for_each(|kept| kept.path.push("checkout"));
+        Ok(all)
+    });
     let ui = std::env::var_os("AGENT_OFFICE_UI_DIST").filter(|v| !v.is_empty()).and_then(|dir| ui::Ui::load(Path::new(&dir)));
 
     let hub = Arc::new(server::Hub::default());
@@ -483,17 +481,31 @@ async fn run(args: Args, home: PathBuf, data_dir: PathBuf) -> i32 {
     world::check_at_start(&state).await;
     orchestrator::worker_tap::bind(&state);
     containment::start(&state).await;
-    // In the background, quarantined work trees are reclaimed first; then leftover work trees of
-    // sessions that no longer exist are removed.
-    worktree_quarantine::clean_up_on_start(&state, worktree::Worktrees::new(&data_dir), active_sessions);
+    // In the background, the folders of members that no conversation uses any more are put on a list. Nothing is deleted.
+    worktree::unused::list_on_start(&state, worktree::Worktrees::new(&data_dir), candidates);
     // The model of each CLI is read now; provider balances arrive in the background.
     quota::refresh_cli(&state).await;
     tokio::spawn(quota::refresh_providers_logged(state.clone()));
     // Results that already landed get their missing feedback; nothing is started or merged.
     orchestrator::recovery_ops::reconcile(&state).await;
     tokio::spawn(orchestrator::take_back::note_places(state.clone()));
-    // Scheduled tasks: what was missed is noted, then due sentences are said for the user.
-    schedule::tick::start(&state).await;
+    // Scheduled tasks: what was missed is noted and cut-off turns are settled first, before
+    // orphan working sessions are put back and before any connection or due task can start work.
+    if schedule::tick::settle_at_start(&state).await {
+        let reset = match state
+            .db
+            .call(move |conn| orchestrator::runs::put_back_working_sessions(conn, |id| !runs_left.iter().any(|r| r == id)))
+            .await
+        {
+            Ok(reset) => reset,
+            Err(error) => fail_start(&format!("无法放回没有在做的会话状态: {}", error.message)),
+        };
+        if reset > 0 {
+            logging::info("SESSION", "已放回没有在做的会话状态", json!({ "count": reset }));
+        }
+    }
+    schedule::tick::start_loop(&state);
+    local::cleanup::start(&state);
     let app = server::router(state.clone());
 
     let (shutdown_sender, shutdown) = tokio::sync::oneshot::channel::<()>();

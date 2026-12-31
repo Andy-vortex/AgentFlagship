@@ -1,10 +1,12 @@
 // Watches how close the camera is to every person and desk ornament and says who is drawn in full
-// (logic/detail.ts decides). Works only on frames where the camera or somebody moved.
+// (logic/detail.ts decides). Works only on frames where the camera or somebody moved. What it decides is what this very
+// frame draws: it comes right after the camera (FRAME_ORDER), and everybody has changed before the next one has its turn.
 import { useMemo, useRef, useSyncExternalStore } from 'react';
-import { useFrame, useThree } from '@react-three/fiber';
+import { flushSync, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mostNear, nearIds, type Detail, type DetailPoint } from '../logic/detail.ts';
 import type { OfficePlan } from '../logic/officePlan.ts';
+import { FRAME_ORDER } from './frameOrder.ts';
 import { homePose, personPx } from './cameraFit.ts';
 import { useSceneRuntime } from './sceneContext';
 
@@ -24,12 +26,15 @@ export function DetailDriver({ plan, insetTop }: { plan: OfficePlan; insetTop: n
   const { width, height } = useThree(s => s.size);
   const fov = (useThree(s => s.camera) as THREE.PerspectiveCamera).fov;
   const view = useMemo(() => ({ home: homePose(plan, width, height, fov, insetTop).distance, pxAtOne: personPx(1, fov, height) }), [plan, width, height, fov, insetTop]);
-  const seen = useRef({ camera: new THREE.Vector3(Infinity, 0, 0), turn: new THREE.Quaternion(), view, count: -1 });
+  const seen = useRef({ camera: new THREE.Vector3(Infinity, 0, 0), turn: new THREE.Quaternion(), view, count: -1, busy: false });
   const last = useRef({ people: new Set<string>(), ornaments: new Set<string>() });
   useFrame(({ camera }) => {
     const s = seen.current;
     const count = runtime.people.size + runtime.ornaments.size;
-    if (!runtime.busy && s.view === view && s.count === count && s.camera.distanceToSquared(camera.position) < 1e-8 && Math.abs(s.turn.dot(camera.quaternion)) > 1 - 1e-9) return;
+    // People walk after this in a frame, so where they stopped is known in the one after.
+    const wasBusy = s.busy;
+    s.busy = runtime.busy;
+    if (!s.busy && !wasBusy && s.view === view && s.count === count && s.camera.distanceToSquared(camera.position) < 1e-8 && Math.abs(s.turn.dot(camera.quaternion)) > 1 - 1e-9) return;
     s.camera.copy(camera.position);
     s.turn.copy(camera.quaternion);
     s.view = view;
@@ -47,7 +52,8 @@ export function DetailDriver({ plan, insetTop }: { plan: OfficePlan; insetTop: n
     const ornaments: DetailPoint[] = [];
     for (const [id, p] of runtime.ornaments) ornaments.push(point(id, p as THREE.Vector3));
     last.current = { people: nearIds(people, view, last.current.people, most.people), ornaments: nearIds(ornaments, view, last.current.ornaments, most.ornaments) };
-    runtime.setNear(new Set([...last.current.people, ...last.current.ornaments]));
-  });
+    // Without flushSync React would dress them after this frame is drawn.
+    flushSync(() => runtime.setNear(new Set([...last.current.people, ...last.current.ornaments])));
+  }, FRAME_ORDER.detail);
   return null;
 }

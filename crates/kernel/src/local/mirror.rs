@@ -2,7 +2,8 @@
 //! Git repository at `<data>/local/<id>/mirror`, on branch `main`, holding the files the scanner
 //! admitted, byte for byte. `import` builds it in a folder of its own next to that place and moves
 //! it there only when everything worked; `sync` brings it up to date and, when anything fails, puts
-//! it back exactly at the commit it had. The user's folder is only read (`Source`); every write goes
+//! it back exactly at the commit it had; what somebody else left in it goes out of the way first
+//! (`mirror/aside.rs`). The user's folder is only read (`Source`); every write goes
 //! through `Area`, which refuses any path outside the project's data folder, and a test reads this
 //! file to hold that. The only program started is git, through the kernel's child process layer
 //! (`worktree::git_limited`: no window, no prompt, a time limit). `jobs.rs` calls it for the
@@ -13,20 +14,44 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+
+use serde_json::json;
 
 use super::scan::{self, Admission, CLOUD_ATTRIBUTES, Entry, Probe, ScanError, ScanOptions, ScanReport, Skipped, UserApproval};
 use super::{files, mirror_config, registry};
-use crate::worktree;
+use crate::logging;
+use crate::worktree::{self, Ended, NoAnswer};
+use aside::Known;
 
 /// The mirror's folder name inside the project's data folder.
 pub const MIRROR_DIR: &str = "mirror";
 /// An import is built in `<data>/local/<id>/mirror.partial-<random>` and renamed to `mirror`.
 pub const STAGING_PREFIX: &str = "mirror.partial-";
-/// A file is copied into `.git/<COPY_TMP>` first and renamed onto its place.
-const COPY_TMP: &str = "agentoffice-copy.tmp";
+/// A file is copied into `.git/agentoffice-copy.<pid>-<seq>-<12-hex>.tmp` first and renamed onto its place.
+const COPY_TMP_PREFIX: &str = "agentoffice-copy";
+
+/// Whether `name` is a copy temporary file inside `.git/` (current unique format
+/// `agentoffice-copy.<pid>-<seq>-<12-hex>.tmp` or legacy fixed `agentoffice-copy.tmp`).
+fn is_copy_tmp_name(name: &str) -> bool {
+    crate::fsutil::is_temp_file_name(name, COPY_TMP_PREFIX)
+}
 /// `core.hooksPath` points at this empty folder inside `.git`: no hook ever runs in a mirror.
 const NO_HOOKS: &str = "agentoffice-no-hooks";
+/// `IGNORES_KEY` points at this empty file inside `.git`: what a member writes is hidden by the rules
+/// of the project (`info/exclude`, its own `.gitignore` files), never by the ignore list the user keeps
+/// for all their repositories. That one took delivered files away without a word.
+const NO_IGNORES: &str = "agentoffice-no-ignores";
+/// Set, it also keeps git from its default place for that list (`$XDG_CONFIG_HOME/git/ignore`,
+/// `~/.config/git/ignore`).
+const IGNORES_KEY: &str = "core.excludesfile";
+/// The same for the attributes the user gives files in all their repositories (`core.attributesFile`, by
+/// default `$XDG_CONFIG_HOME/git/attributes`): `merge=ours` or `merge=union` there made one of two
+/// members' conflicting edits win, or kept both, without a word. `info/attributes` answers only for the
+/// attributes it names; the `.gitattributes` files of the project still count.
+const NO_ATTRIBUTES: &str = "agentoffice-no-attributes";
+const ATTRIBUTES_KEY: &str = "core.attributesfile";
 
 /// `git add` / `git commit` of an import may take long (design 4.3); they never use the 15 s limit
 /// of `worktree.rs`.
@@ -49,8 +74,8 @@ const MOVE_PAUSE: Duration = Duration::from_millis(200);
 pub const ATTRIBUTES: &str = "* -text -eol -filter -ident -working-tree-encoding\n";
 pub const IDENTITY_NAME: &str = "AgentOffice";
 pub const IDENTITY_EMAIL: &str = "agentoffice@localhost.invalid";
-/// Repository settings of every mirror (design 4.1); `core.hooksPath` and, on Windows,
-/// `core.filemode=false` are added by `configure`.
+/// Repository settings of every mirror (design 4.1); `core.hooksPath`, `own_lists` and, on
+/// Windows, `core.filemode=false` are added by `configure`.
 pub const FIXED_CONFIG: &[(&str, &str)] = &[
     ("core.autocrlf", "false"),
     ("core.eol", "lf"),
@@ -107,10 +132,21 @@ pub enum MirrorError {
     DiskFull,
     Io(String),
     Git(String),
+    /// Git gave no answer (it ran out of time, could not be started): nothing is known to be wrong with the copy.
+    GitSilent {
+        /// Which command, and how it ended.
+        said: String,
+        silent: NoAnswer,
+    },
     /// After recording, the mirror still had uncommitted differences.
     Unclean(String),
     /// A write-back or an undo stopped in the middle and could not be ended; the words for the user.
     HalfWritten(String),
+    /// Something in the mirror is nowhere else and could not be put aside, so nothing was cleared; the words for the user.
+    OnlyHere(String),
+    /// Something is in the way that this program must not take away; the words for the user say what it
+    /// is and what to do, because trying again alone never helps.
+    Blocked(String),
 }
 
 impl std::fmt::Display for MirrorError {
@@ -128,13 +164,24 @@ impl std::fmt::Display for MirrorError {
             MirrorError::DiskFull => write!(f, "磁盘空间不够，已撤销这次导入"),
             MirrorError::Io(e) => write!(f, "保存文件失败: {e}"),
             MirrorError::Git(e) => write!(f, "git 失败: {e}"),
-            MirrorError::HalfWritten(why) => write!(f, "{why}"),
+            MirrorError::GitSilent { said, .. } => f.write_str(said),
+            MirrorError::HalfWritten(why) | MirrorError::OnlyHere(why) | MirrorError::Blocked(why) => write!(f, "{why}"),
             MirrorError::Unclean(e) => write!(f, "程序里保存的那一份记录后仍有差异: {e}"),
         }
     }
 }
 
 impl std::error::Error for MirrorError {}
+
+impl MirrorError {
+    /// Of a git `command` that did not end well. An error Git reported itself is something it said.
+    pub(super) fn of_git(command: &str, why: NoAnswer) -> MirrorError {
+        match why.ended {
+            Ended::Exited => MirrorError::Git(format!("git {command}: {}", why.in_full())),
+            _ => MirrorError::GitSilent { said: format!("git {command}: {why}"), silent: why },
+        }
+    }
+}
 
 fn io_error(what: &str, e: io::Error) -> MirrorError {
     if e.kind() == io::ErrorKind::StorageFull { MirrorError::DiskFull } else { MirrorError::Io(format!("{what}: {e}")) }
@@ -210,12 +257,17 @@ pub struct Outcome {
     pub report: ScanReport,
 }
 
+/// The size and the time of a file.
+type Stamped = (u64, Option<SystemTime>);
+
 /// One project's data folder `<data>/local/<id>` and the user's folder it mirrors. The only place
 /// this module writes is inside `base`.
 #[derive(Debug, Clone)]
 pub struct Area {
     base: PathBuf,
     root: PathBuf,
+    /// The files `place` has put into the mirror, as they were then: size and time.
+    placed: Arc<Mutex<BTreeMap<PathBuf, Stamped>>>,
 }
 
 /// `path` with its real spelling: the longest existing ancestor through `registry::normalize`, the
@@ -266,7 +318,7 @@ impl Area {
         if base.starts_with(&root) || root.starts_with(&base) {
             return Err(MirrorError::Overlap);
         }
-        Ok(Area { base, root })
+        Ok(Area { base, root, placed: Arc::default() })
     }
 
     pub fn base(&self) -> &Path {
@@ -345,6 +397,12 @@ impl Area {
         Ok(())
     }
 
+    /// `path` is a file this area has put there, and nobody has changed it since.
+    fn has_placed(&self, path: &Path, now: &Metadata) -> bool {
+        let placed = self.placed.lock().unwrap_or_else(|p| p.into_inner());
+        placed.get(path).is_some_and(|(len, modified)| modified.is_some() && (*len, *modified) == (now.len(), now.modified().ok()))
+    }
+
     // --- Area: every write of this module is below this line ---
 
     /// Creates the data folder (0700 on Linux and macOS: the mirror holds copies of the user's files).
@@ -368,17 +426,48 @@ impl Area {
         fs::write(path, bytes).map_err(|e| io_error("写文件", e))
     }
 
+    /// `path`, a file of this program's own, is there and empty afterwards, whatever its rights were or
+    /// where a link in its place led. A folder there is not ours to take away.
+    fn empty(&self, path: &Path) -> Result<(), MirrorError> {
+        self.check(path)?;
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => return Ok(()),
+            Ok(meta) if meta.is_dir() => {
+                return Err(MirrorError::Blocked(format!(
+                    "{} 应该是程序自己的一个空文件，现在却是一个文件夹。程序不会替你删它：请把这个文件夹移走或删掉，然后再试一次。",
+                    path.display()
+                )));
+            }
+            Ok(_) if is_link(path)? => self.unlink(path)?,
+            Ok(_meta) => {
+                // NTFS on a current Windows removes a read-only file as it is; other file systems refuse.
+                #[cfg(windows)]
+                if _meta.permissions().readonly() {
+                    let mut permissions = _meta.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)] // Windows: the one flag of the file
+                    permissions.set_readonly(false);
+                    fs::set_permissions(path, permissions).map_err(|e| io_error("写文件", e))?;
+                }
+                self.discard(path)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error("写文件", e)),
+        }
+        fs::write(path, b"").map_err(|e| io_error("写文件", e))
+    }
+
     /// A new file in the project's data folder.
     fn create(&self, path: &Path) -> Result<File, MirrorError> {
         self.check(path)?;
         File::create_new(path).map_err(|e| io_error("建临时文件", e))
     }
 
-    /// Copies `reader` into `tmp` and gives it `modified`. A failed read is returned as `Ok(Err)`
-    /// (the user's file, not the disk); a failed write is an error.
-    fn fill(&self, tmp: &Path, reader: &mut dyn Read, modified: Option<SystemTime>) -> Result<io::Result<u64>, MirrorError> {
-        self.check(tmp)?;
-        let mut out = File::create(tmp).map_err(|e| io_error("建临时文件", e))?;
+    /// Copies `reader` into a brand-new temp file in `tmp_dir` and gives it `modified`. A failed
+    /// read is returned as `Ok(Err)` after removing the temp file (the user's file, not the disk);
+    /// a failed write removes the temp file and is an error.
+    fn fill(&self, tmp_dir: &Path, reader: &mut dyn Read, modified: Option<SystemTime>) -> Result<io::Result<(PathBuf, u64)>, MirrorError> {
+        self.check(tmp_dir)?;
+        let (tmp, mut out) = crate::fsutil::create_new_temp_file(tmp_dir, COPY_TMP_PREFIX).map_err(|e| io_error("建临时文件", e))?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut total = 0u64;
         loop {
@@ -386,36 +475,81 @@ impl Area {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Ok(Err(e)),
+                Err(e) => {
+                    drop(out);
+                    let _ = fs::remove_file(&tmp);
+                    return Ok(Err(e));
+                }
             };
-            out.write_all(&buf[..n]).map_err(|e| io_error("保存文件", e))?;
+            if let Err(e) = out.write_all(&buf[..n]) {
+                drop(out);
+                let _ = fs::remove_file(&tmp);
+                return Err(io_error("保存文件", e));
+            }
             total += n as u64;
         }
-        if let Some(time) = modified {
-            out.set_modified(time).map_err(|e| io_error("设修改时间", e))?;
+        if let Some(time) = modified
+            && let Err(e) = out.set_modified(time)
+        {
+            drop(out);
+            let _ = fs::remove_file(&tmp);
+            return Err(io_error("设修改时间", e));
         }
-        Ok(Ok(total))
+        Ok(Ok((tmp, total)))
     }
 
     /// Moves the filled `tmp` onto `dest` (replacing a file, or an empty folder, of that name).
+    /// Removes `tmp` if placing fails.
     fn place(&self, tmp: &Path, dest: &Path, executable: bool) -> Result<(), MirrorError> {
         self.check(tmp)?;
         self.check(dest)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = if executable { 0o755 } else { 0o644 };
-            fs::set_permissions(tmp, fs::Permissions::from_mode(mode)).map_err(|e| io_error("设权限", e))?;
+        let result = (|| -> Result<(), MirrorError> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = if executable { 0o755 } else { 0o644 };
+                fs::set_permissions(tmp, fs::Permissions::from_mode(mode)).map_err(|e| io_error("设权限", e))?;
+            }
+            #[cfg(not(unix))]
+            let _ = executable;
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| io_error("建文件夹", e))?;
+            }
+            if fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) {
+                fs::remove_dir(dest).map_err(|e| io_error("删空文件夹", e))?;
+            }
+            let filled = fs::symlink_metadata(tmp).ok();
+            fs::rename(tmp, dest).map_err(|e| io_error("保存文件", e))?;
+            if let Some(meta) = filled {
+                let as_put = (meta.len(), meta.modified().ok());
+                self.placed.lock().unwrap_or_else(|p| p.into_inner()).insert(dest.to_path_buf(), as_put);
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
         }
-        #[cfg(not(unix))]
-        let _ = executable;
+        result
+    }
+
+    /// Moves a file, a link or a whole folder of the mirror to `dest`, where nothing is: all of it or nothing.
+    fn move_out(&self, path: &Path, dest: &Path) -> Result<(), MirrorError> {
+        self.check(path)?;
+        self.check(dest)?;
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| io_error("建文件夹", e))?;
         }
-        if fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) {
-            fs::remove_dir(dest).map_err(|e| io_error("删空文件夹", e))?;
+        let mut last = Ok(());
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(MOVE_PAUSE);
+            }
+            match fs::rename(path, dest) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = Err(io_error("挪开文件", e)),
+            }
         }
-        fs::rename(tmp, dest).map_err(|e| io_error("保存文件", e))
+        last
     }
 
     /// Removes a file, then every folder above it that became empty, up to (not including) `top`.
@@ -453,6 +587,22 @@ impl Area {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(io_error("删临时文件", e)),
         }
+    }
+
+    /// Removes any leftover copy temp files (both unique and legacy fixed names) inside `git_dir`.
+    fn discard_copy_tmps(&self, git_dir: &Path) -> Result<(), MirrorError> {
+        self.check(git_dir)?;
+        let entries = match fs::read_dir(git_dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_error("删临时文件", e)),
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_str().is_some_and(is_copy_tmp_name) {
+                self.discard(&entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// Removes a whole staging folder `<base>/mirror.partial-*`; nothing else.
@@ -571,12 +721,12 @@ enum Copied {
     Skipped(String),
 }
 
-/// Copies one user file onto `dest` through `.git/<COPY_TMP>`: stamp, read, stamp again; a file
-/// that changed meanwhile is tried `COPY_ATTEMPTS` times. The per-file limit `max` is checked again
-/// here, and no more is ever read than the file had at the first stamp: it may have grown since the
-/// scan, or grow while it is read. Problems of the user's file come back as `Skipped`; problems of
-/// the mirror are errors.
-fn copy_one(area: &Area, source: &dyn Source, max: u64, src: &Path, tmp: &Path, dest: &Path) -> Result<Copied, MirrorError> {
+/// Copies one user file onto `dest` through a fresh temp file inside `tmp_dir` (`.git/`):
+/// stamp, read, stamp again; a file that changed meanwhile is tried `COPY_ATTEMPTS` times.
+/// The per-file limit `max` is checked again here, and no more is ever read than the file had
+/// at the first stamp: it may have grown since the scan, or grow while it is read. Problems of
+/// the user's file come back as `Skipped`; problems of the mirror are errors.
+fn copy_one(area: &Area, source: &dyn Source, max: u64, src: &Path, tmp_dir: &Path, dest: &Path) -> Result<Copied, MirrorError> {
     for attempt in 0..COPY_ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(RETRY_PAUSE);
@@ -599,22 +749,19 @@ fn copy_one(area: &Area, source: &dyn Source, max: u64, src: &Path, tmp: &Path, 
             Ok(file) => file.take(before.len.saturating_add(1)),
             Err(e) => return Ok(Copied::Skipped(read_problem(&e))),
         };
-        let filled = area.fill(tmp, &mut reader, before.modified)?;
+        let filled = area.fill(tmp_dir, &mut reader, before.modified)?;
         drop(reader);
-        let written = match filled {
-            Ok(n) => n,
-            Err(e) => {
-                area.discard(tmp)?;
-                return Ok(Copied::Skipped(read_problem(&e)));
-            }
+        let (tmp, written) = match filled {
+            Ok(pair) => pair,
+            Err(e) => return Ok(Copied::Skipped(read_problem(&e))),
         };
         let after = source.stamp(src).ok();
         if after == Some(before) && written == before.len {
-            area.place(tmp, dest, before.executable)?;
+            area.place(&tmp, dest, before.executable)?;
             return Ok(Copied::Done(written));
         }
+        area.discard(&tmp)?;
     }
-    area.discard(tmp)?;
     Ok(Copied::Skipped(CHANGING.to_string()))
 }
 
@@ -635,7 +782,7 @@ async fn run_git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, M
     config_tests::git_ended(cwd, args);
     out.printed().map_err(|why| {
         let name = args.iter().find(|a| !a.starts_with("--")).copied().unwrap_or("");
-        MirrorError::Git(format!("git {name}: {}", why.in_full()))
+        MirrorError::of_git(name, why)
     })
 }
 
@@ -687,17 +834,70 @@ async fn record_settings(area: &Area, repo: &Path, settings: &[(&str, &str)]) ->
     let file = repo.join(".git").join("config");
     let from_init = fs::read_to_string(&file).map_err(|e| io_error("读 git 设置", e))?;
     area.put(&file, mirror_config::with_settings(&from_init, settings).as_bytes())?;
-    let listed = git(repo, &["config", "--local", "--list", "-z"], SMALL_GIT_LIMIT).await?;
-    mirror_config::check(&listed, settings).map_err(MirrorError::Git)
+    read_back(repo, settings).await?.map_err(MirrorError::Git)
 }
 
-/// Writes the settings, `info/attributes`, `info/exclude` and the empty hooks folder of a fresh
-/// repository at `repo`, which will live at `final_place`.
+/// Whether git reads `settings` from the repository's own config as they are meant.
+async fn read_back(repo: &Path, settings: &[(&str, &str)]) -> Result<Result<(), String>, MirrorError> {
+    let listed = git(repo, &["config", "--local", "--list", "-z"], SMALL_GIT_LIMIT).await?;
+    Ok(mirror_config::check(&listed, settings))
+}
+
+/// `git config` for a copy in use. The lock git leaves behind when it is killed keeps every later one
+/// out; whose it is cannot be told, so it stays and the user hears of it.
+async fn set_config(repo: &Path, key: &str, value: &str) -> Result<(), MirrorError> {
+    let done = git(repo, &["config", "--local", "--replace-all", key, value], SMALL_GIT_LIMIT).await;
+    let lock = repo.join(".git").join("config.lock");
+    match done {
+        Err(MirrorError::Git(_)) if fs::symlink_metadata(&lock).is_ok() => Err(MirrorError::Blocked(format!(
+            "git 的设置文件被锁住了：{}。可能是另一个 git 正在用它，也可能是上次异常退出留下的。请先等几秒再试；如果还是这样，确认没有别的 git 在运行后，删掉这个锁文件再试。",
+            lock.display()
+        ))),
+        done => done.map(drop),
+    }
+}
+
+/// The settings that point git at the empty files of the copy at `mirror`, in place of the lists the user
+/// keeps for all their repositories.
+fn own_lists(mirror: &Path) -> [(&'static str, PathBuf); 2] {
+    [(IGNORES_KEY, NO_IGNORES), (ATTRIBUTES_KEY, NO_ATTRIBUTES)].map(|(key, name)| (key, mirror.join(".git").join(name)))
+}
+
+/// The files of `own_lists` are there and empty.
+fn empty_lists(area: &Area) -> Result<(), MirrorError> {
+    own_lists(&area.mirror()).iter().try_for_each(|(_, file)| area.empty(file))
+}
+
+/// The mirror's ignore list and attributes for all repositories are its own empty files. An import sets
+/// them up; copies made before that get them here, before a sync looks at them and before any run starts
+/// on them (`work::mark`), also one that goes on without a sync. An error means that a member's work could
+/// still go missing without a word, so nothing may start. Git itself changes the config of a copy that
+/// is in use: it replaces the file whole.
+pub async fn only_own_lists(area: &Area) -> Result<(), MirrorError> {
+    empty_lists(area)?;
+    let mirror = area.mirror();
+    let wanted = own_lists(&mirror).map(|(key, file)| (key, file.to_string_lossy().into_owned()));
+    let wanted = wanted.each_ref().map(|(key, place)| (*key, place.as_str()));
+    if read_back(&mirror, &wanted).await?.is_ok() {
+        return Ok(());
+    }
+    for (key, place) in wanted {
+        if read_back(&mirror, &[(key, place)]).await?.is_err() {
+            set_config(&mirror, key, place).await?;
+        }
+    }
+    read_back(&mirror, &wanted).await?.map_err(MirrorError::Git)
+}
+
+/// Writes the settings, `info/attributes`, `info/exclude`, the empty hooks folder and the empty lists
+/// of a fresh repository at `repo`, which will live at `final_place`.
 async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanOptions<'_>) -> Result<(), MirrorError> {
     let hooks = final_place.join(".git").join(NO_HOOKS);
     let hooks_text = hooks.to_string_lossy();
     let mut settings: Vec<(&str, &str)> = FIXED_CONFIG.to_vec();
     settings.push(("core.hookspath", &hooks_text));
+    let lists = own_lists(final_place).map(|(key, file)| (key, file.to_string_lossy().into_owned()));
+    settings.extend(lists.iter().map(|(key, place)| (*key, place.as_str())));
     if cfg!(windows) {
         settings.push(("core.filemode", "false"));
     }
@@ -705,6 +905,9 @@ async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanO
     let info = repo.join(".git").join("info");
     area.make_dir(&info)?;
     area.make_dir(&repo.join(".git").join(NO_HOOKS))?;
+    for (_, file) in own_lists(repo) {
+        area.put(&file, b"")?;
+    }
     area.put(&info.join("attributes"), ATTRIBUTES.as_bytes())?;
     area.put(&info.join("exclude"), exclude_text(options).as_bytes())
 }
@@ -764,7 +967,7 @@ fn copy_all(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Phase, u64, u64),
 ) -> Result<Copying, MirrorError> {
-    let tmp = repo.join(".git").join(COPY_TMP);
+    let tmp_dir = repo.join(".git");
     let mut done = Copying { copied: 0, bytes: 0, placed: BTreeSet::new(), skipped: Vec::new() };
     for entry in files {
         if cancel.load(Ordering::Relaxed) {
@@ -774,7 +977,7 @@ fn copy_all(
         if unchanged(entry, &dest) {
             continue;
         }
-        match copy_one(area, source, max, &under(&area.root, &entry.rel), &tmp, &dest)? {
+        match copy_one(area, source, max, &under(&area.root, &entry.rel), &tmp_dir, &dest)? {
             Copied::Done(n) => {
                 source.copied(&entry.rel).map_err(|e| io_error("保存文件", e))?;
                 done.copied += 1;
@@ -868,10 +1071,22 @@ async fn build(
     })
 }
 
-/// Puts the mirror back at `commit` with nothing else in its working tree.
+/// Puts the mirror back at `commit` with nothing else in its working tree. What is only there is put aside first; when
+/// that cannot be done, the mirror stays as it is.
 async fn restore(area: &Area, mirror: &Path, commit: &str) -> Result<(), MirrorError> {
+    restore_with(area, mirror, commit, &scan::Native, Known::Nothing).await
+}
+
+async fn restore_with<S: Source + ?Sized>(
+    area: &Area,
+    mirror: &Path,
+    commit: &str,
+    source: &S,
+    known: Known<'_>,
+) -> Result<(), MirrorError> {
     area.free_of_links()?;
-    area.discard(&mirror.join(".git").join(COPY_TMP))?;
+    aside::clear_the_way(area, mirror, commit, source, known).await?;
+    area.discard_copy_tmps(&mirror.join(".git"))?;
     git(mirror, &["reset", "--quiet", "--hard", commit], SYNC_GIT_LIMIT).await?;
     git(mirror, &["clean", "--quiet", "-ffdx"], SYNC_GIT_LIMIT).await?;
     Ok(())
@@ -896,10 +1111,14 @@ pub async fn sync(
     if !mirror.join(".git").is_dir() {
         return Err(MirrorError::NotImported);
     }
+    // First: a link in the place of one of our own files is taken out here, and is no reason to give up.
+    empty_lists(area)?;
     area.free_of_links()?;
-    let repaired = !status(&mirror, SYNC_GIT_LIMIT).await?.is_empty();
+    // Before the first look: what the user's list hides would be found only after it was added.
+    only_own_lists(area).await?;
+    let repaired = !aside::differing(&mirror).await?.is_empty();
     if repaired {
-        restore(area, &mirror, "HEAD").await?;
+        restore_with(area, &mirror, "HEAD", source, Known::Nothing).await?;
     }
     let report = scan_and_admit(area, options, source, approval, cancel, progress)?;
     // The rules may have changed since the import (L4: `PATCH /api/local-projects/{id}`).
@@ -912,7 +1131,9 @@ pub async fn sync(
         }
         Err(e) => {
             // When even the reset fails, the next sync finds the mirror unclean and resets it first.
-            let _ = restore(area, &mirror, &before).await;
+            if let Err(why) = restore_with(area, &mirror, &before, source, Known::Placed).await {
+                logging::warn("LOCAL", "内部副本没有退回更新之前的样子，下次更新前会再试", json!({ "error": why.to_string() }));
+            }
             Err(e)
         }
     }
@@ -1018,11 +1239,15 @@ async fn update(
     })
 }
 
+pub mod aside;
 pub mod out;
 
 #[cfg(test)]
 #[path = "mirror_config_tests.rs"]
 mod config_tests;
+#[cfg(test)]
+#[path = "mirror_ignores_tests.rs"]
+mod ignores_tests;
 #[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod tests;

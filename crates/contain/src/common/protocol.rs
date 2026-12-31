@@ -66,14 +66,16 @@ pub enum ShimMessage {
     /// Answer to `exit`, sent right before the shim exits with `code`. `drained` is true only when
     /// the shim saw its subtree empty (and the process table whole) before leaving; otherwise
     /// `remaining` is the number of members still alive after [`super::SHIM_DRAIN_LIMIT`] (at
-    /// least 1 when the process table could not be read completely), and the kernel must treat the
-    /// tree as **not** confirmed dead.
+    /// least 1 when that could not be told), and the kernel must treat the tree as **not** confirmed dead. `unseen`: nobody
+    /// was seen at the end, and it could not be confirmed that nobody is there; `remaining` counts nobody then.
     Bye {
         code: i32,
         #[serde(default = "drained_unknown")]
         drained: bool,
         #[serde(default)]
         remaining: u32,
+        #[serde(default)]
+        unseen: bool,
     },
 }
 
@@ -97,6 +99,12 @@ pub enum KernelMessage {
 }
 
 impl ShimMessage {
+    /// `left`: how many were seen at the end of a drain, `None` when the subtree is confirmed to be empty.
+    pub fn bye(code: i32, left: Option<usize>) -> Self {
+        let remaining = left.map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX).max(1));
+        ShimMessage::Bye { code, drained: left.is_none(), remaining, unseen: left == Some(0) }
+    }
+
     /// A `members` answer that fits [`MAX_MESSAGE`]: members past the limit are dropped and
     /// `complete` turns false.
     pub fn members_capped(mut members: Vec<Identity>, complete: bool) -> Self {
@@ -154,7 +162,8 @@ mod tests {
             ShimMessage::Exited { code: Some(3), signal: None },
             ShimMessage::Members { members: vec![Identity::new(9, StartTime(11))], complete: true },
             ShimMessage::Signalled { signalled: 2, failed: 0 },
-            ShimMessage::Bye { code: 3, drained: false, remaining: 2 },
+            ShimMessage::Bye { code: 3, drained: false, remaining: 2, unseen: false },
+            ShimMessage::Bye { code: 3, drained: false, remaining: 1, unseen: true },
         ];
         for m in &sent {
             write_message(&mut buf, m).unwrap();
@@ -173,7 +182,19 @@ mod tests {
         let hello: ShimMessage = decode_line(b"{\"type\":\"hello\",\"key\":\"ab\",\"pid\":7}\n").unwrap();
         assert_eq!(hello, ShimMessage::Hello { key: "ab".into(), pid: 7, version: 1 });
         let bye: ShimMessage = decode_line(b"{\"type\":\"bye\",\"code\":0}\n").unwrap();
-        assert_eq!(bye, ShimMessage::Bye { code: 0, drained: false, remaining: 0 }, "an old bye never claims a drained tree");
+        assert_eq!(
+            bye,
+            ShimMessage::Bye { code: 0, drained: false, remaining: 0, unseen: false },
+            "an old bye never claims a drained tree"
+        );
+    }
+
+    #[test]
+    fn a_bye_tells_a_survivor_from_nobody_seen() {
+        assert_eq!(ShimMessage::bye(3, None), ShimMessage::Bye { code: 3, drained: true, remaining: 0, unseen: false });
+        assert_eq!(ShimMessage::bye(3, Some(2)), ShimMessage::Bye { code: 3, drained: false, remaining: 2, unseen: false });
+        assert_eq!(ShimMessage::bye(3, Some(1)), ShimMessage::Bye { code: 3, drained: false, remaining: 1, unseen: false });
+        assert_eq!(ShimMessage::bye(3, Some(0)), ShimMessage::Bye { code: 3, drained: false, remaining: 1, unseen: true });
     }
 
     #[test]

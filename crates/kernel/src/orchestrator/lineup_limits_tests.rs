@@ -185,6 +185,82 @@ fn a_task_is_offered_to_those_who_may_take_over() {
     assert_eq!(stuck(&c, &run, &task("a")).unwrap(), ["gemini"]);
 }
 
+/// Codex had `a` and gemini is the next one agreed to; `tried`: codex worked on it already.
+fn left(tried: bool, lock: Option<&str>) -> Value {
+    let place =
+        |id: &str| json!({"agentId": id, "targetKind": "cli", "agentName": id.to_uppercase(), "modelId": "gpt-5-mini", "tier": "cheap"});
+    let attempts = if tried { json!([{"taskId": "a", "agentId": "codex", "exitCode": 1}]) } else { json!([]) };
+    json!({"tasks": [task("a")], "routes": {"a": [place("codex"), place("gemini")]}, "attempts": attempts,
+        "lockedAgentIds": lock.map_or(json!({}), |l| json!({"a": l}))})
+}
+
+// Ruling 1.4(c): going on, whoever takes the place of the one who had the task takes it over (P9), the next one of the list
+// too; who had it is asked as the task came to him.
+#[test]
+fn a_run_goes_on_with_others_only_as_with_somebody_who_takes_over() {
+    let (p5, p9) = (json!({"autoDispatch": false}), json!({"recoveryPickable": false}));
+    let open = json!({});
+    // The limits of codex and of gemini, whether codex is there, and who goes on; the last says whether that is taking over.
+    let cases: [(&Value, &Value, bool, &[&str], bool); 8] = [
+        (&open, &open, true, &["codex", "gemini"], false),
+        (&p9, &open, true, &["codex", "gemini"], false),
+        (&open, &p9, true, &["codex"], false),
+        (&open, &p5, true, &["codex"], false),
+        (&p5, &open, true, &["gemini"], true),
+        (&p5, &p5, true, &["gemini"], true),
+        (&open, &p5, false, &["gemini"], true),
+        (&open, &p9, false, &[], false),
+    ];
+    for tried in [false, true] {
+        for (codex, gemini, there, goes_on, over) in cases {
+            let org = draft(true, false, &[("codex", codex.clone(), None), ("gemini", gemini.clone(), None), ("claude", p9.clone(), None)]);
+            let c = crew(if there { &["codex", "gemini"] } else { &["gemini"] }, now(&org), Way::Auto);
+            let run = left(tried, None);
+            let lists = resumed(&c, &run);
+            let who: Vec<&str> = lists[0].1.entries.iter().map(|e| s(e, "agentId")).collect();
+            let what = format!("{codex} {gemini} {there} {tried}");
+            assert_eq!(who, goes_on, "{what}");
+            assert_eq!(handed_over(&c, &run, &lists), if over { vec!["a"] } else { vec![] }, "{what}");
+            let why = halted(&c, &run, &task("a"));
+            assert_eq!(why.as_ref().map(|w| w.contains("不允许接手中断的任务")), goes_on.is_empty().then_some(true), "{what}: {why:?}");
+        }
+    }
+    // The one the user named is not replaced, and is asked as he was named.
+    let org = draft(true, false, &[("codex", p9.clone(), None)]);
+    let c = crew(&["codex", "gemini"], now(&org), Way::Named);
+    let run = left(true, Some("codex"));
+    let lists = resumed(&c, &run);
+    assert_eq!((lists[0].1.entries.len(), handed_over(&c, &run, &lists)), (1, vec![]));
+}
+
+// While nothing is enforced the same run goes on as before, and nothing is written down.
+#[test]
+fn while_nothing_is_enforced_a_run_goes_on_as_before() {
+    let shut = json!({"canWrite": false, "autoDispatch": false, "recoveryPickable": false});
+    let org = draft(false, true, &[("codex", shut.clone(), None), ("gemini", shut, None)]);
+    for others in [&["codex", "gemini"][..], &["gemini"], &[]] {
+        for lock in [None, Some("codex")] {
+            let (was, is) = (crew(others, Applied::default(), Way::Auto), crew(others, now(&org), Way::Auto));
+            let run = left(true, lock);
+            let text = |c: &Crew| resumed(c, &run).iter().map(|(id, n)| format!("{id} {} {:?}", n.changed, n.entries)).collect::<Vec<_>>();
+            assert_eq!(text(&is), text(&was));
+            assert_eq!((handed_over(&is, &run, &resumed(&is, &run)), halted(&is, &run, &task("a"))), (vec![], None));
+        }
+    }
+}
+
+// Whom positions keep from taking over is still found where nobody else could, for the card to name them.
+#[test]
+fn where_nobody_may_take_over_those_who_could_are_named() {
+    let org =
+        draft(true, false, &[("codex", json!({"recoveryPickable": false}), None), ("claude", json!({"recoveryPickable": false}), None)]);
+    let c = crew(&["codex"], now(&org), Way::Auto);
+    let agreed = json!([{"agentId": "opencode", "targetKind": "cli", "modelId": "x"}]);
+    let run = json!({"tasks": [task("a")], "routes": {"a": agreed}});
+    assert_eq!(stuck(&c, &run, &task("a")).unwrap(), ["codex"]);
+    assert!(c.against_member(&task("a"), "codex", Way::Recovery).unwrap().contains("不允许接手中断的任务"));
+}
+
 // What the position says a member is good at comes before its label, and only orders those who may.
 #[test]
 fn what_a_member_is_good_at_says_the_position() {

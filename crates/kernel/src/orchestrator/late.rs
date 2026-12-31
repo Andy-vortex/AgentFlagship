@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::carry_on;
 use super::managed::{Run, emit};
 use super::{runs, store as tables};
 use crate::db::Db;
@@ -334,7 +335,14 @@ fn missing(conn: &Connection, run_id: &str, snapshot: &Value, message: Option<&V
         }
         end => end,
     };
-    if behind {
+    if carry_on::undone(&now) > carry_on::undone(snapshot) {
+        // Of a "go on" that came to nothing: the run was made what it was before.
+        let mut paid = snapshot.clone();
+        paid["attempts"] = Value::Null;
+        let mut next = with_paid(&now, &paid);
+        carry_on::add_tries(&mut next, snapshot);
+        out.run = (!held && next != now).then_some(next);
+    } else if behind {
         let next = with_paid(&now, snapshot);
         out.run = (!held && next != now).then_some(next);
     } else if at_work && (end.is_some() || !held) {
@@ -820,9 +828,9 @@ pub async fn waiting_receipt(state: &Shared, run_id: &str, thread: &str) -> Opti
 
 // ---- at a start ----
 
-/// What [`at_start`] could not store.
+/// What [`at_start`] could not store, along with the run ids whose results are still waiting.
 #[derive(Default)]
-pub struct Waiting(Vec<PathBuf>);
+pub struct Waiting(Vec<PathBuf>, Vec<String>);
 
 impl Waiting {
     pub fn go_on(self, state: &Shared) {
@@ -830,19 +838,24 @@ impl Waiting {
             tokio::spawn(later(state.clone(), Kept::File(path), Box::pin(std::future::ready(()))));
         }
     }
+
+    pub fn runs_left(&self) -> &[String] {
+        &self.1
+    }
 }
 
 /// Deals with what the last kernel left, before anything looks at the runs. The order matters: the ends
 /// that were put down go in first, since `recover` calls a run interrupted that has none; and a write-back
 /// into a user's folder that was cut off is ended before the runs are told by it.
 pub async fn at_start(data_dir: &Path, db: &Db) -> ApiResult<Waiting> {
-    let (stored, waiting, runs_left) = replay(data_dir, db).await;
+    let (stored, mut waiting, runs_left) = replay(data_dir, db).await;
     if stored > 0 {
         logging::info("RUN", "已补记上次没存进数据库的结果", json!({ "count": stored }));
     }
     if let Err(error) = crate::local::settle::recover_all(data_dir, db).await {
         logging::error("LOCAL", "没做完的写回没有处理完", json!({ "error": error }));
     }
+    waiting.1 = runs_left.clone();
     let marked = db.call(move |conn| runs::recover_where(conn, |id| !runs_left.iter().any(|r| r == id))).await?;
     if marked > 0 {
         logging::info("RUN", "已标记中断的运行", json!({ "count": marked }));

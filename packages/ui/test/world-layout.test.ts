@@ -52,13 +52,14 @@ function queue(retryMs: readonly number[] = []) {
   const sent: Array<{ change: LayoutChange; revision: number }> = [];
   const waiting: Array<(r: WorldResult<WorldLayoutResponse>) => void> = [];
   let state: LayoutSaveState = { changes: [], failed: false, retrying: false, refused: [] };
-  const kernel = { revision: 0, reloads: 0, standing: [] as string[], onReload: () => {} };
+  const kernel = { revision: 0, reloads: 0, standing: [] as string[], onReload: () => {}, reads: true, holds: false };
   const q = createLayoutQueue({
     send: (change, revision) => { sent.push({ change, revision }); return new Promise((r) => waiting.push(r)); },
     revision: () => kernel.revision,
     stands: (ownedId) => kernel.standing.includes(ownedId),
+    holds: () => kernel.holds,
     publish: (next, answered) => { state = next; if (answered) kernel.revision = answered.revision; },
-    reload: async () => { kernel.reloads += 1; kernel.onReload(); },
+    reload: async () => { kernel.reloads += 1; kernel.onReload(); return kernel.reads; },
   }, { retryMs });
   const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
   const answer = async (r: WorldResult<WorldLayoutResponse>) => { waiting.shift()!(r); await settle(); };
@@ -98,6 +99,55 @@ test('layout queue: no answer keeps the change and retries by itself a few times
   assert.equal(k.state().failed, false);
 });
 
+test('layout queue: no answer: the world is read again and what it says counts', async () => {
+  const lost = { kind: 'network', message: 'down' } as const;
+  // Stored after all: done, and not sent twice.
+  const a = queue();
+  const first = a.q.commit(place('p', 1));
+  a.kernel.onReload = () => { a.kernel.revision = 1; a.kernel.holds = true; };
+  await a.refuse(lost);
+  assert.deepEqual([a.sent.length, a.state()], [1, { changes: [], failed: false, retrying: false, refused: [] }]);
+  assert.deepEqual(await first, { ok: true });
+  // Another page was faster: never written over it, and named like a refusal.
+  const b = queue();
+  b.kernel.standing = ['p'];
+  b.kernel.onReload = () => { b.kernel.revision = 1; };
+  const [second, third] = [b.q.commit(place('p', 1)), b.q.commit(place('q', 1))];
+  await b.refuse(lost);
+  assert.deepEqual(b.state().refused.map((r) => [r.conflict, r.moving]), [[true, true], [true, undefined]]);
+  assert.deepEqual([(await second).ok, (await third).ok, b.sent.length], [false, false, 1]);
+  // Not stored yet: it says so, and goes on trying. Not to be read: it does not claim to know.
+  for (const reads of [true, false]) {
+    const c = queue([1]);
+    c.kernel.reads = reads;
+    const last = c.q.commit(place('p', 1));
+    await c.refuse(lost);
+    assert.deepEqual([c.state().failed, c.state().checked, c.state().changes.length], [true, reads || undefined, 1]);
+    while (c.sent.length < 2) await new Promise((r) => setTimeout(r, 1));
+    await c.ok();
+    assert.deepEqual([await last, c.state().checked], [{ ok: true }, undefined]);
+  }
+});
+
+test('layout queue: a change without an answer is not replaced by a newer one of the same piece: its own end is found out first', async () => {
+  const lost = { kind: 'network', message: 'down' } as const;
+  for (const stored of [true, false]) {
+    const k = queue();
+    k.kernel.standing = ['p'];
+    const first = k.q.commit(place('p', 1));
+    await k.refuse(lost);
+    const [second, third] = [k.q.commit(place('p', 2)), k.q.commit(place('p', 3))];
+    assert.deepEqual(k.state().changes, [place('p', 1), place('p', 3)], 'one that was never sent is replaced as before');
+    assert.deepEqual([k.sent.length, k.sent[1].change], [2, place('p', 1)]);
+    if (stored) await k.ok(); else await k.refuse({ kind: 'world', status: 409, code: 'PLACEMENT_LIMIT', message: '' });
+    await k.ok();
+    const revision = stored ? 1 : 0;
+    assert.deepEqual([k.sent.length, k.sent[2]], [3, { change: place('p', 3), revision }], 'with the revision the first one left');
+    assert.deepEqual([(await first).ok, await second, await third], [stored, { ok: false, reason: 'replaced' }, { ok: true }]);
+    assert.equal(k.state().refused.length, stored ? 0 : 1);
+  }
+});
+
 test('layout queue: 「再试一次」 starts a fresh round of automatic tries', async () => {
   const k = queue([1]);
   const outcome = k.q.commit(place('p', 1));
@@ -119,8 +169,8 @@ test('layout queue: a refused move is told apart from a piece that was not put o
   k.kernel.onReload = () => { k.kernel.revision = 8; k.kernel.standing = ['q']; }; // what the other page left
   const done = [k.q.commit(place('p', 1)), k.q.commit(place('q', 5))];
   await k.refuse(CONFLICT);
-  await Promise.all(done);
   assert.deepEqual(k.state().refused.map((r) => ['ownedId' in r.change && r.change.ownedId, r.moving]), [['p', true], ['q', undefined]]);
+  await Promise.all(done);
 });
 
 test('layout queue: changed elsewhere: every waiting placement is dropped and named once, the world is read again', async () => {
@@ -154,10 +204,10 @@ test('layout queue: a clear refusal drops that change only; a kernel without the
 test('layout queue: a change committed while the world is read again waits for it, and is sent once', async () => {
   const k = queue();
   let arrived = () => {};
-  const read = new Promise<void>((r) => { arrived = r; });
+  const read = new Promise<boolean>((r) => { arrived = () => r(true); });
   const q = createLayoutQueue({
     send: async (change, revision) => { k.sent.push({ change, revision }); return k.sent.length === 1 ? { ok: false, error: { kind: 'world', status: 404, code: 'OWNED_ITEM_NOT_FOUND', message: '' } } : { ok: true, value: { layout: layout(1) } }; },
-    revision: () => 0, stands: () => false, publish: () => {}, reload: () => read,
+    revision: () => 0, stands: () => false, holds: () => false, publish: () => {}, reload: () => read,
   });
   void q.commit(place('p', 1));
   await k.settle();
@@ -243,17 +293,34 @@ test('layout store: a lost answer is asked again after a reconnect; nothing is p
   const plant = await buy('furniture.plant');
   store().connectionChanged('connected');
   fx.failNext('placeFurniture', 'after');
+  fx.failNext('getWorld', 'before'); // nor can the world be read again
   const placed = store().placeFurniture(plant, { col: 0, row: 10, rotation: 0 });
-  while (!store().layoutSave.failed) await new Promise((r) => setTimeout(r, 1));
+  let ended: unknown = null;
+  void placed.then((outcome) => { ended = outcome; });
+  while (!store().layoutSave.failed && !ended) await new Promise((r) => setTimeout(r, 1));
+  assert.deepEqual([store().layoutSave.failed, ended], [true, null], 'nobody can know yet');
   assert.equal(selectLayout(store())?.placements.length, 1);
   store().connectionChanged('disconnected');
   store().connectionChanged('connected');
   await store().load();
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); // well before the first automatic retry (2 s)
   assert.equal(store().layoutSave.failed, false);
-  assert.deepEqual(await placed, { ok: true });
+  assert.deepEqual(ended, { ok: true });
   assert.equal(fx.snapshot().layout.revision, 1);
   assert.equal(store().layoutSave.retrying, false);
+});
+
+test('layout store: a lost answer is cleared up by reading the world again, without another request', async () => {
+  const { fx, buy } = await install();
+  const plant = await buy('furniture.plant');
+  const writes = () => fx.requests.filter((r) => r.method !== 'GET').length;
+  fx.failNext('placeFurniture', 'after');
+  const before = writes();
+  assert.deepEqual(await store().placeFurniture(plant, { col: 0, row: 10, rotation: 0 }), { ok: true });
+  assert.deepEqual([writes() - before, store().layout?.placements.length, store().layoutSave.failed], [1, 1, false]);
+  fx.failNext('putAwayFurniture', 'after');
+  assert.deepEqual(await store().putAwayFurniture(plant), { ok: true });
+  assert.deepEqual([writes() - before, store().layout?.placements.length], [2, 0]);
 });
 
 test('layout store: without a layout, or for a thing nobody owns, nothing is sent', async () => {

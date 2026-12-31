@@ -1,25 +1,33 @@
 //! Leftover candidate folders (`agentoffice-run-*` in the temp folder) of runs whose repository
-//! is gone. A run's candidate work tree lives in such a folder (`git_run.rs`); when the kernel
-//! stops before closing it and the repository is later deleted, nothing else ever removes it.
+//! is out of reach. A run's candidate work tree lives in such a folder (`git_run.rs`): accepted work
+//! that the user has not merged yet. Only closing the run removes it, never a start.
 //!
-//! At start, after recovery, a folder is removed only when all of these hold: it is a real folder
-//! (not a link) directly in the temp folder, named `agentoffice-run-…`, owned by the kernel's
-//! user; its `checkout/.git` file names a linked work tree of a repository whose Git folder no
-//! longer exists; and no managed run record in the database names the folder, nor does the work
-//! tree quarantine list (`worktree_quarantine.rs`: processes may still be inside; it is reclaimed
-//! there once idle). Anything else is left as it is, including folders whose repository still
-//! exists (recovery may still need them).
+//! That a repository is not there does not say that it was deleted: its drive may not be plugged in.
+//! And that no managed run record names the folder says nothing either: the database may have been lost
+//! or replaced. The commits of the candidate are in the repository, so without it nobody can tell
+//! whether its files are the only copy. So a start only puts such a folder on the list of leftovers
+//! (`worktree_unused.rs`), like the folder of a member that no conversation uses; the log says how many are on it,
+//! and names each when the list could not be written or may not be whole.
+//!
+//! It is one when all of these hold: it is a real folder (not a link) directly in the temp folder,
+//! named `agentoffice-run-…`, owned by the kernel's user; the Git folder of the repository that its
+//! `checkout/.git` file names cannot be found; and neither a managed run record in the database nor the
+//! work tree quarantine list (`worktree_quarantine.rs`) names it, which have their own words for it.
+//! A folder whose repository answers is left as it is, too, also with nothing in it that would be lost:
+//! recovery may need it, and it may be the one another kernel works in right now (the temp folder is
+//! shared, the database is not).
 
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
 use crate::error::ApiError;
+use crate::worktree::leftovers::Kept;
 
 pub const PREFIX: &str = "agentoffice-run-";
 
 /// Managed run records (`orchestration_run:*` in `app_settings`) that mention a candidate folder,
-/// and the quarantine list when it does: a folder named in any of them is never swept.
+/// and the quarantine list when it does: a folder named in any of them is accounted for.
 pub fn referenced(conn: &Connection) -> Result<Vec<String>, ApiError> {
     let mut statement = conn.prepare(
         "SELECT value_json FROM app_settings
@@ -74,36 +82,31 @@ pub fn owner_of(_path: &Path) -> Option<u32> {
     None
 }
 
-/// Whether the folder `dir` (a direct entry of the temp folder) is an orphan to remove.
-fn orphan(dir: &Path, owner: Option<u32>, references: &[String]) -> bool {
-    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else { return false };
+/// The Git folder that the candidate folder `dir` (a direct entry of the temp folder) belongs to, when it cannot be
+/// found and nothing accounts for the candidate.
+fn out_of_reach(dir: &Path, owner: Option<u32>, references: &[String]) -> Option<PathBuf> {
+    let name = dir.file_name()?.to_str()?;
     if !name.starts_with(PREFIX) || name.len() <= PREFIX.len() {
-        return false;
+        return None;
     }
-    let Ok(meta) = std::fs::symlink_metadata(dir) else { return false };
-    if !meta.is_dir() || !owned_by(&meta, owner) {
-        return false;
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if !meta.is_dir() || !owned_by(&meta, owner) || references.iter().any(|r| r.contains(name)) {
+        return None;
     }
-    if references.iter().any(|r| r.contains(name)) {
-        return false;
-    }
-    match common_dir(&dir.join("checkout")) {
-        Some(git) => std::fs::symlink_metadata(git).is_err(),
-        None => false,
-    }
+    common_dir(&dir.join("checkout")).filter(|git| std::fs::symlink_metadata(git).is_err())
 }
 
-/// Removes the orphaned candidate folders in `temp` and returns them.
-pub fn sweep(temp: &Path, owner: Option<u32>, references: &[String]) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(temp) else { return Vec::new() };
-    let mut removed = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if orphan(&path, owner, references) && std::fs::remove_dir_all(&path).is_ok() {
-            removed.push(path);
+/// The candidate folders in `temp` whose repository is out of reach and that nothing accounts for. They stay.
+pub fn unaccounted(temp: &Path, owner: Option<u32>, references: &[String]) -> std::io::Result<Vec<Kept>> {
+    let entries = std::fs::read_dir(temp)?;
+    let mut kept = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if let Some(git) = out_of_reach(&path, owner, references) {
+            let why = "可能是盘没有接上，也可能项目已经删掉；没法确认里面的成果别处还有没有，所以没有清理";
+            kept.push(Kept { path, why: format!("它的项目现在够不着（{}）：{why}", git.display()) });
         }
     }
-    removed
+    Ok(kept)
 }
 
 #[cfg(test)]
@@ -120,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn only_unreferenced_candidates_of_deleted_repositories_are_removed() {
+    fn candidates_of_a_repository_out_of_reach_stay_and_are_told_of() {
         let temp = util::test_dir("orphans");
         let repo = temp.join("repo/.git");
         std::fs::create_dir_all(repo.join("worktrees/checkout")).unwrap();
@@ -136,16 +139,17 @@ mod tests {
         std::fs::create_dir(&empty).unwrap();
         let references = vec![format!("{{\"candidatePath\":\"{}\"}}", named.join("checkout").to_string_lossy())];
 
-        let removed = sweep(&temp, owner, &references);
-        assert_eq!(removed, vec![orphaned.clone()]);
-        assert!(!orphaned.exists());
+        let told = unaccounted(&temp, owner, &references).unwrap();
+        assert_eq!(told.iter().map(|k| &k.path).collect::<Vec<_>>(), [&orphaned]);
+        assert!(told[0].why.contains("够不着") && told[0].why.contains("deleted"), "{told:?}");
+        assert_eq!(std::fs::read_to_string(orphaned.join("checkout/src/a.ts")).unwrap(), "x");
         for kept in [&live, &named, &other, &odd, &empty] {
             assert!(kept.exists(), "{} is kept", kept.display());
         }
-        // A folder owned by someone else is never touched.
+        // A folder owned by someone else is not told of.
         let foreign = candidate(&temp, "agentoffice-run-aaaa0007", &gone.to_string_lossy());
         if cfg!(unix) {
-            assert!(sweep(&temp, owner.map(|u| u + 1), &references).is_empty());
+            assert!(unaccounted(&temp, owner.map(|u| u + 1), &references).unwrap().is_empty());
             assert!(foreign.exists());
         }
         let _ = std::fs::remove_dir_all(&temp);
@@ -159,7 +163,7 @@ mod tests {
         let outside = temp.join("outside");
         std::fs::create_dir(&outside).unwrap();
         std::os::unix::fs::symlink(&target, outside.join("agentoffice-run-bbbb0001")).unwrap();
-        assert!(sweep(&outside, owner_of(&temp), &[]).is_empty());
+        assert!(unaccounted(&outside, owner_of(&temp), &[]).unwrap().is_empty());
         assert!(target.join("checkout/src/a.ts").exists());
         let _ = std::fs::remove_dir_all(&temp);
     }
@@ -179,12 +183,12 @@ mod tests {
     }
 
     #[test]
-    fn a_quarantined_candidate_is_not_swept() {
+    fn a_quarantined_candidate_is_accounted_for() {
         let temp = util::test_dir("orphans-quarantine");
         let conn = crate::db::open_database(&temp).unwrap().conn;
         let gone = temp.join("deleted/.git/worktrees/checkout");
         let kept = candidate(&temp, "agentoffice-run-cccc0001", &gone.to_string_lossy());
-        let swept = candidate(&temp, "agentoffice-run-cccc0002", &gone.to_string_lossy());
+        let other = candidate(&temp, "agentoffice-run-cccc0002", &gone.to_string_lossy());
         // As the quarantine list stores it (JSON escapes Windows separators).
         let list = serde_json::json!([{"path": kept.join("checkout").to_string_lossy(), "workspacePath": temp.join("deleted").to_string_lossy(),
             "reason": "移除候选工作树前发现进程仍停留在工作树内", "pids": [], "at": 1}]);
@@ -195,9 +199,9 @@ mod tests {
         .unwrap();
         let references = referenced(&conn).unwrap();
         assert_eq!(references.len(), 1);
-        assert_eq!(sweep(&temp, owner_of(&temp), &references), vec![swept.clone()]);
-        assert!(kept.join("checkout/src/a.ts").exists());
-        assert!(!swept.exists());
+        let told = unaccounted(&temp, owner_of(&temp), &references).unwrap();
+        assert_eq!(told.iter().map(|k| &k.path).collect::<Vec<_>>(), [&other]);
+        assert!(kept.join("checkout/src/a.ts").exists() && other.join("checkout/src/a.ts").exists());
         drop(conn);
         let _ = std::fs::remove_dir_all(&temp);
     }

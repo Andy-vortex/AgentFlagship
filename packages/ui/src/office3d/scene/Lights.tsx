@@ -50,14 +50,15 @@ export function Lights({ light, shadowMapSize, plan, theme = 'light', lampColor 
     const s = sun.current;
     if (!s) return;
     s.castShadow = casts;
-    if (shadowMapSize > 0 && s.shadow.mapSize.x !== shadowMapSize) {
-      s.shadow.mapSize.set(shadowMapSize, shadowMapSize);
-      s.shadow.map?.dispose();
+    // three makes the map once and keeps it. One of another size is drawn into a corner and read as a whole: no shadows.
+    // (mapSize itself says nothing here: the props below have set it already.)
+    if (s.shadow.map && s.shadow.map.width !== mapSize) {
+      s.shadow.map.dispose();
       s.shadow.map = null;
     }
     s.shadow.camera.updateProjectionMatrix();
     invalidate();
-  }, [shadowMapSize, casts, reach, invalidate]);
+  }, [mapSize, casts, reach, invalidate]);
 
   // Before the next frame is drawn, whenever the number of lights or of shadows is another one.
   useLayoutEffect(() => {

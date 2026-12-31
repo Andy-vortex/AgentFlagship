@@ -3,6 +3,7 @@ import type {DispatchChoice, DispatchPreview, DispatchSelection, PlanPayload} fr
 import {apiClient} from '../api/client';
 import {useOfficeStore} from '../store/useOfficeStore';
 import {useMemberRefText} from '../org/hooks';
+import {PositionRefusals} from './PositionRefusals';
 
 const button='ao-btn rounded-md px-2 py-1 text-ao-primary disabled:opacity-50';
 export function DispatchAdvice({sessionId,plan,selection,onChange,onLapsed,disabled}:{
@@ -67,6 +68,7 @@ export function DispatchAdvice({sessionId,plan,selection,onChange,onLapsed,disab
           </select>}
         </div>
         <p>{hint.reason}</p>
+        <PositionRefusals heading="被职位挡住，不能推荐给这个任务" reasons={hint.refused?.map(r=>r.message)}/>
         <div className="flex flex-wrap gap-2 mt-1">{hint.samples.map(s=><span key={s.member} className="rounded bg-ao-subtle px-2 py-0.5 tabular-nums">{refText(s.member)} · 一次回传 {s.first}/{s.tasks} · 重试 {s.retried}</span>)}</div>
       </div>;
     })}

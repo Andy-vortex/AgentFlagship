@@ -14,6 +14,10 @@ import { apiClient, type TokenEfficiencySummaryDto } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatTimeHms } from '../utils/format';
 import { RouteStageBadge } from './ThinkingLevelBadge';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
+import { oneClickPerBurst } from './oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 import { useRefusal } from './useRefusal';
 
 type ScopeFilter = 'all' | 'session';
@@ -27,13 +31,20 @@ export const DispatchLogsTab: React.FC = () => {
   const [logs, setLogs] = useState<DispatchTranscriptItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [notTaken, setNotTaken] = useState('');
   const { attempt, refusal } = useRefusal();
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
+  const clearShowing = `${scopeFilter}:${logs.length}`;
+  const clearGuardName = logs.length > 0 ? `clear-dispatch-logs ${clearShowing}` : '';
+  const clearCooling = useGuardCooling(clearGuardName);
+  const onClearChanged = useCallback(() => setNotTaken(''), []);
+  const second = useSecondPress<string>(logs.length > 0 ? [clearShowing] : [], onClearChanged);
   const [typeFilter, setTypeFilter] = useState<DispatchTypeFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [efficiency, setEfficiency] = useState<TokenEfficiencySummaryDto | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const hasAutoExpandedRef = useRef(false);
 
   const loadLogs = useCallback(async () => {
@@ -68,14 +79,16 @@ export const DispatchLogsTab: React.FC = () => {
 
   useEffect(() => {
     void loadLogs();
-  }, [loadLogs]);
+  }, [loadLogs, reloadTick]);
 
   const handleClear = async () => {
     if (clearing) return;
     setClearing(true);
     const targetSessionId =
       scopeFilter === 'session' && activeSession?.id ? activeSession.id : undefined;
-    if (await attempt('clear', 'clearLogs', () => apiClient.clearDispatchTranscripts(targetSessionId))) await loadLogs();
+    if (await attempt('clear', 'clearLogs', () => apiClient.clearDispatchTranscripts(targetSessionId))) {
+      setReloadTick((n) => n + 1);
+    }
     setClearing(false);
   };
 
@@ -110,10 +123,25 @@ export const DispatchLogsTab: React.FC = () => {
     });
   }, [logs, typeFilter, searchQuery]);
 
+  const { onClick: onClearAgree, ...clearAgreeProps } = agreesTo(
+    clearGuardName,
+    (waited) => {
+      if (clearing) return false;
+      if (!waited || second.press(clearShowing, clearShowing, false, waited) !== 'agree') {
+        setNotTaken(whyNot('just-changed', '没有清空', '派单记录', '清空记录'));
+        return false;
+      }
+      setNotTaken('');
+      void handleClear();
+      return true;
+    },
+    (why) => setNotTaken(whyNot(why, '没有清空', '派单记录', '清空记录')),
+  );
+
   return (
     <div data-testid="routing-dispatch-transcripts" className="space-y-3">
       {/* 标题与持久化说明 */}
-      <div className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b border-ao-hairline">
+      <div data-focus-place {...oneClickPerBurst} className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b border-ao-hairline">
         <div className="space-y-1">
           <h3 className="text-ao-body font-medium text-ao-primary flex items-center gap-1">
             <MessageSquareText className="w-3.5 h-3.5 text-ao-muted shrink-0" />
@@ -142,17 +170,22 @@ export const DispatchLogsTab: React.FC = () => {
           <button
             type="button"
             disabled={logs.length === 0}
-            aria-disabled={clearing}
-            onClick={() => void handleClear()}
+            aria-disabled={clearing || clearCooling || undefined}
+            aria-busy={clearing || undefined}
+            {...clearAgreeProps}
+            onClick={clearing ? undefined : onClearAgree}
             title="清空已持久化的派单记录（不包含历史任务台账回填）"
-            className="h-6 px-2 rounded-md hover:bg-red-500/10 hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-50 aria-disabled:opacity-50 ao-btn"
+            className={`h-6 px-2 rounded-md hover:bg-red-500/10 hover:border-red-500/30 text-ao-caption text-ao-secondary hover:text-red-500 flex items-center gap-1 cursor-pointer disabled:opacity-50 aria-disabled:opacity-50 ao-btn ${
+              clearCooling && logs.length > 0 ? GUARD_COOLING_CLASS : ''
+            }`}
           >
             <Trash2 className="w-2.5 h-2.5" />
-            <span>{clearing ? '清空中…' : '清空记录'}</span>
+            {clearing ? <span>清空中…</span> : <GuardLabel label="清空记录" cooling={clearCooling && logs.length > 0} />}
           </button>
         </div>
       </div>
 
+      {notTaken && <p role="alert" className="text-ao-caption text-red-600 dark:text-red-400">{notTaken}</p>}
       {refusal('clear', '记录都还在。')}
 
       {/* Token 效率与省流归因看板 */}

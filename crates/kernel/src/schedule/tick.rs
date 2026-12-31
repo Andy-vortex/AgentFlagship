@@ -44,19 +44,29 @@ impl Moment {
     }
 }
 
-/// Starts the loop: at once (what was missed while the kernel was off is settled first), then
-/// every `TICK_MS`. It ends with the kernel.
-pub async fn start(state: &Shared) {
+/// Settles what was missed or cut off while the kernel was off, before any session reset or
+/// background tick runs. Returns `false` if `scheduled_turn::settle_cut_off` failed.
+pub async fn settle_at_start(state: &Shared) -> bool {
     match state.db.call(|conn| Ok(store::mark_stopped_before_start(conn)?)).await {
         Ok(0) => {}
         Ok(runs) => logging::warn("SCHEDULE", "有定时任务的消息已发出但没有开始规划，不会重发", json!({ "runs": runs })),
         Err(error) => logging::error("SCHEDULE", "无法核对上次的定时任务", json!({ "error": error.message })),
     }
     match state.db.call(scheduled_turn::settle_cut_off).await {
-        Ok(0) => {}
-        Ok(runs) => logging::warn("SCHEDULE", "有定时任务在规划途中被中断，不会重发", json!({ "runs": runs })),
-        Err(error) => logging::error("SCHEDULE", "无法核对上次的定时任务", json!({ "error": error.message })),
+        Ok(0) => true,
+        Ok(runs) => {
+            logging::warn("SCHEDULE", "有定时任务在规划途中被中断，不会重发", json!({ "runs": runs }));
+            true
+        }
+        Err(error) => {
+            logging::error("SCHEDULE", "无法核对上次的定时任务", json!({ "error": error.message }));
+            false
+        }
     }
+}
+
+/// Starts the background loop that checks due sentences every `TICK_MS`. It ends with the kernel.
+pub fn start_loop(state: &Shared) {
     let weak = Arc::downgrade(state);
     let every = Duration::from_millis(super::clock::loop_ms(TICK_MS));
     tokio::spawn(async move {

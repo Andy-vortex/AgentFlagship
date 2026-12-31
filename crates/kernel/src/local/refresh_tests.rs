@@ -66,7 +66,7 @@ async fn a_copy_that_is_a_link_itself_is_left_alone() {
         assert_eq!((snapshot(&user), snapshot(&other)), before, "{place}: the refresh wrote through the link");
         linked(&project);
         // The way out the message names: delete the copy. The link goes, what it led to stays.
-        assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await.0, 200, "{place}");
+        assert_eq!(w.remove(&project).await.0, 200, "{place}");
         assert_eq!((snapshot(&user), snapshot(&other)), before, "{place}: the deletion followed the link");
     }
 }
@@ -152,6 +152,38 @@ async fn a_result_that_cannot_be_stored_ends_the_operation_for_every_window() {
     assert_eq!(project["problem"]["code"], "LOCAL_PROJECT_COPY_FAILED", "{project}");
     assert!(!project["problem"]["message"].as_str().unwrap().contains("disk I/O"), "{project}");
     w.state.db.call(|conn| Ok(conn.execute_batch("DROP TRIGGER t")?)).await.unwrap();
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert_eq!((&project["status"], &project["problem"]), (&json!("READY"), &Value::Null), "{project}");
+}
+
+// Nothing is wrong with the copy: the user is not sent off to delete the project.
+#[tokio::test]
+async fn a_git_that_did_not_answer_is_told_as_that_and_never_as_a_reason_to_delete_the_project() {
+    use crate::process::pretend::{End, in_dir, pretend};
+    let mut w = world("copy-silent").await;
+    let user = util::test_dir("copy-silent-user");
+    put(&user, "a.txt", b"a");
+    let told = |project: &Value, ended: &str| {
+        assert_eq!(project["problem"]["code"], "GIT_NOT_RESPONDING", "{project}");
+        let message = project["problem"]["message"].as_str().unwrap();
+        assert!(message.starts_with(ended) && message.contains("你的文件夹没有动过") && message.contains("稍后再试"), "{message}");
+        assert!(!message.contains("删除") && !message.contains("git commit"), "{message}");
+    };
+    let silence = pretend(End::TimedOut, in_dir(&w.data, &["commit"]));
+    let project = w.import(&user, json!({})).await;
+    assert_eq!((silence.hits(), &project["status"], &project["hasCopy"]), (1, &json!("FAILED"), &json!(false)), "{project}");
+    told(&project, "git 没有及时回应");
+    drop(silence);
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert_eq!((&project["status"], &project["problem"]), (&json!("READY"), &Value::Null), "{project}");
+
+    for (end, ended) in [(End::TimedOut, "git 没有及时回应"), (End::NotStarted, "git 没能正常运行")] {
+        put(&user, "a.txt", ended.as_bytes());
+        let silence = pretend(end, in_dir(&w.data, &["commit"]));
+        let project = done(&mut w, &project, "/refresh", Value::Null).await;
+        assert_eq!((silence.hits(), &project["status"], &project["hasCopy"]), (1, &json!("READY"), &json!(true)), "{project}");
+        told(&project, ended);
+    }
     let project = done(&mut w, &project, "/refresh", Value::Null).await;
     assert_eq!((&project["status"], &project["problem"]), (&json!("READY"), &Value::Null), "{project}");
 }
@@ -258,7 +290,7 @@ async fn work_on_the_folder_refuses_refresh_delete_and_an_answer() {
     assert_eq!(fs::read(mirror_of(&w, &project).join("a.txt")).unwrap(), b"later");
     let row = load(&w.state, &id(&project)).await.unwrap();
     drop(work::claim(&w.state, &row, false).await.unwrap());
-    assert_eq!(w.send("DELETE", &url(&project, ""), Value::Null).await.0, 200);
+    assert_eq!(w.remove(&project).await.0, 200);
     assert!(!w.data.join("local-locks").join(format!("{}.lock", id(&project))).exists());
 }
 
@@ -288,11 +320,12 @@ async fn a_deletion_says_first_what_was_never_written_back() {
     f.approve("plan_a").await.unwrap();
     f.leave("plan_a", json!({"phase": "REVIEWED", "settled": true})).await;
     let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
-    let asked = delete(f.state.clone(), project.id.clone(), false).await.unwrap_err();
+    let asked = delete(f.state.clone(), project.id.clone(), String::new()).await.unwrap_err();
     assert_eq!((asked.status, asked.code), (axum::http::StatusCode::CONFLICT, Some("LOCAL_PROJECT_UNMERGED")));
-    assert!(asked.message.contains("1 轮") && asked.message.contains("改说明"), "{}", asked.message);
+    let first = asked.also("check").unwrap()["found"][0]["text"].as_str().unwrap().to_string();
+    assert!(first.contains("1 轮") && first.contains("改说明"), "{first}");
     assert!(f.mirror.join(".git").is_dir());
-    delete(f.state.clone(), project.id, true).await.unwrap();
+    delete_project(&f.state, &project.id).await.unwrap();
     assert!(!f.mirror.exists());
     assert_eq!(std::fs::read_to_string(f.user.join("说明.txt")).unwrap(), "第一版\r\n");
     f.end().await;
@@ -312,12 +345,54 @@ async fn a_deletion_takes_back_first_what_is_half_written() {
     assert_ne!(contents(&f.user), before, "nothing was half written");
     let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
     f.faults(TestHooks { fail_attempt: Some(std::sync::Arc::new(|_, _| Some(std::io::Error::other("held")))), ..Default::default() });
-    let refused = delete(f.state.clone(), project.id.clone(), true).await.unwrap_err();
-    assert_eq!(refused.code, Some("LOCAL_PROJECT_IN_USE"), "{}", refused.message);
+    let refused = delete_project(&f.state, &project.id).await.unwrap_err();
+    assert!(refused.contains("LOCAL_PROJECT_IN_USE"), "{refused}");
     assert!(f.mirror.join(".git").is_dir());
     f.faults(TestHooks::default());
-    delete(f.state.clone(), project.id, true).await.unwrap();
+    delete_project(&f.state, &project.id).await.unwrap();
     assert!(!f.mirror.exists());
     assert_eq!(contents(&f.user), before);
     f.finished().await;
+}
+
+// Trying again alone never helps here: the words name the folder in the way and say what to do with it.
+#[tokio::test]
+async fn a_refresh_says_what_is_in_the_way_of_a_file_of_the_copy() {
+    let mut w = world("refresh-blocked").await;
+    let user = util::test_dir("refresh-blocked-user");
+    put(&user, "a.txt", b"a");
+    let project = w.import(&user, json!({})).await;
+    let file = mirror_of(&w, &project).join(".git").join("agentoffice-no-ignores");
+    fs::remove_file(&file).unwrap();
+    put(&file, "inside", b"x");
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert_eq!(project["problem"]["code"], "LOCAL_PROJECT_COPY_FAILED", "{project}");
+    let message = project["problem"]["message"].as_str().unwrap();
+    assert!(message.contains(&*file.to_string_lossy()) && message.contains("移走或删掉") && !message.contains("请重试"), "{message}");
+    assert!(file.join("inside").is_file(), "the folder was removed");
+    fs::remove_dir_all(&file).unwrap();
+    let project = done(&mut w, &project, "/refresh", Value::Null).await;
+    assert!(project["problem"].is_null(), "{project}");
+}
+
+// The link goes, what it leads to stays as it is, and the copy has its own empty file again.
+#[tokio::test]
+async fn a_link_in_the_place_of_a_file_of_the_copy_is_taken_out() {
+    let mut w = world("refresh-own-link").await;
+    let (user, other) = (util::test_dir("refresh-own-link-user"), util::test_dir("refresh-own-link-other"));
+    put(&user, "a.txt", b"a");
+    put(&other, "folder/theirs.txt", b"theirs");
+    put(&other, "list", b"*.log\n");
+    let project = w.import(&user, json!({})).await;
+    let file = mirror_of(&w, &project).join(".git").join("agentoffice-no-ignores");
+    // A link to a file needs a right on Windows that this user may not have.
+    for target in if cfg!(windows) { &["folder"][..] } else { &["folder", "list"] } {
+        fs::remove_file(&file).unwrap();
+        link_dir(&file, &other.join(target));
+        let before = snapshot(&other);
+        let project = done(&mut w, &project, "/refresh", Value::Null).await;
+        assert!(project["problem"].is_null(), "{target}: {project}");
+        assert_eq!(snapshot(&other), before, "{target}: written through the link");
+        assert!(fs::symlink_metadata(&file).unwrap().is_file() && fs::read(&file).unwrap().is_empty(), "{target}");
+    }
 }

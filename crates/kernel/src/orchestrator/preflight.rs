@@ -15,7 +15,7 @@ use super::review::{self, Check};
 use crate::consent::Command;
 use crate::process::{self, Env, Output, Spec};
 use crate::util;
-use crate::worktree::{Answers, NoAnswer};
+use crate::worktree::{Answers, Ended, NoAnswer};
 
 /// Lock file → package manager (`managers`), in the TypeScript kernel's key order.
 const MANAGERS: [(&str, &str); 6] = [
@@ -94,13 +94,17 @@ async fn text_of(cwd: &Path, commit: &str, file: &str) -> Result<String, Stop> {
 /// registry with a sha512 integrity is eligible. A failure leaves the plan as far as it got; when
 /// git gave no answer, `unread` says that the empty lists mean nothing.
 pub async fn preflight(cwd: &Path, base: &str, sha: &str) -> Value {
+    look(cwd, base, sha).await.0
+}
+
+/// [`preflight`], and how git ended when it gave no answer.
+async fn look(cwd: &Path, base: &str, sha: &str) -> (Value, Option<Ended>) {
     let mut plan =
         json!({"sha": sha, "manager": "未知", "scripts": [], "locks": [], "eligible": false, "note": "缺少可核对的可信清单，需人工准备"});
-    if let Err(Stop::Silent(silent)) = fill(cwd, base, sha, &mut plan).await {
-        plan["unread"] = json!(true);
-        plan["note"] = json!(format!("{silent}，没能核对依赖清单和锁文件"));
-    }
-    plan
+    let Err(Stop::Silent(silent)) = fill(cwd, base, sha, &mut plan).await else { return (plan, None) };
+    plan["unread"] = json!(true);
+    plan["note"] = json!(format!("{silent}，没能核对依赖清单和锁文件"));
+    (plan, Some(silent.ended))
 }
 
 async fn fill(cwd: &Path, base: &str, sha: &str, plan: &mut Value) -> Result<(), Stop> {
@@ -241,8 +245,8 @@ fn prepare_env(home: &Path) -> Vec<(String, String)> {
 pub enum Unprepared {
     /// The packages or the candidate do not allow it (`Err` of the TypeScript kernel).
     Failed(String),
-    /// A step did not come to its own end; the sentence is for the user.
-    NoAnswer(String),
+    /// A step did not come to its own end; the sentence is for the user. With the `blockReason` when it was git's.
+    NoAnswer(String, Option<&'static str>),
 }
 
 impl From<String> for Unprepared {
@@ -251,14 +255,17 @@ impl From<String> for Unprepared {
     }
 }
 
-async fn step(spec: Spec, cwd: &Path) -> Result<(), Unprepared> {
+async fn step(spec: Spec, cwd: &Path, is_git: bool) -> Result<(), Unprepared> {
     let name = format!("{} {}", spec.program, spec.args.first().map_or("", String::as_str));
+    let unanswered = |told: String, ended: Ended| Err(Unprepared::NoAnswer(told, is_git.then(|| review::git_reason(ended))));
     match process::run(spec.cwd(cwd).time_limit(STEP_LIMIT).output(Output::Capture(64 * 1024))).await {
         Ok(done) if done.success() => Ok(()),
-        Ok(done) if done.timed_out => Err(Unprepared::NoAnswer(format!("离线准备没有在时限内完成（{name}），检查没有运行，请重试。"))),
-        Ok(done) if done.stopped => Err(Unprepared::NoAnswer("程序正在退出，离线准备没有做完，检查没有运行。".into())),
+        Ok(done) if done.timed_out => unanswered(format!("离线准备没有在时限内完成（{name}），检查没有运行，请重试。"), Ended::TimedOut),
+        Ok(done) if done.stopped => unanswered("程序正在退出，离线准备没有做完，检查没有运行。".into(), Ended::Stopped),
         Ok(done) => Err(Unprepared::Failed(format!("{name}: {}", done.stderr.trim()))),
-        Err(e) => Err(Unprepared::Failed(e.to_string())),
+        Err(e) if Ended::of_start(&e) == Ended::Missing => Err(Unprepared::Failed(e.to_string())),
+        // It may well be there: nothing is known about the dependencies.
+        Err(e) => unanswered(format!("离线准备没能开始（{name}：{e}），检查没有运行，请重试。"), Ended::of_start(&e)),
     }
 }
 
@@ -281,11 +288,12 @@ pub async fn prepared_checks(
         let env = Env::Exact(prepare_env(&home));
         let source = cwd.to_string_lossy().to_string();
         let target = copy.to_string_lossy().to_string();
-        step(process::git::spec(["clone", "--no-local", "--no-checkout", "--", &source, &target], env.clone()), &home).await?;
-        step(process::git::spec(["checkout", "--detach", candidate], env.clone()), &copy).await?;
-        let plan = preflight(&copy, base, candidate).await;
-        if plan["unread"] == true {
-            return Err(Unprepared::NoAnswer(format!("{}。检查没有运行，请重试。", plan["note"].as_str().unwrap_or_default())));
+        step(process::git::spec(["clone", "--no-local", "--no-checkout", "--", &source, &target], env.clone()), &home, true).await?;
+        step(process::git::spec(["checkout", "--detach", candidate], env.clone()), &copy, true).await?;
+        let (plan, silent) = look(&copy, base, candidate).await;
+        if let Some(ended) = silent {
+            let told = format!("{}。检查没有运行，请重试。", plan["note"].as_str().unwrap_or_default());
+            return Err(Unprepared::NoAnswer(told, Some(review::git_reason(ended))));
         }
         if plan["eligible"] != true || plan["lockHash"] != lock_hash {
             return Err(Unprepared::Failed("清单或锁已变化".into()));
@@ -300,7 +308,7 @@ pub async fn prepared_checks(
             .and_then(|mut f| f.write_all(b"\n/node_modules/\n"))
             .map_err(|e| e.to_string())?;
         let install = ["ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--no-workspaces"];
-        step(Spec::new("npm", install).env(env).contain_subtree(), &copy).await?;
+        step(Spec::new("npm", install).env(env).contain_subtree(), &copy, false).await?;
         Ok(review::run_trusted_checks(&copy, candidate, base, names, names, approved, limit).await)
     }
     .await;
@@ -602,9 +610,31 @@ mod tests {
             let silence = pretend(End::TimedOut, when);
             let got = prepared().await;
             assert_eq!(silence.hits(), 1, "{step}");
-            let Err(Unprepared::NoAnswer(told)) = got else { panic!("{step}: {got:?}") };
+            let Err(Unprepared::NoAnswer(told, git)) = got else { panic!("{step}: {got:?}") };
+            // Only git's own silence is told as git's.
+            assert_eq!(git, (step != "npm ci").then_some(review::GIT_SILENT), "{step}");
             assert!(told.contains(step) && told.contains("检查没有运行，请重试"), "{step}: {told}");
         }
+        // A Git that could not be started, or not be looked for, says nothing of the dependencies; one that is not there does.
+        for (end, known) in [(End::NotStarted, false), (End::Unreadable, false), (End::NotFound, true)] {
+            let source = dir.to_string_lossy().to_string();
+            let silence = pretend(end, move |s: &Spec| s.args.iter().any(|a| a == "clone") && s.args.contains(&source));
+            let got = prepared().await;
+            assert_eq!(silence.hits(), 1, "{end:?}");
+            match got {
+                Err(Unprepared::Failed(_)) if known => {}
+                Err(Unprepared::NoAnswer(told, git)) if !known => {
+                    assert!(told.contains("检查没有运行，请重试"), "{told}");
+                    assert_eq!(git, Some(review::GIT_FAILED), "{end:?}");
+                }
+                got => panic!("{end:?}: {got:?}"),
+            }
+        }
+        // The program is on its way out: that is no fault of the project.
+        let source = dir.to_string_lossy().to_string();
+        let _stopped = pretend(End::Stopped, move |s: &Spec| s.args.iter().any(|a| a == "clone") && s.args.contains(&source));
+        let got = prepared().await;
+        assert!(matches!(&got, Err(Unprepared::NoAnswer(told, _)) if told.contains("程序正在退出")), "{got:?}");
     }
 
     /// See `in_git_hook`: the exact list has no git variable of the kernel's environment.

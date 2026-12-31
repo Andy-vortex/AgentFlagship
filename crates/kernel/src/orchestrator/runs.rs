@@ -7,9 +7,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Map, Value, json};
 
 use super::batch_review::MERGE_LEFT;
-use super::delivery;
+use super::git_run::Found;
 use super::take_back::{CARD_BEFORE, never_began, put_back};
 use super::text::js_tail;
+use super::{carry_on, delivery};
 use crate::error::{ApiError, ApiResult};
 use crate::local::publish::is_over;
 use crate::{repo, util};
@@ -262,12 +263,36 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
-/// A run whose dispatch failed before anything of it was started.
+/// What the user can do now with a stored run that is back where it was before a "go on".
+fn what_now(conn: &Connection, run: &Value) -> ApiResult<String> {
+    let mut limits = Map::new();
+    for (task, thread) in run["taskThreads"].as_object().into_iter().flatten() {
+        let thread = get_thread(conn, thread.as_str().unwrap_or_default())?;
+        limits.insert(task.clone(), thread.map_or(Value::Null, |t| t["maxAttempts"].clone()));
+    }
+    let attempts = run["attempts"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let tries = carry_on::tries_left(attempts, &carry_on::tasks(run), |id| limits.get(id).and_then(Value::as_i64));
+    Ok(carry_on::what_now(run, tries))
+}
+
+/// What is told of a stored run that is back where it was: how it stands, and then what the user can do. That is for
+/// the recovery list to say as long as nobody has looked at it.
+fn back_told(conn: &Connection, run: &Value, found: &Found) -> ApiResult<String> {
+    let now = if *found == Found::There { what_now(conn, run)? } else { String::new() };
+    Ok(format!("{}{now}", carry_on::back_again(run, found)))
+}
+
+/// A run whose dispatch failed before anything of it was started. The delivery that a "go on" started from was looked at
+/// for the click.
 pub fn mark_unstarted(conn: &Connection, run_id: &str, why: &str) -> ApiResult<()> {
     if let Some(mut run) = get_run(conn, run_id)? {
-        run["interruptedPhase"] = run["phase"].clone();
-        run["phase"] = json!("INTERRUPTED");
-        run["summary"] = json!(why);
+        if carry_on::put_back_stored(&mut run) {
+            run["summary"] = json!(format!("{why}{}", back_told(conn, &run, &Found::There)?));
+        } else {
+            run["interruptedPhase"] = run["phase"].clone();
+            run["phase"] = json!("INTERRUPTED");
+            run["summary"] = json!(why);
+        }
         save_run(conn, run_id, &run)?;
     }
     Ok(())
@@ -289,48 +314,80 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
     if interrupted(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?, &wanted)?.is_empty() {
         return Ok(0);
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| {
+    let tx = begin_immediate(conn)?;
+    // Read again: they may have been dealt with while this waited for the write lock.
+    let count = recover_runs_in(&tx, &wanted)?;
+    tx.commit()?;
+    Ok(count)
+}
+
+/// Puts back any session whose status still claims someone is working (`EXECUTING` / `PLANNING`)
+/// when no `runs_left` run belongs to it. Must run after [`recover_where`] and
+/// `scheduled_turn::settle_cut_off`, and before any connection or scheduled-task tick can begin
+/// new work.
+///
+/// Most starts find none; those only read and take no write lock.
+pub fn put_back_working_sessions(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> ApiResult<usize> {
+    if orphan_working_sessions(&*conn.transaction_with_behavior(TransactionBehavior::Deferred)?, &wanted)?.is_empty() {
+        return Ok(0);
+    }
+    let tx = begin_immediate(conn)?;
+    // Read again under the write lock.
+    let count = put_back_working_sessions_in(&tx, &wanted)?;
+    tx.commit()?;
+    Ok(count)
+}
+
+fn begin_immediate(conn: &mut Connection) -> ApiResult<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| {
         if crate::db::busy::is_busy(&error) {
             ApiError::from(error).retold("数据库正被别的程序占着，稍后再打开。你的数据没有损坏。", "DATABASE_BUSY")
         } else {
             error.into()
         }
-    })?;
+    })
+}
+
+fn recover_runs_in(tx: &Connection, wanted: &impl Fn(&str) -> bool) -> ApiResult<usize> {
     let mut count = 0;
-    // Read again: they may have been dealt with while this waited for the write lock.
-    for run in interrupted(&tx, &wanted)? {
+    for run in interrupted(tx, wanted)? {
         let phase = run["phase"].as_str().unwrap_or_default();
         let Some(run_id) = run["runId"].as_str().map(str::to_string) else { continue };
         let session_id = run["sessionId"].as_str().unwrap_or_default().to_string();
-        let Some(session) = repo::get_session(&tx, &session_id)? else { continue };
+        let Some(session) = repo::get_session(tx, &session_id)? else { continue };
         let cancelled = run["cancelled"] == true;
+        // First of all, for it tells the members too: of a run that never began there is no candidate to look at.
+        // One an earlier version stored has no card to go back to; it can be gone on with as before.
+        if run[CARD_BEFORE].is_object() && put_back(tx, &run_id, "这一轮还没有开始，程序就关闭了，没有做任何改动。")?.is_some()
+        {
+            let note = "有一轮刚批准、还没有开始，程序就关闭了。批准没有用掉，方案回到了待批准，请在方案卡片上重新批准。";
+            super::store::add_message(tx, &session_id, ("system", "恢复检查"), "SYSTEM_EVENT", note)?;
+            count += 1;
+            continue;
+        }
         for id in run["threadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            if let Some(thread) = get_thread(&tx, id)?
+            if let Some(thread) = get_thread(tx, id)?
                 && thread["sessionId"] == session_id.as_str()
                 && thread["status"] != "FAILED"
                 && thread["status"] != "DONE"
             {
                 let line = if cancelled { "已取消，保留现场" } else { "执行中断，需核对候选，未自动重跑" };
-                update_thread(&tx, id, &json!({"status": "FAILED", "latestLine": line}))?;
+                update_thread(tx, id, &json!({"status": "FAILED", "latestLine": line}))?;
             }
-        }
-        // One an earlier version stored has no card to go back to; it can be gone on with as before.
-        if run[CARD_BEFORE].is_object() && put_back(&tx, &run_id, "这一轮还没有开始，程序就关闭了，没有做任何改动。")?.is_some()
-        {
-            let note = "有一轮刚批准、还没有开始，程序就关闭了。批准没有用掉，方案回到了待批准，请在方案卡片上重新批准。";
-            super::store::add_message(&tx, &session_id, ("system", "恢复检查"), "SYSTEM_EVENT", note)?;
-            count += 1;
-            continue;
         }
         let mut note = String::from(if cancelled {
             "本轮执行已取消，已保留现场。"
         } else {
             "本轮执行因重启而中断，未自动重跑。"
         });
-        if let Some(b) = run["candidateBranch"].as_str().filter(|b| !b.is_empty()) {
+        let after_stop = carry_on::after_stop(&run);
+        if let Some(told) = &after_stop {
+            note.push_str(told);
+        }
+        if let Some(b) = run["candidateBranch"].as_str().filter(|b| !b.is_empty() && after_stop.is_none()) {
             note.push_str(&format!("候选分支：{b}。"));
         }
-        if let Some(p) = run["candidatePath"].as_str().filter(|p| !p.is_empty()) {
+        if let Some(p) = run["candidatePath"].as_str().filter(|p| !p.is_empty() && after_stop.is_none()) {
             note.push_str(&format!("候选工作树：{p}。"));
         }
         if phase == "PUBLISHING" && run["targetKind"] == crate::local::work::LOCAL_FOLDER {
@@ -351,15 +408,59 @@ pub fn recover_where(conn: &mut Connection, wanted: impl Fn(&str) -> bool) -> Ap
             next[CARD_BEFORE] = Value::Null; // a member was at work
         }
         next["interruptedPhase"] = json!(phase);
-        next["summary"] = json!(note);
-        save_run(&tx, &run_id, &next)?;
-        if session["planStatus"] == "EXECUTING" {
-            super::store::set_status(&tx, &session_id, "IDLE", None)?;
+        // A "go on" that did not come to its end is as if nobody had clicked.
+        let mut before = run.clone();
+        if carry_on::put_back_stored(&mut before) {
+            note = format!("续做因重启而中断，没有自动重跑，{}", back_told(tx, &before, &carry_on::after_restart(&before))?);
+            next = before;
         }
-        super::store::add_message(&tx, &session_id, ("system", "恢复检查"), "SYSTEM_EVENT", &note)?;
+        next["summary"] = json!(note);
+        save_run(tx, &run_id, &next)?;
+        if session["planStatus"] == "EXECUTING" {
+            super::store::set_status(tx, &session_id, "IDLE", None)?;
+        }
+        super::store::add_message(tx, &session_id, ("system", "恢复检查"), "SYSTEM_EVENT", &note)?;
         count += 1;
     }
-    tx.commit()?;
+    Ok(count)
+}
+
+/// Session statuses that claim someone is currently working (`EXECUTING` or `PLANNING`).
+const WORKING_SESSION_STATUSES: [&str; 2] = ["EXECUTING", "PLANNING"];
+
+/// Sessions whose status still claims someone is working (`EXECUTING` / `PLANNING`), with no
+/// `runs_left` run. Runs after `recover_where` and `scheduled_turn::settle_cut_off`, before any
+/// connection or scheduled-task tick can start new work.
+fn orphan_working_sessions(conn: &Connection, wanted: &impl Fn(&str) -> bool) -> ApiResult<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    for session in repo::list_sessions(conn)? {
+        let status = session["planStatus"].as_str().unwrap_or_default();
+        if !WORKING_SESSION_STATUSES.contains(&status) {
+            continue;
+        }
+        let Some(sid) = session["id"].as_str() else { continue };
+        let runs = repo::list_managed_runs(conn, Some(sid))?;
+        if runs.iter().any(|run| !wanted(run["runId"].as_str().unwrap_or_default())) {
+            continue;
+        }
+        found.push((sid.to_string(), status.to_string()));
+    }
+    Ok(found)
+}
+
+fn put_back_working_sessions_in(tx: &Connection, wanted: &impl Fn(&str) -> bool) -> ApiResult<usize> {
+    let mut count = 0;
+    for (sid, status) in orphan_working_sessions(tx, wanted)? {
+        let (rest_status, rest_progress) = super::planning::without_work(tx, &sid)?;
+        super::store::set_status(tx, &sid, rest_status, rest_progress)?;
+        let note = if status == "PLANNING" {
+            "上次软件关掉时，这个对话还显示在规划或回答，但现在没有在进行的规划，状态已放回。刚才发的话要是没有得到回答，请重新发一次。"
+        } else {
+            "上次软件关掉时，这个对话还显示“执行中”，但现在没有成员在做，状态已放回。刚才发的要求要是没有结果，请重新发一次。"
+        };
+        super::store::add_message(tx, &sid, ("system", "恢复检查"), "SYSTEM_EVENT", note)?;
+        count += 1;
+    }
     Ok(count)
 }
 

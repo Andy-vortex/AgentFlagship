@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::over::{UNFILED, is_unfiled};
 use super::publish::{every, text};
+use super::said;
 
 /// Where a record has [`Theirs::notes`].
 pub(super) const NOTES: &str = "fileNotes";
@@ -45,6 +47,15 @@ pub(super) struct Note {
     pub rel: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<PathBuf>,
+    /// The number of the error with which `at` could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+}
+
+impl Note {
+    pub fn of(about: About, rel: String, at: Option<PathBuf>) -> Note {
+        Note { about, rel, at, code: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -60,6 +71,8 @@ pub(super) enum About {
     Member,
     /// `at` has the version from before.
     Backup,
+    /// `at` was to have it, and could not be read.
+    Locked,
     /// Nothing has it any more.
     NoBackup,
     /// The backup is gone, and the file itself cannot be looked at.
@@ -70,6 +83,8 @@ pub(super) enum About {
     Stray,
     /// `rel` is a folder that was made for new files, and has something else in it now.
     Folder,
+    /// Of none in particular: the journal cannot be read now, so what the user did meanwhile is not known.
+    Unread,
 }
 
 /// The try before the one that is told of.
@@ -120,7 +135,7 @@ impl Theirs {
     pub fn has_to_be_seen(&self) -> bool {
         let never = |note: &Note| {
             let of = |about| self.notes.iter().any(|other| other.about == about && other.rel == note.rel);
-            note.about == About::Untouched || note.about == About::Backup && of(About::Untouched)
+            note.about == About::Untouched || matches!(note.about, About::Backup | About::Locked) && of(About::Untouched)
         };
         !(self.notes.iter().all(never) && Theirs { notes: Vec::new(), ..self.clone() }.is_empty())
     }
@@ -155,7 +170,7 @@ impl Theirs {
     pub fn words(&self, during: &str) -> String {
         let mut out = String::new();
         if !self.kept.is_empty() {
-            out.push_str(&format!("这些文件你在{during}过程中改过，保留了你的内容：{}。", self.kept.join("、")));
+            out.push_str(&format!("这些文件你在{during}过程中改过，保留了你的内容：{}。", every(&self.kept)));
         }
         let about = |which: About| self.notes.iter().filter(move |note| note.about == which);
         let named = |which: About| about(which).map(|note| note.rel.clone()).collect::<Vec<_>>();
@@ -180,11 +195,16 @@ impl Theirs {
         }
         let at = |which: About| {
             let each = about(which).filter_map(|note| note.at.as_ref().map(|at| (note, at.to_string_lossy())));
-            each.map(|(note, at)| format!("“{}”的在“{at}”", note.rel)).collect::<Vec<_>>().join("，")
+            each.map(|(note, at)| format!("“{}”的在“{}”{}", said::name(&note.rel), said::name(&at), said::aside(note.code)))
+                .collect::<Vec<_>>()
+                .join("，")
         };
-        let (backup, lost) = (at(About::Backup), named(About::NoBackup));
+        let (backup, locked, lost) = (at(About::Backup), at(About::Locked), named(About::NoBackup));
         if !backup.is_empty() {
             out.push_str(&format!("它们{act}之前的那份还在备份里，需要时可以拷回来：{backup}。"));
+        }
+        if !locked.is_empty() {
+            out.push_str(&format!("它们{act}之前的那份在备份里，但当时读不了，多半是正被别的程序占用，没能核对：{locked}。"));
         }
         if !lost.is_empty() {
             out.push_str(&format!("这些文件{act}之前的那份已经丢了，备份坏了或不在了：{}。", every(&lost)));
@@ -194,7 +214,7 @@ impl Theirs {
             out.push_str(&format!("这些文件{act}之前的备份坏了或不在了，程序没有另一份：{}。", every(&only)));
         }
         let along: Vec<String> = about(About::TakenAlong)
-            .filter_map(|note| note.at.as_ref().map(|at| format!("“{}”的叫“{}”", note.rel, at.to_string_lossy())))
+            .filter_map(|note| note.at.as_ref().map(|at| format!("“{}”的叫“{}”", said::name(&note.rel), said::name(&at.to_string_lossy()))))
             .collect();
         if !along.is_empty() {
             out.push_str(&format!("如果你把文件所在的文件夹挪走过，{act}之前的那份可能也在被挪走的文件夹里：{}。", along.join("，")));
@@ -214,26 +234,39 @@ impl Theirs {
             let each: Vec<String> = self
                 .rescued
                 .iter()
-                .map(|(rel, at)| if rel.is_empty() { format!("“{}”", at.display()) } else { format!("“{rel}”的在“{}”", at.display()) })
+                .map(|(rel, at)| {
+                    let at = said::name(&at.to_string_lossy());
+                    if rel.is_empty() { format!("“{at}”") } else { format!("“{}”的在“{at}”", said::name(rel)) }
+                })
                 .collect();
             out.push_str(&format!("过程中被挪开的内容另外存了一份，需要时可以拷回来：{}。", each.join("，")));
         }
+        let mut places = about(About::Backup)
+            .chain(about(About::Locked))
+            .filter_map(|note| note.at.as_ref())
+            .chain(self.rescued.iter().map(|(_, at)| at));
+        if places.any(|at| is_unfiled(at)) {
+            out.push_str(UNFILED);
+        }
+        if about(About::Unread).next().is_some() {
+            out.push_str(&format!("{act}的记录现在读不出来，没能核对你在{act}过程中有没有改过这些文件。"));
+        }
         if !self.lost.is_empty() {
-            out.push_str(&format!("这些文件丢了：原来的位置没有，备份也坏了或不在了，没能恢复：{}。", self.lost.join("、")));
+            out.push_str(&format!("这些文件丢了：原来的位置没有，备份也坏了或不在了，没能恢复：{}。", every(&self.lost)));
         }
         if !self.from_backup.is_empty() {
-            let all = self.from_backup.join("、");
+            let all = every(&self.from_backup);
             out.push_str(&format!(
                 "这些文件中途不见了，已经用动手之前的备份恢复成原来的内容，那一刻刚存的改动可能不在里面：{all}。如果是你自己删的，可以再删一次。"
             ));
         }
         let (foreign, left): (Vec<&String>, Vec<&String>) = self.left.iter().partition(|rel| rel.ends_with('/'));
         if !foreign.is_empty() {
-            let all = foreign.iter().map(|rel| rel.trim_end_matches('/')).collect::<Vec<_>>().join("、");
+            let all = foreign.iter().map(|rel| said::name(rel.trim_end_matches('/'))).collect::<Vec<_>>().join("、");
             out.push_str(&format!("这些位置有不是程序放的文件夹或链接，占了临时文件的名字，没有动：{all}。"));
         }
         if !left.is_empty() {
-            let all = left.iter().map(|rel| rel.as_str()).collect::<Vec<_>>().join("、");
+            let all = left.iter().map(|rel| said::name(rel)).collect::<Vec<_>>().join("、");
             out.push_str(&format!(
                 "断电或拔盘留下了这些临时文件，它们可能和你的文件共用磁盘上的同一份数据，所以没有删：{all}。请先给这个磁盘做一次“检查错误”，再自己删。"
             ));
@@ -243,17 +276,14 @@ impl Theirs {
 
     /// [`Self::taken_back`], with the names of those that are as before again.
     pub fn taken_back_by_name(&self) -> String {
-        let names = if self.back.is_empty() { String::new() } else { format!("（{}）", every(&self.back)) };
-        format!("{}{names}", self.taken_back())
+        let names = if self.back.is_empty() { String::new() } else { format!("：{}", every(&self.back)) };
+        self.taken_back().replacen(NOT_KEPT, &format!("{names}{NOT_KEPT}"), 1)
     }
 
     /// That a write-back was taken back, but for the files that are named after this.
-    pub fn taken_back(&self) -> &'static str {
-        if self.is_empty() {
-            "已经写进去的都恢复了原样"
-        } else {
-            "除了下面点名的文件，已经写进去的都恢复了原样"
-        }
+    pub fn taken_back(&self) -> String {
+        let but = if self.is_empty() { "" } else { "除了下面点名的文件，" };
+        format!("{but}已经写进去的，内容都恢复成写回之前的了{NOT_KEPT}")
     }
 
     /// Into the record, next to the words, in place of what it named. All of them: whatever becomes of the
@@ -282,6 +312,10 @@ impl Theirs {
     }
 }
 
+/// After files that have their content again: they may have it from a backup, and that is all a backup has besides the
+/// name, the attributes and the permission bits.
+pub(super) const NOT_KEPT: &str = "（内容以外的，如修改时间、单独设的访问规则、附加数据流或扩展属性、压缩标记，不一定还在）";
+
 /// `now`, the record of a write-back that is not in the folder, with what an earlier record told the user
 /// of their own files: whatever happens next, they can still read which files have their content and where
 /// the rest was put.
@@ -303,7 +337,13 @@ pub(super) fn still(earlier: &Theirs, during: &str, mut now: Value) -> Value {
     now
 }
 
-/// What was done and undone again by a try that is not the one the rest is about.
+/// What was done and undone again by a try that is not the one the rest is about. Not that they have their content
+/// again: one that the undo of a deletion had put there is gone again.
 pub(super) fn put_back_words(back: &[String], during: &str) -> String {
-    if back.is_empty() { String::new() } else { format!("{during}动过这些文件，都已经恢复了原样：{}。", every(back)) }
+    if back.is_empty() {
+        String::new()
+    } else {
+        let act = if during.ends_with("撤销") { "撤销" } else { "写回" };
+        format!("{during}动过这些文件，又都退回到{act}之前的状态了：{}{NOT_KEPT}。", every(back))
+    }
 }

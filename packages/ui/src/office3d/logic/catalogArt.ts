@@ -5,7 +5,7 @@
 // (name, price, a placeholder tile) and the 3D office falls back to the default look, never an error.
 // Pure (no three, no React); covered by test/office3d/catalogArt.test.ts.
 import { isApparelSlot, type WorldCatalogItem } from '@agent-office/shared/world';
-import { lookupAsset } from './appearance.ts';
+import { lookupAsset, type Cloth, type ClothPattern } from './appearance.ts';
 import { lookupDecor, type DecorEntry } from './decor.ts';
 import { lookupGear } from './gear.ts';
 import { petOf } from './pets.ts';
@@ -99,7 +99,6 @@ export const FURNITURE_MODEL_SIZE: Readonly<Record<string, { w: number; h: numbe
   [FURNITURE_MODELS.speaker]: { w: 0.148, h: 0.636, d: 0.148 },
   [FURNITURE_MODELS.stoolBar]: { w: 0.265, h: 0.435, d: 0.23 },
   [FURNITURE_MODELS.tableCoffee]: { w: 0.661, h: 0.23, d: 0.4 },
-  [FURNITURE_MODELS.tableCross]: { w: 0.852, h: 0.347, d: 0.447 },
   [FURNITURE_MODELS.tableRound]: { w: 0.693, h: 0.367, d: 0.8 },
   [FURNITURE_MODELS.televisionModern]: { w: 0.685, h: 0.455, d: 0.128 },
   [FURNITURE_MODELS.trashcan]: { w: 0.208, h: 0.428, d: 0.234 },
@@ -192,7 +191,7 @@ export function furnitureModelOf(assetKey: string | null | undefined): Furniture
 
 export type CatalogArt =
   | { kind: 'character'; label: string }
-  | { kind: 'color'; color: string }
+  | { kind: 'color'; color: string; pattern?: ClothPattern; accent?: string }
   | { kind: 'wearable'; color: string; place: 'head' | 'face' | 'hand' | 'desk' }
   | { kind: 'furniture'; model: FurnitureModel }
   | { kind: 'decor'; decor: DecorEntry }
@@ -223,7 +222,7 @@ export function catalogArt(item: ArtItem): CatalogArt {
   }
   if (item.category === 'apparel' && (item.slot === 'hand' || isApparelSlot(item.slot))) {
     const entry = lookupAsset(item.assetKey, item.slot);
-    if (entry?.kind === 'palette') return { kind: 'color', color: entry.color };
+    if (entry?.kind === 'palette') return entry.pattern ? { kind: 'color', color: entry.color, pattern: entry.pattern, accent: entry.accent } : { kind: 'color', color: entry.color };
     if (entry?.kind === 'procedural' || entry?.kind === 'accessory-model') return { kind: 'wearable', color: entry.color, place: entry.place };
     return { kind: 'placeholder' };
   }
@@ -250,6 +249,15 @@ export function catalogArt(item: ArtItem): CatalogArt {
   }
   if (item.category === 'room' && DRAWN_ROOMS.has(item.assetKey)) return { kind: 'room' };
   return { kind: 'placeholder' };
+}
+
+/** CSS background of an item's tile: its colour, or a small swatch of its pattern. */
+export function swatchBackground({ color, pattern, accent = color }: Cloth): string {
+  if (pattern === 'stripe') return `repeating-linear-gradient(180deg, ${color} 0 5px, ${accent} 5px 9px)`;
+  if (pattern === 'dot') return `radial-gradient(circle, ${accent} 28%, transparent 32%) 0 0 / 9px 9px ${color}`;
+  if (pattern === 'plaid') return `repeating-linear-gradient(90deg, transparent 0 6px, ${accent}80 6px 11px), repeating-linear-gradient(180deg, transparent 0 6px, ${accent}80 6px 11px), ${color}`;
+  if (pattern === 'gradient') return `linear-gradient(180deg, ${color}, ${accent})`;
+  return color;
 }
 
 export function isPlaceholder(item: ArtItem): boolean {

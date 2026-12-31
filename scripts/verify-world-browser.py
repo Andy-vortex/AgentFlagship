@@ -13,15 +13,20 @@ P1 (check_dialogs, check_palette_world_names): the dialogs and drawers keep focu
 on Escape and hand focus back; the command palette names members by their world name.
 SW-G-R (world_shop_checks.py): buying in the shop, one key press for one step, on the whole catalog; the rest of it, from
 where a burst of clicks lands on, is in verify-shop-browser.py.
+ARR (world_arrange_checks.py): 「布置办公室」 by clicking the furniture in the picture: selected, moved, saved, still there after a reload; and what is said when a change is refused, overtaken or without an answer.
 WU11 (check_world_sound): office sounds are off by default with zero AudioContext created, preview creates one and
 synthesizes oscillators when enabled, turning off closes it, and light/dark settings screenshots are captured.
+rail_mark_checks.py: the signs at the avatars of the left rail are whole, folded or not.
 Usage: python3 scripts/verify-world-browser.py OUT
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
+from rail_mark_checks import check_rail_marks
+from world_arrange_checks import check_arrange_by_clicks, check_arrange_endings, check_arrange_turned
 from world_shop_checks import SHOP_PARTS, check_shop_money
 from playwright.sync_api import expect, sync_playwright
+from world_wardrobe_checks import check_wardrobe_in_view
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -55,6 +60,14 @@ def wait_until(page, fits, what):
     raise AssertionError(what)
 
 
+def format_page_error(e):
+    stack = getattr(e, 'stack', None)
+    message = getattr(e, 'message', None) or str(e)
+    if stack:
+        return stack if (message and message in stack) else f'{message}\n{stack}'
+    return message
+
+
 def fixture_env(tmp):
     env = dict(HOME=tmp, TMPDIR=tmp, LANG='en_US.UTF-8', PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
     if os.environ.get('AF_KERNEL_BIN'):
@@ -71,7 +84,7 @@ def check_wallet_hidden(browser, url, tmp):
     page.set_default_timeout(12000)
     console, page_errors, world_answers = [], [], []
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
-    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.on('pageerror', lambda e: page_errors.append(format_page_error(e)))
     page.on('response', lambda r: world_answers.append((r.url, r.status)) if '/api/world' in r.url else None)
     page.route('**/*', route_without_world(url))
     try:
@@ -143,7 +156,7 @@ def check_profile_entries_hidden(page, out):
     world = re.compile(r'world|小世界|成员资料', re.I)
     bad = [m.text for m in page.console_messages() if m.type == 'error' and not m.text.startswith('Failed to load resource')
            and world.search(m.text + ' ' + str((m.location or {}).get('url', '')))]
-    bad += [str(e) for e in page.page_errors() if world.search(str(e))]
+    bad += [format_page_error(e) for e in page.page_errors() if world.search(str(e))]
     assert not bad, bad
     print('PASS profile: no 「改资料」 entry on the card, roster, rail or command palette without world routes', flush=True)
 
@@ -157,7 +170,7 @@ def check_looks_hidden(browser, url, tmp):
     page.set_default_timeout(12000)
     console, page_errors, held, hold = [], [], [], {'on': True}
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
-    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.on('pageerror', lambda e: page_errors.append(format_page_error(e)))
 
     def local(route):
         if not route.request.url.startswith(url):
@@ -478,7 +491,7 @@ def check_palette_world_names(browser, url, tmp, out):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(12000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true;')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
     try:
@@ -556,7 +569,7 @@ def check_payroll_hidden(browser, url, tmp):
     page.set_default_timeout(12000)
     console, page_errors = [], []
     page.on('console', lambda m: console.append((m.type, m.text, (m.location or {}).get('url', ''))))
-    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.on('pageerror', lambda e: page_errors.append(format_page_error(e)))
     page.route('**/*', route_without_world(url))
     try:
         page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
@@ -591,7 +604,7 @@ def check_shop_escape_in_view(browser, url, tmp, out):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(15000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
     try:
@@ -640,7 +653,7 @@ def world_page(browser, url, tmp):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(15000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
     page.goto(url, wait_until='domcontentloaded'); connect(page, tmp)
@@ -976,7 +989,7 @@ def check_p3c_polish(browser, url, tmp, out):
         page = browser.new_page(viewport={'width': width, 'height': height}, locale='zh-CN')
         page.set_default_timeout(15000)
         errors = []
-        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('pageerror', lambda e: errors.append(format_page_error(e)))
         page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
         page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
         try:
@@ -1078,7 +1091,7 @@ def check_world_sound(browser, url, tmp, out):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(15000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script("""
         window.__AO_WORLD_FIXTURE__ = true;
         window.__AO_OFFICE3D_TEAM__ = 3;
@@ -1197,7 +1210,7 @@ def check_shop_by_keyboard(browser, url, tmp, out):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, locale='zh-CN')
     page.set_default_timeout(15000)
     errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.add_init_script('window.__AO_WORLD_FIXTURE__ = true; window.__AO_OFFICE3D_TEAM__ = 3;')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
     try:
@@ -1279,7 +1292,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
     page.set_default_timeout(12000)
     errors, patches, held, console_errors, world_calls = [], [], [], [], []
     hold = {'on': False}
-    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('pageerror', lambda e: errors.append(format_page_error(e)))
     page.on('console', lambda m: console_errors.append((m.text, (m.location or {}).get('url', ''))) if m.type in ('error', 'warning') else None)
 
     def local(route):
@@ -1567,12 +1580,17 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         check_tabs_and_handles(page, out)
         check_profile_entries_hidden(page, out)
         check_wallet_hidden(browser, url, tmp)
+        check_rail_marks(browser, url, tmp, out)
         check_looks_hidden(browser, url, tmp)
         check_palette_world_names(browser, url, tmp, out)
         check_shop_entries_hidden(page)
         check_payroll_hidden(browser, url, tmp)
         check_arrange_focus(page)
+        check_arrange_by_clicks(browser, url, tmp, out)
+        check_arrange_endings(browser, url, tmp, out)
+        check_arrange_turned(browser, url, tmp, out)
         check_shop_escape_in_view(browser, url, tmp, out)
+        check_wardrobe_in_view(browser, url, tmp, out, world_page)
         check_shop_by_keyboard(browser, url, tmp, out)
         check_shop_money(browser, url, tmp, out, SHOP_PARTS['verify-world-browser'])
         check_world_dialogs(browser, url, tmp, out)

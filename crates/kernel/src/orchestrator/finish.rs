@@ -12,7 +12,10 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::batch_review::{Outcome, review_candidate};
+use super::carry_on;
+use super::claude_quota::QuotaStop;
 use super::delivery::{self, Reason};
+use super::git_run::{Found, RunIntegration};
 use super::managed::{Run, RunCtl, RunRef, emit, get_thread, persist_logged, update_thread};
 use super::position_limits::{self, HELD};
 use super::stopping;
@@ -98,6 +101,26 @@ pub(crate) async fn recompute(state: &Shared, session_id: &str, completed: Optio
     }
 }
 
+/// What the review says of task `id`, for the member that does it again.
+fn feedback_for(id: &str, reasons: &[Reason], criteria: &[(String, String, String)], sha: &str) -> String {
+    let feedback: Vec<String> = reasons
+        .iter()
+        .filter(|r| r.tasks.iter().any(|t| t == id))
+        .map(|r| {
+            let mut parts = vec![js_head(&r.message, 500).to_string(), format!("候选 SHA {sha}")];
+            for (cid, description, owner) in criteria {
+                if owner == id && r.criteria.contains(cid) {
+                    parts.push(format!("仅修正 {cid}：{}", js_head(description, 300)));
+                }
+            }
+            parts.push(format!("证据 {}", r.evidence.join("、")));
+            parts.push(format!("验收项 {}", r.criteria.join("、")));
+            parts.join(" · ")
+        })
+        .collect();
+    feedback.join("；")
+}
+
 /// The progress of a run that is not completed.
 pub(super) fn progress_of(conn: &Connection, threads: &[String]) -> ApiResult<f64> {
     let (mut sum, mut n) = (0.0, 0.0);
@@ -121,6 +144,19 @@ pub(super) async fn requeue(state: &Shared, run: &mut Run, reasons: &[Reason], s
     if targeted.is_empty() || reasons.iter().any(|r| r.tasks.is_empty() || r.criteria.is_empty()) {
         return false;
     }
+    // One click on "go on" is one start: what the review says of it is told, and the user decides.
+    if carry_on::going_on(run) {
+        return false;
+    }
+    let criteria = delivery::criteria_for(&run.tasks);
+    // The account of a member ran out: starting again would be paid for by the user and most likely stop at the
+    // same place. What the review asks for is kept for the user's own "go on".
+    if delivery::unfinished(&run.tasks, &run.attempts()).is_some() {
+        let sent: serde_json::Map<String, Value> =
+            targeted.iter().map(|id| (id.clone(), json!(feedback_for(id, reasons, &criteria, sha)))).collect();
+        run.evidence.insert(carry_on::SENT_BACK.into(), json!({"sha": sha, "tasks": sent}));
+        return false;
+    }
     let affected = delivery::affected_tasks(&run.tasks, &targeted);
     let mut threads = Vec::new();
     for id in &affected {
@@ -134,24 +170,8 @@ pub(super) async fn requeue(state: &Shared, run: &mut Run, reasons: &[Reason], s
             _ => return false,
         }
     }
-    let criteria = delivery::criteria_for(&run.tasks);
     for (id, thread) in threads {
-        let feedback: Vec<String> = reasons
-            .iter()
-            .filter(|r| r.tasks.contains(&id))
-            .map(|r| {
-                let mut parts = vec![js_head(&r.message, 500).to_string(), format!("候选 SHA {sha}")];
-                for (cid, description, owner) in &criteria {
-                    if *owner == id && r.criteria.contains(cid) {
-                        parts.push(format!("仅修正 {cid}：{}", js_head(description, 300)));
-                    }
-                }
-                parts.push(format!("证据 {}", r.evidence.join("、")));
-                parts.push(format!("验收项 {}", r.criteria.join("、")));
-                parts.join(" · ")
-            })
-            .collect();
-        let feedback = feedback.join("；");
+        let feedback = feedback_for(&id, reasons, &criteria, sha);
         update_thread(
             state,
             s(&thread, "id"),
@@ -213,7 +233,7 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         run.evidence.insert(CARD_BEFORE.into(), Value::Null);
     }
     let candidate = run.integration.clone();
-    let sha = match &candidate {
+    let mut sha = match &candidate {
         Some(c) => c.source_ref().await,
         None => String::new(),
     };
@@ -279,6 +299,17 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     persist_logged(state, &run, "REVIEWING").await;
     let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
+    } else if carry_on::going_on(&run) && ended.is_empty() && (candidate.is_none() || !failed.is_empty()) {
+        // Before `not_begun`: members have worked for this run, and what it goes back to is its delivery, not its card.
+        let result = if carry_on::unbegun(&run) {
+            let why = run.why_unstarted().unwrap_or_else(|| "没有成员能启动".into());
+            format!("{why}。没有启动任何成员，次数没有少。")
+        } else if carry_on::any_refused(&run) {
+            "有任务做完了，但做出来的没能收进候选（原因和位置在上面），没有再复核。".into()
+        } else {
+            "有任务没有交回可以用的结果，没有再复核。".into()
+        };
+        Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true })
     } else if let Some(why) = run.not_begun.clone().filter(|_| attempts.is_empty()) {
         run.evidence.remove("blockReason");
         let result = format!("{why}。这一轮还没有开始，项目的文件没有任何改动。请在恢复区点“继续剩余任务”，会重新核对后再开始。");
@@ -377,7 +408,29 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             (phase, result, reviewed, keep) = ("INTERRUPTED", CANCELLED.into(), false, changed);
         }
     }
-    report(state, &mut run, &threads, &sha, relay, Ended { phase, result, reviewed, keep }).await;
+    // A "go on" is over. A new delivery that passed its review takes the place of the one before, whose commits it holds.
+    // The user's stop ends the run, and leaves both. After anything else the run is what it was before the click.
+    let (mut beside, mut back, mut placed) = (None, false, false);
+    if carry_on::going_on(&run) {
+        if run.cancelled || run.aborted() || !ended.is_empty() {
+            if let Some(stopped) = carry_on::stopped(&mut run).await {
+                result = format!("{result}\n\n{}", stopped.told);
+                (keep, placed, sha, beside) = (true, true, stopped.sha, stopped.beside);
+            }
+        } else if !(reviewed && phase == "REVIEWED") {
+            if let Some(before) = carry_on::put_back(&mut run).await {
+                let now = run.snapshot(before.phase, None);
+                result = format!("续做没有做成，{}\n\n这一次：{result}", carry_on::back_again(&now, &before.stands));
+                placed = before.stands != Found::There;
+                (phase, reviewed, keep, back) = (before.phase, false, true, true);
+                (sha, beside) = (before.sha, before.fork);
+            }
+        } else {
+            beside = candidate.as_ref().and_then(|c| c.origin()).map(|origin| (origin, false));
+            run.evidence.insert(carry_on::CONTINUED.into(), Value::Null);
+        }
+    }
+    report(state, &mut run, &threads, &sha, relay && !back, Ended { phase, result, reviewed, keep, back, placed, beside }).await;
 }
 
 /// The end of a run that was approved on a card and of which no member was started: the card waits again.
@@ -412,11 +465,23 @@ pub(super) struct Ended {
     pub result: String,
     pub reviewed: bool,
     pub keep: bool,
+    /// The run is what it was before a "go on".
+    pub back: bool,
+    /// The result says already where everything is and what can be done.
+    pub placed: bool,
+    /// Another candidate of the run that nobody needs any more, and whether its branch stays.
+    pub beside: Option<(Arc<RunIntegration>, bool)>,
+}
+
+/// The task that `thread` is or was of.
+fn task_of(run: &Run, attempts: &[Value], thread: &Value) -> Option<String> {
+    let now = run.threads.iter().find(|(_, th)| thread["id"] == th.as_str()).map(|(id, _)| id.clone());
+    now.or_else(|| attempts.iter().find(|a| a["threadId"] == thread["id"]).map(|a| s(a, "taskId").to_string()))
 }
 
 /// The last part of `finishManagedRun`: stores the end of the run with its message, and puts the candidate away.
 pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha: &str, relay: bool, ended: Ended) {
-    let Ended { phase, mut result, reviewed, keep } = ended;
+    let Ended { phase, mut result, reviewed, keep, back, placed, beside } = ended;
     let candidate = run.integration.clone();
     let candidate_label = match &candidate {
         Some(c) if sha != c.original_head => format!("候选分支：`{}`（`{}`）。", c.candidate_branch, &sha[..12.min(sha.len())]),
@@ -424,12 +489,37 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     };
     // The branch lives in the internal copy, where the user has no business.
     let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
-    if !candidate_label.is_empty() && keep && !local {
+    if !candidate_label.is_empty() && keep && !local && !placed {
         result.push_str(&format!("\n\n{candidate_label}"));
+    }
+    let attempts = run.attempts();
+    let unfinished = delivery::unfinished(&run.tasks, &attempts);
+    // Whether its user can go on with it in the recovery list; its candidate stays for that.
+    let resumed = run.evidence.get("resumed") == Some(&json!(true));
+    let waits = unfinished.is_some()
+        && (resumed || run.allow_auto_publish || back)
+        && !run.cancelled
+        && matches!(phase, "REVIEWED" | "NEEDS_REWORK" | "BLOCKED")
+        && run.stops.ended_tasks().is_empty();
+    if let Some(told) = &unfinished {
+        let again = carry_on::tasks(&json!({"tasks": run.tasks, "attempts": attempts}));
+        // The new threads of a go have the limits of those before.
+        let limit = |id: &str| threads.iter().find(|t| task_of(run, &attempts, t).as_deref() == Some(id))?["maxAttempts"].as_i64();
+        let tries = carry_on::tries_left(&attempts, &again, limit);
+        let told = if waits && tries == super::recovery::Tries::NONE { QuotaStop::without_going_on(told) } else { told.clone() };
+        result.push_str(&format!("\n\n{told}"));
+        if waits && !placed {
+            result.push_str(&format!("\n{}", carry_on::what_now(&run.snapshot(phase, None), tries)));
+        }
     }
     let mut receipt_lines = Vec::new();
     for t in threads {
-        receipt_lines.push(format!("- {} · {}：{}", s(t, "title"), s(t, "agentName"), get_line(state, t).await));
+        let again = task_of(run, &attempts, t).is_some_and(|id| {
+            attempts.iter().any(|a| a["taskId"] == id.as_str() && a["threadId"] != t["id"] && a["unfinished"].is_string())
+        });
+        let again =
+            if again { "（之前因为账号的用量或付款问题停下过，你点了“续做”后又启动过它）" } else { "" };
+        receipt_lines.push(format!("- {} · {}：{}{again}", s(t, "title"), s(t, "agentName"), get_line(state, t).await));
     }
     if !receipt_lines.is_empty() {
         result.push_str(&format!("\n\n{}", receipt_lines.join("\n")));
@@ -478,12 +568,11 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     drop(turn);
     #[cfg(test)]
     state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::PutAway).await;
-    let resumed = run.evidence.get("resumed") == Some(&json!(true));
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
         && !retain_for_checks(phase, &run.evidence, planned)
         // The user's click goes on with it.
-        && !((resumed || local && run.allow_auto_publish) && phase == "REVIEWED")
+        && !(waits || (resumed || run.allow_auto_publish && local) && phase == "REVIEWED")
         && let Err(e) = c.close(keep).await
     {
         logging::warn("REVIEW", "候选工作树未清理", json!({"error": e.to_string()}));
@@ -516,6 +605,11 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
             Ok(None) => {}
             Err(e) => logging::error("REVIEW", "状态写入失败", json!({"error": e.message})),
         }
+    }
+    if let Some((other, keep)) = beside
+        && let Err(e) = other.close(keep).await
+    {
+        logging::warn("REVIEW", "续做的候选工作树未清理", json!({"error": e.to_string()}));
     }
     emit(state, "MESSAGE_ADDED", "message", message);
     let (session, run_id) = (run.session_id.clone(), run.run_id.clone());
@@ -552,7 +646,7 @@ fn retain_for_checks(phase: &str, evidence: &serde_json::Map<String, Value>, pla
 async fn get_line(state: &Shared, thread: &Value) -> String {
     let current = get_thread(state, s(thread, "id")).await.unwrap_or_else(|| thread.clone());
     if current["status"] == "DONE" {
-        "已回传".into()
+        if current["receipt"]["unfinished"].is_string() { "已回传，可能没做完" } else { "已回传" }.into()
     } else {
         current["latestLine"].as_str().filter(|l| !l.is_empty()).unwrap_or("未通过").to_string()
     }

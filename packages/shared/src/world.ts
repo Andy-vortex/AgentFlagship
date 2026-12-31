@@ -48,6 +48,17 @@ export interface EquippedItem {
 }
 
 /**
+ * Aids a member can be drawn with (world block SW-C, ruling 17): free looks like the characters, chosen and never
+ * bought. Only a look: nothing that plans, hands out or reviews work reads it, and it is in no prompt.
+ */
+export const MEMBER_AIDS = ['wheelchair-blue', 'wheelchair-coral', 'wheelchair-power', 'cane', 'white-cane', 'crutch', 'hearing-aid'] as const;
+export type MemberAid = (typeof MEMBER_AIDS)[number];
+
+export function isMemberAid(aid: unknown): aid is MemberAid {
+  return typeof aid === 'string' && (MEMBER_AIDS as readonly string[]).includes(aid);
+}
+
+/**
  * A member's world profile. Named WorldMemberProfile because insights.ts already exports a
  * MemberProfile (dispatch statistics) from this package.
  */
@@ -62,6 +73,8 @@ export interface WorldMemberProfile {
   toneText: string;
   /** 0..20 characters, single line, stored trimmed. */
   catchphrase: string;
+  /** The aid the member is drawn with; absent: none. */
+  aid?: MemberAid;
   /**
    * A small habit in the 3D office ("咖啡控"), 0..20 characters, single line, stored trimmed; empty: the UI picks one from
    * the member id. Looks only: it is never part of a prompt and never changes how work is dispatched.
@@ -149,7 +162,7 @@ export interface WorldCatalogItem {
 }
 
 export interface WorldCatalog {
-  /** Version of the catalog content, e.g. 2027.2; changes whenever the content does. */
+  /** Version of the catalog content, e.g. 2027.3; changes whenever the content does. */
   version: string;
   /** The currency name ("金币"). */
   currency: { name: string };
@@ -433,13 +446,14 @@ export interface WorldProfileResponse {
   world: WorldProfile;
 }
 
-/** Only the fields present change; displayName or characterKey = null restores the default. */
+/** Only the fields present change; displayName or characterKey = null restores the default, aid = null means none. */
 export interface UpdateMemberProfileRequest {
   displayName?: string | null;
   characterKey?: string | null;
   tonePreset?: TonePreset;
   toneText?: string;
   catchphrase?: string;
+  aid?: MemberAid | null;
   /** A member milestone this member has reached; null takes the badge off. */
   pinnedBadge?: string | null;
   habit?: string;

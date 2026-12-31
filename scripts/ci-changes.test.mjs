@@ -17,7 +17,7 @@ const workflow = read('.github/workflows/ci.yml');
 const jobs = new Map(workflow.split(/^jobs:\n/m)[1].split(/^(?= {2}[\w-]+:\n)/m).map(text => [/^ {2}([\w-]+):\n/.exec(text)?.[1], text.replace(/^ {0,8}#.*\n/gm, '')]).filter(([name]) => name));
 const steps = job => jobs.get(job).split(/^ {4}steps:\n/m)[1].split(/^(?= {6}- )/m).map(text => text.trimEnd() + '\n');
 const ALL = Object.keys(TABLE.jobs);
-const BROWSER = ['verify-desk-browser', 'verify-world-browser', 'verify-shop-browser', 'verify-view-browser', 'verify-local-folder-browser', 'verify-office3d-perf'];
+const BROWSER = ['verify-desk-browser', 'verify-consent-browser', 'verify-world-browser', 'verify-shop-browser', 'verify-view-browser', 'verify-local-folder-browser', 'verify-office3d-perf'];
 const BRANCHES = ['main', 'integration/stage1-merged', 'integration/next'];
 
 const listed = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -333,7 +333,7 @@ test('the script as the step runs it: real branches, and whatever goes wrong', t
       assert.doesNotMatch(got.log, new RegExp(`${job} 没有跑检查`));
     }
     // One job tells about the whole run.
-    assert.equal(got.page.includes('### 这一轮是裁剪过的：10 种任务里有 2 种没有跑检查'), job === 'verify', job);
+    assert.equal(got.page.includes('### 这一轮是裁剪过的：11 种任务里有 2 种没有跑检查'), job === 'verify', job);
     if (job === 'verify') {
       assert.ok(got.page.includes('- 没有跑检查：`rust-kernel`、`rust-kernel-conformance`\n') && got.page.includes('组 `ui`：改了 2 个'), got.page);
       assert.match(got.log, /^::notice title=裁剪过的一轮::/m);

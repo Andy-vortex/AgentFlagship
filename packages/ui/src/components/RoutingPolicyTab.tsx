@@ -28,7 +28,8 @@ import {
 } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatUsedTokensLabel } from '../utils/modelQuota';
-import type { UiError } from '../api/errors';
+import { explainAny, type UiError } from '../api/errors';
+import { WHERE_TO_CHANGE } from '../org/refusal';
 import { FormFailure } from './FormFailure';
 import { RouteStageBadge } from './ThinkingLevelBadge';
 import { WorkspaceCommandsPanel } from './WorkspaceCommandsPanel';
@@ -219,9 +220,9 @@ export const RoutingPolicyTab: React.FC = () => {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [simulationReport, setSimulationReport] = useState<RoutingSimulationReport | null>(null);
-  const [simulationError, setSimulationError] = useState<string | null>(null);
+  const [simulationError, setSimulationError] = useState<Pick<UiError, 'headline' | 'hint' | 'raw' | 'known' | 'report'> | null>(null);
   const [poolError, setPoolError] = useState<UiError | null>(null);
-  const [simulationEstimated, setSimulationEstimated] = useState(false);
+  const [simulationEstimated, setSimulationEstimated] = useState<'unreachable' | 'unsupported' | false>(false);
 
   useEffect(() => {
     void refreshRoutingPolicy();
@@ -383,10 +384,18 @@ export const RoutingPolicyTab: React.FC = () => {
     try {
       const res = await simulateRoutingPolicy(buildDraftPatch(false));
       setSimulationReport(res.report);
-      setSimulationEstimated(!!res.estimated);
+      setSimulationEstimated(res.estimated ? (res.estimateReason ?? 'unreachable') : false);
     } catch (err) {
       setSimulationReport(null);
-      setSimulationError(err instanceof Error ? err.message : String(err));
+      setSimulationEstimated(false);
+      const explained = explainAny(err);
+      setSimulationError({
+        headline: `没有演练：${explained.reason}`,
+        hint: explained.hint || WHERE_TO_CHANGE,
+        raw: explained.raw,
+        known: explained.known,
+        report: explained.report,
+      });
     } finally {
       setSimulating(false);
     }
@@ -986,13 +995,28 @@ export const RoutingPolicyTab: React.FC = () => {
       </form>
 
       {/* 一键演练结果 */}
-      {simulationError && <FormFailure testId="routing-simulation-error" headline={`没有演练：${simulationError}`} />}
+      {simulationError && (
+        <FormFailure
+          testId="routing-simulation-error"
+          headline={simulationError.headline}
+          hint={simulationError.hint}
+          detail={simulationError}
+        />
+      )}
       {simulationReport && simulationEstimated && (
         <FormFailure
           testId="routing-simulation-estimated"
           kind="changed"
-          headline="没有问到本地服务，下面是这个页面自己估算的"
-          hint="真正派工时选谁、花不花钱，以本地服务的结果为准。稍后再演练一次。"
+          headline={
+            simulationEstimated === 'unsupported'
+              ? '当前本地服务不支持演练接口，下面是这个页面自己估算的'
+              : '没有问到本地服务，下面是这个页面自己估算的'
+          }
+          hint={
+            simulationEstimated === 'unsupported'
+              ? '真正派工时选谁、花不花钱，以本地服务的结果为准。'
+              : '真正派工时选谁、花不花钱，以本地服务的结果为准。稍后再演练一次。'
+          }
         />
       )}
       {simulationReport && (

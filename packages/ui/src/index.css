@@ -198,9 +198,9 @@
     -webkit-app-region: no-drag;
   }
 
-  /* 成员状态小点：只在忙、等你、出错时出现；外圈与所在底色一致，让点和头像分开 */
-  .ao-dot {
-    box-shadow: 0 0 0 2px var(--ao-dot-ring, var(--ao-bg-canvas));
+  /* 成员状态小标记（MemberToneMark）的底：与所在底色一致，让标记和头像分开 */
+  .ao-tone-mark {
+    background-color: var(--ao-dot-ring, var(--ao-bg-canvas));
   }
   .bg-ao-accent-dot {
     background-color: var(--ao-accent);

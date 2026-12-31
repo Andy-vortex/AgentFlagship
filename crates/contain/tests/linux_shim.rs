@@ -161,7 +161,10 @@ fn the_cli_runs_after_go_without_the_shim_variables_and_with_default_signals() {
     assert!(!env.contains(SHIM_ADDR_ENV) && !env.contains(SHIM_KEY_ENV), "{env}");
     assert!(env.lines().any(|l| l == token.env_entry()), "{env}");
 
-    assert_eq!(link.request(&KernelMessage::Exit, LIMIT).unwrap(), ShimMessage::Bye { code: 3, drained: true, remaining: 0 });
+    assert_eq!(
+        link.request(&KernelMessage::Exit, LIMIT).unwrap(),
+        ShimMessage::Bye { code: 3, drained: true, remaining: 0, unseen: false }
+    );
     assert_eq!(wait_with_limit(&mut shim, LIMIT).code(), Some(3), "the shim leaves with the CLI's code");
     fs::remove_dir_all(&out).unwrap();
 }
@@ -200,7 +203,10 @@ fn a_setsid_orphan_is_adopted_by_the_shim_listed_and_killed() {
         ),
         "the subtree is empty"
     );
-    assert_eq!(link.request(&KernelMessage::Exit, LIMIT).unwrap(), ShimMessage::Bye { code: 0, drained: true, remaining: 0 });
+    assert_eq!(
+        link.request(&KernelMessage::Exit, LIMIT).unwrap(),
+        ShimMessage::Bye { code: 0, drained: true, remaining: 0, unseen: false }
+    );
     assert_eq!(wait_with_limit(&mut shim, LIMIT).code(), Some(0));
     fs::remove_dir_all(&out).unwrap();
 }

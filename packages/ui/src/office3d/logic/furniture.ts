@@ -2,17 +2,16 @@
 // the kernel at /api/office3d/diy-config) are read and written without changing their shape.
 import type { Office3DDiyConfig, Office3DDiyItem, Office3DLightingMode } from '@agent-office/shared';
 import type { AnchorName, Placement, RoomPlan } from './layout.ts';
-import { CHARACTER_MODELS, STAGED_CHARACTER_MODELS } from './profile.ts';
+import { CHARACTER_MODELS } from './profile.ts';
 import { KERNEL_MAX_ITEMS, type PlaceResult } from './furnitureGrid.ts';
 
 export type { Placement } from './layout.ts';
 
 /**
- * The 67 furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2: the desk set, the room's
+ * The 65 furniture models listed as Kenney CC0 in THIRD-PARTY-NOTICES.md section 2: the desk set, the room's
  * own pieces and every model a catalog item is drawn with (blocks WU4 and K6 moved 19 and 32 of them out of staging).
  */
 export const FURNITURE_MODELS = {
-  bear: '/models/furniture/bear.glb',
   bookcaseClosedWide: '/models/furniture/bookcaseClosedWide.glb',
   bookcaseOpen: '/models/furniture/bookcaseOpen.glb',
   books: '/models/furniture/books.glb',
@@ -43,7 +42,6 @@ export const FURNITURE_MODELS = {
   speaker: '/models/furniture/speaker.glb',
   stoolBar: '/models/furniture/stoolBar.glb',
   tableCoffee: '/models/furniture/tableCoffee.glb',
-  tableCross: '/models/furniture/tableCross.glb',
   tableRound: '/models/furniture/tableRound.glb',
   televisionModern: '/models/furniture/televisionModern.glb',
   trashcan: '/models/furniture/trashcan.glb',
@@ -109,9 +107,15 @@ export const CUSHION_MODELS = {
   pillowLong: 'made:pillow-long',
   pillowBlueLong: 'made:pillow-blue-long',
 } as const;
+/** What marks a place that is only being looked at (logic/placePreview.ts); never sold and never kept. */
+export const MARKER_MODELS = {
+  corner: 'made:place-corner',
+  arrow: 'made:place-arrow',
+} as const;
+export type MarkerModel = (typeof MARKER_MODELS)[keyof typeof MARKER_MODELS];
 export type CushionModel = (typeof CUSHION_MODELS)[keyof typeof CUSHION_MODELS];
 export type SeasonModel = (typeof SEASON_MODELS)[keyof typeof SEASON_MODELS];
-export type MadeModel = (typeof MADE_MODELS)[keyof typeof MADE_MODELS] | SeasonModel | CushionModel;
+export type MadeModel = (typeof MADE_MODELS)[keyof typeof MADE_MODELS] | SeasonModel | CushionModel | MarkerModel;
 
 export function isSeasonModel(name: unknown): name is SeasonModel {
   return (Object.values(SEASON_MODELS) as unknown[]).includes(name);
@@ -122,29 +126,28 @@ export function isCushionModel(name: unknown): name is CushionModel {
 }
 
 export function isMadeModel(name: unknown): name is MadeModel {
-  return (Object.values(MADE_MODELS) as unknown[]).includes(name) || isSeasonModel(name) || isCushionModel(name);
+  return (Object.values(MADE_MODELS) as unknown[]).includes(name) || isSeasonModel(name) || isCushionModel(name) || (Object.values(MARKER_MODELS) as unknown[]).includes(name);
 }
+
+/**
+ * Legacy model paths kept only as stored-record identity (`OPTIONAL_PIECES`, `readArrangement`,
+ * `isAllowedModelPath`, `isAllowedResourceUrl`). They do not correspond to files on disk, are not
+ * registered in ASSETS.json, and are never fetched (`drawnModel` always maps them to a procedural model).
+ */
+export const LEGACY_MODEL_IDS = {
+  bear: '/models/furniture/bear.glb',
+} as const;
+export type LegacyModelId = (typeof LEGACY_MODEL_IDS)[keyof typeof LEGACY_MODEL_IDS];
 
 /** Models with narrow gaps between their parts: a sliver of what is inside shows here and there, so all of it is drawn. */
 export const SEEN_INTO: ReadonlySet<string> = new Set([MADE_MODELS.teddy, FURNITURE_MODELS.kitchenBlender, SEASON_MODELS.moonLamp, SEASON_MODELS.pool]);
 
 /** The pack's "bear" is a hunting trophy on a wall plate: wherever a teddy bear is meant, the drawn one is shown. */
 export function drawnModel(model: string): string {
-  return model === FURNITURE_MODELS.bear ? MADE_MODELS.teddy : model;
+  return model === LEGACY_MODEL_IDS.bear ? MADE_MODELS.teddy : model;
 }
 
-export type FurnitureModel = (typeof FURNITURE_MODELS)[keyof typeof FURNITURE_MODELS] | MadeModel;
-
-/**
- * Furniture models shipped (block WM1, Kenney Furniture Kit 2.0, CC0) that no view uses yet: chairs and desks
- * for the personal gear. They are allow-listed for the loader but not offered
- * in the shop or room arrangement. Must be empty by the final block (Z1).
- */
-export const STAGED_FURNITURE_MODELS = {
-  chairDesk: '/models/furniture/chairDesk.glb',
-  chairModernFrameCushion: '/models/furniture/chairModernFrameCushion.glb',
-  deskCorner: '/models/furniture/deskCorner.glb',
-} as const;
+export type FurnitureModel = (typeof FURNITURE_MODELS)[keyof typeof FURNITURE_MODELS] | LegacyModelId | MadeModel;
 
 /**
  * Accessory models of the character pack (Kenney Mini Characters 2.0, CC0) worn on the face: `face.sunglasses.*`
@@ -156,9 +159,8 @@ export const ACCESSORY_MODELS = [
 
 const ALLOWED_MODELS: ReadonlySet<string> = new Set<string>([
   ...Object.values(FURNITURE_MODELS),
-  ...Object.values(STAGED_FURNITURE_MODELS),
+  ...Object.values(LEGACY_MODEL_IDS),
   ...CHARACTER_MODELS,
-  ...STAGED_CHARACTER_MODELS,
   ...ACCESSORY_MODELS,
 ]);
 /** Texture the character models reference next to themselves. */
@@ -209,7 +211,7 @@ export const OPTIONAL_PIECES: readonly FurniturePiece[] = [
   { id: 'plant', label: '绿植', model: FURNITURE_MODELS.plantSmall2, scale: 2.6, anchors: ['frontRight', 'rightMid', 'frontMid'], spots: [
     { x: 3.1, y: 0, z: -2.3, rotationY: 0 }, { x: 3.1, y: 0, z: 2.3, rotationY: 0 }, { x: -0.95, y: 0, z: -2.3, rotationY: 0 },
   ] },
-  { id: 'bear', label: '小熊', model: FURNITURE_MODELS.bear, scale: 0.8, anchors: ['sofaEnd', 'loungeFront'], spots: [
+  { id: 'bear', label: '小熊', model: LEGACY_MODEL_IDS.bear, scale: 0.8, anchors: ['sofaEnd', 'loungeFront'], spots: [
     { x: -2.45, y: 0, z: 2.2, rotationY: 30 }, { x: -2.3, y: 0, z: -2.25, rotationY: 0 },
   ] },
   { id: 'books', label: '一摞书', model: FURNITURE_MODELS.books, scale: 1, anchors: ['tableTop', 'barTop'], spots: [

@@ -1,13 +1,14 @@
 // The pets in the room (block U9): moves them (logic/pets.ts stepPets), draws them as one mesh (scene/petHerd.ts), and
-// lets one stroke them. Asks for frames only while one of them walks, changes its pose or is glad; otherwise they
-// breathe and blink with everything else that moves for a while after something happened, and then rest.
+// lets one stroke them. Asks for every frame only while one of them walks, changes its pose or is glad; otherwise they
+// breathe and blink at the low rate of an office that is left alone (logic/framePace.ts).
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { onStroke, strokePet } from '../logic/petStroke.ts';
 import type { Vec2 } from '../logic/layout.ts';
 import type { Rect } from '../logic/tags.ts';
-import { PET_REGISTRY, petAt, stepPets, strokesOfLovers, type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetMotion, type PetPerson } from '../logic/pets.ts';
+import { PET_REGISTRY, petAt, petPlace, stepPets, strokesOfLovers, type PetDemo, type PetFloor, type PetGoal, type PetHome, type PetMotion, type PetPerson } from '../logic/pets.ts';
+import { FRAME_ORDER } from './frameOrder.ts';
 import { PetHerd } from './petHerd.ts';
 import { GLAD_SECONDS } from './petPose.ts';
 import { headOf, keepsClear, petBox } from './petScreen.ts';
@@ -24,6 +25,8 @@ export interface PetAnchor {
   visible: boolean;
   /** What no name tag may hang in front of (scene/petScreen.ts). */
   keepClear?: Rect;
+  /** Where in the room to look for it (logic/pets.ts petPlace). */
+  place?: ReturnType<typeof petPlace>;
 }
 
 export interface PetsProps {
@@ -85,6 +88,15 @@ export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover
     invalidate();
   }), [pets, runtime, invalidate]);
 
+  // Who is new, or goes to their place at once, is there before it is decided who is near: they walk only after that.
+  useFrame(() => {
+    for (const p of pets) {
+      const goal = goals.get(p.id);
+      const place = runtime.ornaments.get('pet:' + p.id);
+      if (goal && place && (still || !motions.current.has(p.id))) Object.assign(place, { x: goal.x, y: goal.y, z: goal.z });
+    }
+  }, FRAME_ORDER.placed);
+
   useFrame(({ camera, size }, rawDelta) => {
     const dt = Math.min(rawDelta, 0.1);
     const m = motions.current;
@@ -129,6 +141,7 @@ export function Pets({ pets, goals, homes, floor, people, lovers, still, onHover
       spot.set(at.x, at.y + h + HEART_ROOM, at.z).project(camera);
       const anchor: PetAnchor = { id: p.id, x: ((spot.x + 1) / 2) * size.width, y: ((1 - spot.y) / 2) * size.height, visible: spot.z > -1 && spot.z < 1 && Math.abs(spot.x) < 1 && Math.abs(spot.y) < 1 };
       const goal = goals.get(p.id);
+      if (goal) anchor.place = petPlace(goal, at);
       if (anchor.visible && keepsClear(p.kind, goal, at, goal?.person ? live.get(goal.person) : undefined)) anchor.keepClear = petBox(p.kind, at, camera, size);
       anchors.push(anchor);
     }

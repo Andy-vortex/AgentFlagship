@@ -6,7 +6,6 @@
 //! and only this process holds it: when the last handle closes (drop, or the kernel dies) every
 //! member is ended.
 
-use std::collections::HashSet;
 use std::ffi::c_void;
 use std::io;
 use std::mem::{offset_of, size_of};
@@ -15,6 +14,8 @@ use std::ptr;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, WAIT_FAILED};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -23,9 +24,13 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, PROCESS_SUSPEND_RESUME};
+#[cfg(test)]
+use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject};
 
 use super::process::Process;
 use super::standing::{Waits, still_running};
+#[cfg(test)]
+use super::standing::{snapshot, still_running_in};
 use super::sys::{check, owned};
 use crate::common::{HowFound, Member, PAUSE_LIMIT, Pid};
 
@@ -151,7 +156,7 @@ impl Job {
             start.elapsed() < PAUSE_LIMIT
         };
         let mut waits = Waits::default();
-        let running = |pids: &HashSet<Pid>| still_running(pids, &mut waits, Instant::now());
+        let running = |members: &[Process]| still_running(members, &mut waits, Instant::now());
         self.suspend_rounds(held, || {}, |pid| Process::open_limited(pid, PROCESS_SUSPEND_RESUME), running, again)
     }
 
@@ -162,7 +167,7 @@ impl Job {
         held: &mut Suspended,
         mut between: impl FnMut(),
         open: impl Fn(Pid) -> io::Result<Process>,
-        mut running: impl FnMut(&HashSet<Pid>) -> io::Result<usize>,
+        mut running: impl FnMut(&[Process]) -> io::Result<usize>,
         mut again: impl FnMut() -> bool,
     ) -> io::Result<()> {
         let (mut rounds, mut stood) = (0, false);
@@ -179,7 +184,7 @@ impl Job {
                 }
                 Err(error) => return Err(undo(held, error)),
             }
-            let left = match running(&held.pids().into_iter().collect()) {
+            let left = match running(&held.members) {
                 Ok(left) => left,
                 Err(error) => return Err(undo(held, error)),
             };
@@ -401,7 +406,6 @@ mod tests {
     /// Nobody may be passed over, and what stands already goes on: it is not paused then.
     #[test]
     fn one_member_that_cannot_be_stopped_is_a_failure_and_lets_the_others_go_on() {
-        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
         let job = Job::new().unwrap();
         let mut members: Vec<Child> = (0..3).map(|_| member_of(&job)).collect();
         for (at, code) in [(0, ERROR_ACCESS_DENIED), (2, ERROR_ACCESS_DENIED), (1, ERROR_INVALID_PARAMETER)] {
@@ -494,18 +498,20 @@ mod tests {
     fn whether_a_member_stands_is_read_of_its_threads() {
         let job = Job::new().unwrap();
         let mut member = member_of(&job);
+        let me = Process::open_limited(std::process::id(), 0).unwrap();
+        let pinned = Process::from_raw_pinned(member.as_raw_handle(), member.id()).unwrap();
         let (mut waits, later) = (Waits::default(), Duration::from_secs(1));
-        let mut of = |pid: Pid, at| still_running(&HashSet::from([pid]), &mut waits, at).unwrap();
+        let mut of = |process: &Process, at| still_running(std::slice::from_ref(process), &mut waits, at).unwrap();
         let now = Instant::now();
-        assert_eq!((of(std::process::id(), now), of(std::process::id(), now + later)), (1, 1), "this one runs");
+        assert_eq!((of(&me, now), of(&me, now + later)), (1, 1), "this one runs");
         let mut held = Suspended::default();
         job.suspend_all(&mut held).unwrap();
-        of(member.id(), now);
-        assert_eq!(of(member.id(), now + later), 0);
+        of(&pinned, now);
+        assert_eq!(of(&pinned, now + later), 0);
         held.resume().unwrap();
         drop(member.stdin.take());
         assert!(exits(&mut member));
-        assert_eq!(of(member.id(), now), 0);
+        assert_eq!(of(&pinned, now), 0);
     }
 
     fn exits(member: &mut Child) -> bool {
@@ -515,5 +521,44 @@ mod tests {
         }
         member.wait().unwrap();
         gone
+    }
+
+    /// A process whose handle already reports exited does not count as running, even when a snapshot of the process
+    /// table still lists its threads (as Windows can briefly do while tearing them down).
+    #[test]
+    fn an_exited_process_does_not_count_as_running_even_when_the_table_still_lists_it() {
+        let job = Job::new().unwrap();
+        let mut member = member_of(&job);
+        let pinned = Process::from_raw_pinned(member.as_raw_handle(), member.id()).unwrap();
+        let table = snapshot().unwrap();
+        let (mut waits, now) = (Waits::default(), Instant::now());
+        assert_eq!(still_running_in(std::slice::from_ref(&pinned), &table, &mut waits, now), 1);
+        drop(member.stdin.take());
+        assert!(exits(&mut member));
+        assert_eq!(still_running_in(std::slice::from_ref(&pinned), &table, &mut waits, now), 0);
+        // Same through `suspend_rounds`: an exited member left in `held` neither stalls nor fails the pause.
+        let mut held = Suspended { members: vec![pinned] };
+        let open = |pid| Process::open_limited(pid, PROCESS_SUSPEND_RESUME);
+        let running = |members: &[Process]| Ok(still_running_in(members, &table, &mut waits, now));
+        Job::new().unwrap().suspend_rounds(&mut held, || {}, open, running, || panic!("exited member must not trigger retry")).unwrap();
+    }
+
+    /// A live process whose handle lacks `SYNCHRONIZE` cannot have its exit state polled (`WaitForSingleObject`
+    /// returns `WAIT_FAILED`); unreadable state must fall back to the thread table and still count as running.
+    #[test]
+    fn a_handle_without_synchronize_still_counts_as_running() {
+        let pid = std::process::id();
+        // SAFETY: plain Win32 call with no pointers; `owned` checks the returned handle.
+        let raw = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }).unwrap();
+        // SAFETY: `raw` is an open process handle without SYNCHRONIZE; a zero timeout only polls.
+        let wait_status = unsafe { WaitForSingleObject(raw.as_raw_handle(), 0) };
+        let wait_err = io::Error::last_os_error();
+        assert_eq!(wait_status, WAIT_FAILED);
+        assert_eq!(wait_err.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
+        let without_sync = Process::from_raw_pinned(raw.as_raw_handle(), pid).unwrap();
+        let (mut waits, now) = (Waits::default(), Instant::now());
+        assert_eq!(still_running(std::slice::from_ref(&without_sync), &mut waits, now).unwrap(), 1);
+        let table = snapshot().unwrap();
+        assert_eq!(still_running_in(std::slice::from_ref(&without_sync), &table, &mut waits, now), 1);
     }
 }

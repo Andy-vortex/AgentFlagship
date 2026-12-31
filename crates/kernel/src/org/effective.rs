@@ -1,7 +1,8 @@
 //! What positions allow at this moment (ext-roles.md 2 and 3), worked out and nothing else: this
-//! file decides. [`start_facts`] writes down what a run began under (R3b), `supervise` asks for planning
+//! file decides. `supervise::start_facts` writes down what a run began under (R3b) and asks for planning
 //! (R4), `batch_review` before a review and its merge (R6), `lineup` for who may take a task (R5),
-//! `position_limits` for what a member may deliver, how long and how often it tries (R7); R9 is to.
+//! `position_limits` for what a member may deliver, how long and how often it tries (R7), and `skill_use` /
+//! `mcp::tools` for skills and MCP tools (R9).
 //!
 //! - Positions only narrow. Every answer comes on top of the kernel's own rules, never instead of
 //!   one, and none of them stands in for the user or for `delivery::independent`.
@@ -19,13 +20,13 @@
 //! A member has one position at most (`org_members.agent_id` is the primary key), so there is no
 //! question of adding up or intersecting several.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::duty_block::clean;
 use super::model::{self, Draft, Grants, Limits, Rules, TaskRole};
-use super::{routes, store};
+use super::{known, routes, store, unreadable};
 use crate::error::{ApiError, ApiResult};
 
 /// The key of the run record that keeps the organization a run began under. Absent = the run began
@@ -50,6 +51,9 @@ pub struct Company {
     positions: Vec<Held>,
     /// The members about whom something is said.
     members: Vec<Seat>,
+    /// The members whose ids are the same, or differ in case alone ([`known::twins`]): nobody can say which of them is meant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    twins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,8 +66,8 @@ struct Held {
     /// `duties.focusRoles`: a preference among those who may, never a permission.
     #[serde(default)]
     focus_roles: Vec<TaskRole>,
-    /// P14 and P15 (second batch): what of the project's granted skills and MCP tools it may use;
-    /// `None` = all of them. No position can carry them yet (R9 adds the fields to `Grants`).
+    /// P14 and P15: what of the project's granted skills and MCP tools it may use; `None` = all of them.
+    /// Kept here and not in `grants`; a record that has them there too is held to both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skills: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +127,27 @@ impl Effective {
         }
     }
 
+    /// For a member whose position cannot be read: every permission closed, every list empty.
+    fn nothing() -> Effective {
+        Effective {
+            can_supervise: false,
+            can_review: false,
+            can_write: false,
+            roles: Vec::new(),
+            auto_dispatch: false,
+            advisable: false,
+            mentionable: false,
+            mcp_dispatchable: false,
+            recovery_pickable: false,
+            write_scope: Some(Vec::new()),
+            time_limit_secs: None,
+            max_tasks_per_run: None,
+            max_attempts: None,
+            skills: Some(Vec::new()),
+            mcp_tools: Some(Vec::new()),
+        }
+    }
+
     fn of(position: &Held) -> Effective {
         let g = &position.grants;
         Effective {
@@ -139,8 +164,8 @@ impl Effective {
             time_limit_secs: within(g.time_limit_secs, model::TIME_LIMIT_SECS),
             max_tasks_per_run: within(g.max_tasks_per_run, model::MAX_TASKS_PER_RUN),
             max_attempts: within(g.max_attempts, model::MAX_ATTEMPTS),
-            skills: position.skills.clone(),
-            mcp_tools: position.mcp_tools.clone(),
+            skills: both(position.skills.clone(), g.skills.clone(), in_both),
+            mcp_tools: both(position.mcp_tools.clone(), g.mcp_tools.clone(), in_both),
         }
     }
 
@@ -160,8 +185,8 @@ impl Effective {
             time_limit_secs: both(self.time_limit_secs, other.time_limit_secs, i64::min),
             max_tasks_per_run: both(self.max_tasks_per_run, other.max_tasks_per_run, i64::min),
             max_attempts: both(self.max_attempts, other.max_attempts, i64::min),
-            skills: both(self.skills, other.skills, |a, b| a.into_iter().filter(|x| b.contains(x)).collect()),
-            mcp_tools: both(self.mcp_tools, other.mcp_tools, |a, b| a.into_iter().filter(|x| b.contains(x)).collect()),
+            skills: both(self.skills, other.skills, in_both),
+            mcp_tools: both(self.mcp_tools, other.mcp_tools, in_both),
         }
     }
 
@@ -182,6 +207,10 @@ fn both<T>(a: Option<T>, b: Option<T>, join: impl FnOnce(T, T) -> T) -> Option<T
         (Some(a), Some(b)) => Some(join(a, b)),
         (a, b) => a.or(b),
     }
+}
+
+fn in_both(a: Vec<String>, b: Vec<String>) -> Vec<String> {
+    a.into_iter().filter(|x| b.contains(x)).collect()
 }
 
 /// A stored number brought into its range: outside it (only after an edit by hand) 0 or less would
@@ -326,6 +355,12 @@ pub struct Refusal {
     pub agent_id: String,
     pub position_id: Option<String>,
     position_name: Option<String>,
+    /// The position of the member is not there any more; with G2, the one of somebody who worked on the run.
+    lost: bool,
+    /// So `lost`, but because its id is another member's too but for case; with G2 likewise.
+    twin: bool,
+    /// With G2 and `lost`: who they are.
+    whose: Vec<String>,
     /// Today's organization would allow it; the one the run began under does not.
     pub since_start: bool,
     /// The run does not say how the task came to the member, and one way it may have come is closed.
@@ -333,6 +368,12 @@ pub struct Refusal {
 }
 
 impl Refusal {
+    /// The same with the members of `whose` as the user knows them.
+    pub fn naming(mut self, name_of: impl Fn(&str) -> String) -> Refusal {
+        self.whose = self.whose.iter().map(|id| name_of(id)).collect();
+        self
+    }
+
     /// The sentence for the user; `name` is the member's display name.
     pub fn message(&self, name: &str) -> String {
         self.says(name, self.rule.words())
@@ -342,6 +383,11 @@ impl Refusal {
     fn says(&self, name: &str, words: &str) -> String {
         let name = clean(name, 40);
         let what = match &self.position_name {
+            _ if self.lost && self.rule == Rule::G2 => {
+                let whose = if self.whose.is_empty() { String::new() } else { format!("（{}）", quoted(&self.whose)) };
+                format!("这一轮干活的人里，有人的{}{whose}，比不出职级，不能由“{name}”复核", lost_words(self.twin))
+            }
+            _ if self.lost => format!("“{name}”的{}，不知道它允许什么，所以没有放行", lost_words(self.twin)),
             _ if matches!(self.rule, Rule::G1 | Rule::G2) => format!("“{name}”{words}"),
             Some(position) => {
                 let own = if matches!(self.rule, Rule::P10 | Rule::P12) { "或个人限制" } else { "" };
@@ -364,6 +410,16 @@ impl Refusal {
         json!({ "taskId": task_id, "agentId": self.agent_id, "rule": self.rule.as_str(), "positionId": self.position_id,
                 "message": self.message(name) })
     }
+}
+
+/// Why it is not known what a member may do.
+pub(super) fn lost_words(twin: bool) -> &'static str {
+    if twin { "编号和另一位成员一样，或者只差大小写，分不清是谁" } else { "职位在组织架构里找不到了" }
+}
+
+/// Names as a sentence lists them.
+pub(super) fn quoted(names: &[String]) -> String {
+    names.iter().map(|name| format!("“{}”", clean(name, 40))).collect::<Vec<_>>().join("、")
 }
 
 /// How a task comes to a member. Whoever starts a run says it in so many words; neither the task's id
@@ -427,16 +483,18 @@ pub fn stamp_ways<'a>(run: &mut Map<String, Value>, ways: impl IntoIterator<Item
 /// What the record of a run that begins says for good, from its first save on: the organization of now
 /// while it is enforced, and how each task came to its member. Without `ways` nothing is said of them.
 /// A run that has a record is never given these later: what is missing there counts as unknown.
-pub fn start_facts(conn: &Connection, ways: &[(String, Way)]) -> ApiResult<Map<String, Value>> {
+///
+/// Only for `supervise::start_facts`, which asks first whether those the run needs have a position at all.
+pub(super) fn facts_of(now: &Applied, ways: &[(String, Way)]) -> Map<String, Value> {
     let mut facts = Map::new();
-    stamp(&mut facts, Applied::now(conn)?.company());
+    stamp(&mut facts, now.company());
     if !ways.is_empty() {
         stamp_ways(&mut facts, ways.iter().map(|(id, way)| (id.as_str(), *way)));
     }
-    Ok(facts)
+    facts
 }
 
-/// Takes [`start_facts`] out of a run's evidence once they are stored. `runs::save_run` keeps the keys
+/// Takes [`facts_of`] out of a run's evidence once they are stored. `runs::save_run` keeps the keys
 /// a save does not name, so from here on only the record has them; as evidence they would come with
 /// every later save and undo what a recovery card wrote in between.
 pub fn leave_to_record(evidence: &mut Map<String, Value>) {
@@ -493,7 +551,7 @@ impl Company {
         let members: Vec<Seat> = draft
             .members
             .iter()
-            .filter(|m| m.position_id.is_some() || m.reports_to.is_some() || m.limits != Limits::default())
+            .filter(|m| known::restricts(m))
             .map(|m| Seat {
                 agent_id: m.agent_id.clone(),
                 position_id: m.position_id.clone(),
@@ -505,32 +563,54 @@ impl Company {
             .positions
             .iter()
             .filter(|p| members.iter().any(|m| m.position_id.as_ref() == Some(&p.id)))
-            .map(|p| Held {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                rank: p.rank,
-                grants: p.grants.clone(),
-                focus_roles: p.duties.focus_roles.clone(),
-                skills: None,
-                mcp_tools: None,
+            .map(|p| {
+                let mut grants = p.grants.clone();
+                let (skills, mcp_tools) = (grants.skills.take(), grants.mcp_tools.take());
+                Held {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    rank: p.rank,
+                    grants,
+                    focus_roles: p.duties.focus_roles.clone(),
+                    skills,
+                    mcp_tools,
+                }
             })
             .collect();
-        Some(Company { rules: draft.rules, positions, members })
+        Some(Company { rules: draft.rules, positions, members, twins: Vec::new() })
     }
 
+    /// The member's row however its id was written in it (`known::row`): in data from before a write put it right,
+    /// or in the record of a run from then.
     fn seat(&self, agent_id: &str) -> Option<&Seat> {
-        self.members.iter().find(|m| m.agent_id == agent_id)
+        let own = self.members.iter().find(|m| m.agent_id == agent_id);
+        if self.is_twin(agent_id) {
+            return own;
+        }
+        own.or_else(|| self.members.iter().find(|m| known::same(&m.agent_id, agent_id)))
     }
 
-    /// The position held. A position that is not there (only after an edit by hand: deleting one
-    /// clears it from its members) is no position, as `diagnose` takes it.
+    /// The position held; `None` also when it is not there, which is not the same as none ([`Self::is_lost`]).
     fn position(&self, agent_id: &str) -> Option<&Held> {
         let held = self.seat(agent_id)?.position_id.as_deref()?;
         self.positions.iter().find(|p| p.id == held)
     }
 
+    fn is_twin(&self, agent_id: &str) -> bool {
+        known::is_twin(&self.twins, agent_id)
+    }
+
+    /// The member holds a position that is not there (only after an edit by hand: deleting one clears it
+    /// from its members), or could be either of two. What is forbidden is not known, so nothing is allowed.
+    fn is_lost(&self, agent_id: &str) -> bool {
+        self.is_twin(agent_id) || self.seat(agent_id).is_some_and(|s| s.position_id.is_some()) && self.position(agent_id).is_none()
+    }
+
     /// The position's grants narrowed by the member's own limits (P10 to P12, ruling Q7).
     pub fn effective(&self, agent_id: &str) -> Effective {
+        if self.is_lost(agent_id) {
+            return Effective::nothing();
+        }
         let position = self.position(agent_id).map_or_else(Effective::unrestricted, Effective::of);
         let Some(limits) = self.seat(agent_id).map(|s| &s.limits) else { return position };
         position.and(Effective {
@@ -548,18 +628,22 @@ impl Company {
 
     /// G2: the reviewer ranks higher (a smaller number) than each of them. The same rank is not
     /// higher, so a reviewer without a position never is. Above nobody is not above everybody: a run
-    /// that cannot say who worked on it is not reviewed.
+    /// that cannot say who worked on it is not reviewed, and neither is one by somebody whose position is
+    /// lost, as his rank is with it.
     fn outranks(&self, reviewer: &str, executors: &[&str]) -> bool {
-        !executors.is_empty() && executors.iter().all(|e| self.rank(reviewer) < self.rank(e))
+        !executors.is_empty() && !self.is_lost(reviewer) && executors.iter().all(|e| !self.is_lost(e) && self.rank(reviewer) < self.rank(e))
     }
 
     /// G1: `agent_id` reports to `leader`, directly or through others. Nobody is below itself. Takes
     /// one step per row at most, so a circle (a write refuses it) ends too.
     fn is_below(&self, leader: &str, agent_id: &str) -> bool {
+        if self.is_twin(leader) || self.is_twin(agent_id) {
+            return false;
+        }
         let mut at = agent_id;
         for _ in 0..self.members.len() {
             match self.seat(at).and_then(|s| s.reports_to.as_deref()) {
-                Some(to) if to == leader => return leader != agent_id,
+                Some(to) if known::same(to, leader) => return !known::same(leader, agent_id),
                 Some(to) => at = to,
                 None => return false,
             }
@@ -575,6 +659,9 @@ impl Company {
             agent_id: agent_id.into(),
             position_id: position.map(|p| p.id.clone()),
             position_name: position.map(|p| p.name.clone()),
+            lost: self.is_lost(agent_id),
+            twin: self.is_twin(agent_id),
+            whose: Vec::new(),
             since_start: false,
             way_unknown: false,
         }
@@ -627,7 +714,8 @@ pub struct Applied {
 }
 
 /// The organization if it is in force. Off, nothing but the switch is read, so rows damaged by hand
-/// cannot disturb a kernel that does not use them; on, they are an error. One transaction, as the MCP
+/// cannot disturb a kernel that does not use them; on, they are an error, and so is a switch that is not
+/// there: nobody can say it was off. One transaction, as the MCP
 /// process reads while the kernel writes.
 pub(super) fn draft_in_force(conn: &Connection, applied: bool) -> rusqlite::Result<Option<Draft>> {
     read_in_force(conn, applied, || ())
@@ -640,9 +728,9 @@ pub(super) fn read_in_force(conn: &Connection, applied: bool, between: impl FnOn
         return Ok(None);
     }
     let _tx = if conn.is_autocommit() { Some(Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?) } else { None };
-    let on: Option<bool> = conn.query_row("SELECT enforced FROM org_settings WHERE id = 1", [], |r| r.get(0)).optional()?;
+    let on = unreadable::limits_hold(conn)?;
     between();
-    if on == Some(true) { Ok(Some(store::load(conn)?.draft)) } else { Ok(None) }
+    if on { Ok(Some(store::load(conn).inspect(|_| unreadable::was_read())?.draft)) } else { Ok(None) }
 }
 
 /// [`draft_in_force`] for the callers of this build.
@@ -662,12 +750,12 @@ fn unreadable(what: &str) -> ApiError {
     ApiError::conflict(format!("{what}，没有继续。请重新规划。"), None)
 }
 
-/// The organization a stored run began under. One that cannot be read is refused, also when a member
-/// holds a position the record does not have: what that position forbade is not known any more.
+/// The organization a stored run began under. One that cannot be read is refused. A member who holds a
+/// position the record does not have may do nothing in the run ([`Company::is_lost`]): what it forbade is
+/// not known any more. That is about him alone; the others are held to what the record says of them.
 pub(super) fn of_run(run: &Value) -> ApiResult<Option<Company>> {
     let Some(saved) = run.get(RUN_KEY).filter(|saved| !saved.is_null()) else { return Ok(None) };
-    let known = |c: &Company| c.members.iter().filter_map(|m| m.position_id.as_ref()).all(|id| c.positions.iter().any(|p| p.id == *id));
-    Company::deserialize(saved).ok().filter(known).map(Some).ok_or_else(|| unreadable("这一轮保存的组织架构规定读不出来"))
+    Company::deserialize(saved).ok().map(Some).ok_or_else(|| unreadable("这一轮保存的组织架构规定读不出来"))
 }
 
 /// Whether `run` is a record as `runs::get_run` reads it. `Run::snapshot` and `Run::evidence` are not:
@@ -679,7 +767,11 @@ fn is_stored(run: &Value) -> bool {
 impl Applied {
     /// For what does not belong to a run: choosing a supervisor, planning, advice, approving.
     pub fn now(conn: &Connection) -> ApiResult<Applied> {
-        Ok(Applied { now: draft_now(conn)?.as_ref().and_then(Company::of), ..Applied::default() })
+        let mut now = draft_now(conn).map_err(unreadable::refused)?.as_ref().and_then(Company::of);
+        if let Some(company) = &mut now {
+            company.twins = known::twins(conn).map_err(unreadable::refused_without_members)?;
+        }
+        Ok(Applied { now, ..Applied::default() })
     }
 
     /// For a run: `run` is its stored record, just read with `runs::get_run`, and is looked at only while
@@ -711,6 +803,21 @@ impl Applied {
         self.now.is_some()
     }
 
+    /// Whether the member holds a position that cannot be found now.
+    pub(super) fn is_lost(&self, agent_id: &str) -> bool {
+        self.now.as_ref().is_some_and(|c| c.is_lost(agent_id))
+    }
+
+    /// Whether that is because its id is another member's too but for case, now or when the run began.
+    pub(super) fn is_twin(&self, agent_id: &str) -> bool {
+        self.each().any(|c| c.is_twin(agent_id))
+    }
+
+    /// Whether it could not be found when the run began, which stays so whatever is changed since.
+    pub(super) fn began_lost(&self, agent_id: &str) -> bool {
+        self.start.as_ref().is_some_and(|c| c.is_lost(agent_id))
+    }
+
     fn each(&self) -> impl Iterator<Item = &Company> {
         self.now.iter().chain(&self.start)
     }
@@ -731,6 +838,26 @@ impl Applied {
         self.each().fold(Effective::unrestricted(), |all, company| all.and(company.effective(agent_id)))
     }
 
+    /// P14: why the member called `name` may not use the skill `label`, granted to the project as `key`.
+    pub fn skill_refusal(&self, agent_id: &str, name: &str, (key, label): (&str, &str)) -> Option<String> {
+        self.against_use(agent_id, name, &format!("技能“{}”", clean(label, 60)), |e| e.allows_skill(key))
+    }
+
+    /// P15: why the member called `name` may not use the MCP tool `tool`, granted to the project.
+    pub fn tool_refusal(&self, agent_id: &str, name: &str, tool: &str) -> Option<String> {
+        self.against_use(agent_id, name, &format!("工具 {}", clean(tool, model::MCP_TOOL.1)), |e| e.allows_tool(tool))
+    }
+
+    fn against_use(&self, agent_id: &str, name: &str, what: &str, allows: impl Fn(&Effective) -> bool) -> Option<String> {
+        let company = self.each().find(|company| !allows(&company.effective(agent_id)))?;
+        let name = clean(name, 40);
+        let why = match company.position(agent_id) {
+            Some(position) => format!("“{name}”的职位“{}”不允许用{what}", clean(&position.name, model::POSITION_NAME.1)),
+            None => format!("“{name}”的{}，不知道它允不允许用{what}，所以没有放行", lost_words(company.is_twin(agent_id))),
+        };
+        Some(format!("{why}。可以在“设置 → 团队 → 组织架构”里改。"))
+    }
+
     /// P1.
     pub fn may_supervise(&self, agent_id: &str) -> Result<(), Refusal> {
         self.ask(|_| Code::SupervisorNotPermitted, agent_id, |c| (!c.effective(agent_id).can_supervise).then_some(Rule::P1))
@@ -749,6 +876,20 @@ impl Applied {
             } else {
                 (c.rules.reviewer_outranks && !c.outranks(reviewer, executors)).then_some(Rule::G2)
             }
+        })
+        .map_err(|refusal| {
+            if refusal.rule != Rule::G2 {
+                return refusal;
+            }
+            let gone = |e: &str| if refusal.since_start { self.began_lost(e) } else { self.is_lost(e) };
+            let mut whose: Vec<String> = Vec::new();
+            for e in executors.iter().filter(|e| gone(e)) {
+                if !whose.iter().any(|known| known == e) {
+                    whose.push(e.to_string());
+                }
+            }
+            let twin = whose.iter().any(|e| self.is_twin(e));
+            Refusal { lost: refusal.lost || !whose.is_empty(), twin, whose, ..refusal }
         })
     }
 

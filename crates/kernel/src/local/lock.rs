@@ -3,9 +3,10 @@
 //! (`std::fs::File::try_lock`), so the system gives it back when its process ends, however it
 //! ends; a file left behind by a killed process locks nothing.
 //!
-//! Three kinds: `<project>.lock`, held by whoever changes a project's internal copy or starts a run on
+//! Four kinds: `<project>.lock`, held by whoever changes a project's internal copy or starts a run on
 //! it (`work::Turn`), and `<project>.run-<hash of the run id>.lock`, held by the process a run works
-//! in until the run has reported (`RunCtl`); and `index-<hash of the folder>.lock`, held while the code
+//! in until the run has reported (`RunCtl`); `<project>.reading.lock`, shared by everyone who reads in the copy
+//! (`work::Reading`) and held alone by whoever deletes it; and `index-<hash of the folder>.lock`, held while the code
 //! index of any folder, local project or not, is built. Nothing here touches the user's folder.
 
 use std::collections::HashSet;
@@ -58,6 +59,10 @@ impl Drop for FileLock {
     }
 }
 
+fn reading_file(project: &str) -> String {
+    format!("{project}.reading.lock")
+}
+
 fn try_file(path: &Path, create: bool) -> io::Result<Option<File>> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(create);
@@ -77,6 +82,30 @@ pub fn project(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
     Ok(file.map(|file| FileLock { file, once: None }))
 }
 
+fn try_reading(data_dir: &Path, project: &str, take: fn(&File) -> Result<(), TryLockError>) -> io::Result<Option<FileLock>> {
+    crate::fsutil::ensure_private_dir(&dir(data_dir))?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    crate::fsutil::owner_only_create(&mut options);
+    let file = options.open(dir(data_dir).join(reading_file(project)))?;
+    match take(&file) {
+        Ok(()) => Ok(Some(FileLock { file, once: None })),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Reads in the copy of a project, together with everyone else who does; `None` while somebody deletes it.
+pub fn reading(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
+    try_reading(data_dir, project, File::try_lock_shared)
+}
+
+/// Keeps everyone from reading in the copy of a project; `None` while somebody does, in this process or another. The
+/// system does not keep a folder that a process works in from being deleted, but on Windows.
+pub fn no_readers(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
+    try_reading(data_dir, project, File::try_lock)
+}
+
 /// The turn to build the code index of `folder`. Blocks while another process builds it.
 pub fn index(data_dir: &Path, folder: &str) -> io::Result<FileLock> {
     crate::fsutil::ensure_private_dir(&dir(data_dir))?;
@@ -89,9 +118,11 @@ pub fn index(data_dir: &Path, folder: &str) -> io::Result<FileLock> {
     Ok(FileLock { file, once: None })
 }
 
-/// Removes the lock file of a project that is gone. Whoever still waits on it finds no project.
+/// Removes the lock files of a project that is gone. Whoever still waits on one finds no project.
 pub fn forget_project(data_dir: &Path, project: &str) {
-    let _ = fs::remove_file(dir(data_dir).join(project_file(project)));
+    for file in [project_file(project), reading_file(project)] {
+        let _ = fs::remove_file(dir(data_dir).join(file));
+    }
 }
 
 /// Marks `run_id` as working on `project`; `None` when another process works on that very run.

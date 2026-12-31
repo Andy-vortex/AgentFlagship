@@ -162,6 +162,7 @@ export const Dialog: React.FC<DialogProps> = ({
   const panelRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
   const returnFocusRef = useRef(returnFocus);
+  const returnFrameRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     openRef.current = open;
     closeRef.current = onClose;
@@ -174,6 +175,10 @@ export const Dialog: React.FC<DialogProps> = ({
   // modal appears (especially on first lazy mount of SettingsModal).
   useLayoutEffect(() => {
     if (!open) return;
+    if (returnFrameRef.current !== null) {
+      cancelAnimationFrame(returnFrameRef.current);
+      returnFrameRef.current = null;
+    }
     const panel = panelRef.current;
     // Reopened while the last close was still fading out: the same panel comes back, usable again.
     if (panel) panel.inert = false;
@@ -227,7 +232,8 @@ export const Dialog: React.FC<DialogProps> = ({
       // Next frame: the click or key that closed it may still be moving focus. Focus is only taken back
       // when it was left nowhere (the page body, or still inside this dialog); a click on another control,
       // or a dialog opened from this one, keeps its focus.
-      requestAnimationFrame(() => {
+      returnFrameRef.current = requestAnimationFrame(() => {
+        returnFrameRef.current = null;
         const active = document.activeElement;
         const lost = !active || active === document.body || !active.isConnected || (panel?.contains(active) ?? false);
         if (!lost) return;

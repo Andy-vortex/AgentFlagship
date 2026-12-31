@@ -22,26 +22,21 @@ use serde_json::json;
 use crate::error::{ApiError, ApiResult};
 use crate::logging;
 
-// Parts not wired to a route or caller yet are filled in by later blocks of the world work.
-#[allow(dead_code)]
+// Every part is wired: what nobody calls is a warning here as anywhere else.
 pub mod catalog;
-#[allow(dead_code)]
 pub mod equip;
 pub mod events;
 pub mod layout;
-#[allow(dead_code)]
 pub mod ledger;
 pub mod milestones;
+#[cfg(test)]
+mod old_save_tests;
 pub mod payroll;
-#[allow(dead_code)]
 pub mod persona;
-#[allow(dead_code)]
 pub mod profile;
-#[allow(dead_code)]
 pub mod purchase;
 pub mod recheck;
 pub mod routes;
-#[allow(dead_code)]
 pub mod validate;
 
 /// What the last start-up check (`startup`) found, which decides whether money may move.
@@ -95,7 +90,6 @@ pub fn open_money_for_test() {
 
 /// The answer of every money route while money waits: 503 `WORLD_LEDGER_CORRUPT` in both cases,
 /// with a message that says which.
-#[allow(dead_code)]
 pub fn ensure_ledger_ok() -> ApiResult<()> {
     let message = match money_state() {
         MoneyState::Sound => return Ok(()),

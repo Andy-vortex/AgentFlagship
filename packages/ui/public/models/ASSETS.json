@@ -120,7 +120,7 @@
         "kenney-mini-characters-page",
         "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "characters/character-alien.glb",
@@ -144,7 +144,7 @@
         "kenney-mini-characters-page",
         "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "characters/character-female-a.glb",
@@ -296,7 +296,7 @@
         "kenney-mini-characters-page",
         "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "characters/character-female-f.glb",
@@ -320,7 +320,7 @@
         "kenney-mini-characters-page",
         "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "characters/character-male-a.glb",
@@ -472,7 +472,7 @@
         "kenney-mini-characters-page",
         "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "characters/character-male-f.glb",
@@ -496,7 +496,7 @@
         "kenney-mini-characters-page",
         "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "characters/character-male-g.glb",
@@ -520,7 +520,7 @@
         "kenney-mini-characters-page",
         "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "characters/character-robot.glb",
@@ -544,7 +544,7 @@
         "kenney-mini-characters-page",
         "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "characters/character-worker.glb",
@@ -568,41 +568,7 @@
         "kenney-mini-characters-page",
         "kenney-mini-characters-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
-      "file": "furniture/bear.glb",
-      "kind": "model",
-      "sha256": "fd87c08f81dcd652b1f7f61afae9d1f040fa1322ac4ddda6f543ed423b954aed",
-      "bytes": 11884,
-      "triangles": 134,
-      "pack": "Furniture Kit",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-furniture-kit-official-zip",
-        "pathInZip": "Models/GLTF format/bear.glb"
-      },
-      "mirror": {
-        "repo": "shorepine/kenney",
-        "commit": "3694c6879e487c108f55677be7dd2ca75b07cc3b",
-        "url": "https://github.com/shorepine/kenney/blob/3694c6879e487c108f55677be7dd2ca75b07cc3b/3d/furniture/bear.glb",
-        "gitBlobSha1": "fb268bf7ee28e3c657f4563a00aeb52a87b3c04e"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-18",
-      "evidence": [
-        "kenney-furniture-kit-page",
-        "kenney-furniture-kit-official-zip",
-        "mirror-readme",
-        "mirror-license",
-        "mirror-build-script",
-        "mirror-tree-match"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/bench.glb",
@@ -626,7 +592,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/benchCushion.glb",
@@ -650,7 +616,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/bookcaseClosed.glb",
@@ -674,7 +640,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/bookcaseClosedDoors.glb",
@@ -698,7 +664,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/bookcaseClosedWide.glb",
@@ -722,7 +688,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/bookcaseOpen.glb",
@@ -746,7 +712,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/bookcaseOpenLow.glb",
@@ -770,7 +736,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/books.glb",
@@ -828,7 +794,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/cardboardBoxClosed.glb",
@@ -852,7 +818,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/cardboardBoxOpen.glb",
@@ -876,7 +842,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/chairCushion.glb",
@@ -900,31 +866,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
-      "file": "furniture/chairDesk.glb",
-      "kind": "model",
-      "sha256": "46406619186034cbe92b19b79a5f1a8e3f442a17a70a7524ef2c0ad0f35095c6",
-      "bytes": 39016,
-      "triangles": 588,
-      "pack": "Furniture Kit",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-furniture-kit-official-zip",
-        "pathInZip": "Models/GLTF format/chairDesk.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-furniture-kit-page",
-        "kenney-furniture-kit-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/chairModernCushion.glb",
@@ -948,31 +890,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
-      "file": "furniture/chairModernFrameCushion.glb",
-      "kind": "model",
-      "sha256": "fd3351b077cafbd54224e20fa7a3a1b4a4304019cf44c25a6e7709ad71b852b8",
-      "bytes": 18592,
-      "triangles": 284,
-      "pack": "Furniture Kit",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-furniture-kit-official-zip",
-        "pathInZip": "Models/GLTF format/chairModernFrameCushion.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-furniture-kit-page",
-        "kenney-furniture-kit-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/chairRounded.glb",
@@ -996,7 +914,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/coatRackStanding.glb",
@@ -1169,30 +1087,6 @@
       "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-18, block B9). The mirror record is kept as history: the file is also byte-identical to the mirror copy."
     },
     {
-      "file": "furniture/deskCorner.glb",
-      "kind": "model",
-      "sha256": "a6a77ba0083d5ecd34ad50f738867b03ed7b7f469429bb1acc78f423bcc3f034",
-      "bytes": 17984,
-      "triangles": 250,
-      "pack": "Furniture Kit",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-furniture-kit-official-zip",
-        "pathInZip": "Models/GLTF format/deskCorner.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-furniture-kit-page",
-        "kenney-furniture-kit-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
       "file": "furniture/kitchenBar.glb",
       "kind": "model",
       "sha256": "792c3d31e60c8a8d8c7a28cf7d1efe004c5a601adc1b163a8799dde32c1b559d",
@@ -1248,7 +1142,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/kitchenCabinet.glb",
@@ -1272,7 +1166,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/kitchenCoffeeMachine.glb",
@@ -1296,7 +1190,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/kitchenFridge.glb",
@@ -1320,7 +1214,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/kitchenFridgeSmall.glb",
@@ -1344,7 +1238,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/kitchenMicrowave.glb",
@@ -1368,7 +1262,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/lampRoundFloor.glb",
@@ -1460,7 +1354,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/lampSquareTable.glb",
@@ -1484,7 +1378,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/laptop.glb",
@@ -1542,7 +1436,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/loungeChairRelax.glb",
@@ -1566,7 +1460,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/loungeDesignChair.glb",
@@ -1590,7 +1484,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/loungeDesignSofa.glb",
@@ -1614,7 +1508,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/loungeSofa.glb",
@@ -1638,7 +1532,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/loungeSofaCorner.glb",
@@ -1662,7 +1556,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/loungeSofaLong.glb",
@@ -1686,7 +1580,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/loungeSofaOttoman.glb",
@@ -1710,7 +1604,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/plantSmall1.glb",
@@ -1734,7 +1628,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/plantSmall2.glb",
@@ -1792,7 +1686,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/pottedPlant.glb",
@@ -1816,7 +1710,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/radio.glb",
@@ -1840,7 +1734,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/rugDoormat.glb",
@@ -1864,7 +1758,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/rugRectangle.glb",
@@ -1888,7 +1782,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/rugRound.glb",
@@ -1912,7 +1806,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/rugRounded.glb",
@@ -1970,7 +1864,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/sideTable.glb",
@@ -1994,7 +1888,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/sideTableDrawers.glb",
@@ -2018,7 +1912,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/speaker.glb",
@@ -2076,7 +1970,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/stoolBar.glb",
@@ -2100,7 +1994,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/stoolBarSquare.glb",
@@ -2124,7 +2018,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/tableCloth.glb",
@@ -2148,7 +2042,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/tableCoffee.glb",
@@ -2172,7 +2066,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/tableCoffeeGlass.glb",
@@ -2196,7 +2090,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/tableCoffeeGlassSquare.glb",
@@ -2220,7 +2114,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/tableCoffeeSquare.glb",
@@ -2244,31 +2138,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
-    },
-    {
-      "file": "furniture/tableCross.glb",
-      "kind": "model",
-      "sha256": "f0d83392aff5df82f6c9585cadff694643dbd30a4ff2b8bb01a00a7a161338a3",
-      "bytes": 12140,
-      "triangles": 178,
-      "pack": "Furniture Kit",
-      "author": "Kenney",
-      "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-      "provenance": "official",
-      "official": {
-        "evidence": "kenney-furniture-kit-official-zip",
-        "pathInZip": "Models/GLTF format/tableCross.glb"
-      },
-      "license": "CC0-1.0",
-      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-      "licenseStatus": "verified",
-      "checkedAt": "2026-12-21",
-      "evidence": [
-        "kenney-furniture-kit-page",
-        "kenney-furniture-kit-official-zip"
-      ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/tableRound.glb",
@@ -2292,7 +2162,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/televisionModern.glb",
@@ -2350,7 +2220,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/toaster.glb",
@@ -2374,7 +2244,7 @@
         "kenney-furniture-kit-page",
         "kenney-furniture-kit-official-zip"
       ],
-      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1). Shipped for a later block; no view loads it yet."
+      "note": "Licence verified on the official pack page and in the official zip's License.txt. Byte-identical to the file at official.pathInZip in the official zip (sha256 and size compared, 2026-12-21, block WM1)."
     },
     {
       "file": "furniture/trashcan.glb",
@@ -2444,6 +2314,38 @@
       "kind": "file",
       "file": "characters/character-female-d.glb"
     },
+    "character.female-e.default": {
+      "kind": "file",
+      "file": "characters/character-female-e.glb"
+    },
+    "character.male-e.default": {
+      "kind": "file",
+      "file": "characters/character-male-e.glb"
+    },
+    "character.female-f.default": {
+      "kind": "file",
+      "file": "characters/character-female-f.glb"
+    },
+    "character.male-f.default": {
+      "kind": "file",
+      "file": "characters/character-male-f.glb"
+    },
+    "character.worker.default": {
+      "kind": "file",
+      "file": "characters/character-worker.glb"
+    },
+    "character.male-g.default": {
+      "kind": "file",
+      "file": "characters/character-male-g.glb"
+    },
+    "character.robot.default": {
+      "kind": "file",
+      "file": "characters/character-robot.glb"
+    },
+    "character.alien.default": {
+      "kind": "file",
+      "file": "characters/character-alien.glb"
+    },
     "top.shirt.red": {
       "kind": "procedural"
     },
@@ -2480,6 +2382,54 @@
     "top.shirt.charcoal": {
       "kind": "procedural"
     },
+    "top.stripe.navy": {
+      "kind": "procedural"
+    },
+    "top.stripe.red": {
+      "kind": "procedural"
+    },
+    "top.stripe.honey": {
+      "kind": "procedural"
+    },
+    "top.dot.pink": {
+      "kind": "procedural"
+    },
+    "top.dot.navy": {
+      "kind": "procedural"
+    },
+    "top.dot.lemon": {
+      "kind": "procedural"
+    },
+    "top.plaid.red": {
+      "kind": "procedural"
+    },
+    "top.plaid.green": {
+      "kind": "procedural"
+    },
+    "top.plaid.blue": {
+      "kind": "procedural"
+    },
+    "top.gradient.sunset": {
+      "kind": "procedural"
+    },
+    "top.gradient.ocean": {
+      "kind": "procedural"
+    },
+    "top.gradient.aurora": {
+      "kind": "procedural"
+    },
+    "top.hoodie.blue": {
+      "kind": "procedural"
+    },
+    "top.hoodie.oat": {
+      "kind": "procedural"
+    },
+    "top.hoodie.pink": {
+      "kind": "procedural"
+    },
+    "top.hoodie.forest": {
+      "kind": "procedural"
+    },
     "bottom.pants.navy": {
       "kind": "procedural"
     },
@@ -2502,6 +2452,18 @@
       "kind": "procedural"
     },
     "bottom.pants.burgundy": {
+      "kind": "procedural"
+    },
+    "bottom.stripe.navy": {
+      "kind": "procedural"
+    },
+    "bottom.dot.berry": {
+      "kind": "procedural"
+    },
+    "bottom.plaid.khaki": {
+      "kind": "procedural"
+    },
+    "bottom.gradient.denim": {
       "kind": "procedural"
     },
     "head.cap.blue": {

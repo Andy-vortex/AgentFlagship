@@ -5,7 +5,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { zoneView, zoomRange } from '../../src/office3d/logic/cameraControl.ts';
 import { contrastRatio, hexToRgb, luminance, type Rgb } from '../../src/office3d/logic/contrast.ts';
-import { FURNITURE_MODELS } from '../../src/office3d/logic/furniture.ts';
+import { FURNITURE_MODELS, MADE_MODELS } from '../../src/office3d/logic/furniture.ts';
 import { blockedCells } from '../../src/office3d/logic/furnitureGrid.ts';
 import { SEAT_Y, planRoom } from '../../src/office3d/logic/layout.ts';
 import {
@@ -20,6 +20,7 @@ import {
   C, DESK_TOP as SCENE_DESK_TOP, WALL_T, chairParts, mergeParts, placeMatrix, roomInstances, shellParts,
   type Part,
 } from '../../src/office3d/scene/instancing.ts';
+import { madeGeometry } from '../../src/office3d/scene/madeFurniture.ts';
 import { roomPalette, shellMeshTint } from '../../src/office3d/scene/palette.ts';
 import {
   RUG_CORE_Y, RUG_EDGE, WING, WING_DARK_EXEMPT, WING_FLOORS, itemParts, rugCoreColor, rugEdgeColor,
@@ -505,10 +506,13 @@ test('budgets: geometry at L6 and at L0', () => {
     assert.ok(allowedBuckets.has(key), `unexpected solid part material bucket ${key}`);
   }
   const allowedModels = new Set(['plantSmall2', 'computerScreen', 'bear']);
+  const teddyGeo = madeGeometry(MADE_MODELS.teddy);
+  const teddyTris = teddyGeo.index ? teddyGeo.index.count / 3 : teddyGeo.getAttribute('position').count / 3;
+  teddyGeo.dispose();
   let pieceTris6 = 0;
   for (const piece of l6.pieces) {
     assert.ok(allowedModels.has(piece.model), `unexpected piece model ${piece.model}`);
-    const t = modelTris.get(`furniture/${piece.model}.glb`);
+    const t = piece.model === 'bear' ? teddyTris : modelTris.get(`furniture/${piece.model}.glb`);
     assert.ok(typeof t === 'number', `missing triangles for ${piece.model}`);
     pieceTris6 += t;
   }

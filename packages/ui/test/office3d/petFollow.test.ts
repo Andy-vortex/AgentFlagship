@@ -3,11 +3,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
+import { habitOf } from '../../src/office3d/logic/habits.ts';
 import { IDLE_SLOT_MS } from '../../src/office3d/logic/idle.ts';
-import { planOffice, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
+import { memberZoneOf } from '../../src/office3d/logic/members.ts';
+import { createOfficePlanner, planOffice, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
 import { petLovers, petLoversOverride } from '../../src/office3d/logic/petLovers.ts';
 import {
-  MAX_PETS, MAX_PETS_MOVING, onFloor, petAt, petFloor, petGoals, petHomes, petsMayMove, stepPets, strokesOfLovers,
+  MAX_PETS, MAX_PETS_MOVING, besidePerson, onFloor, petAt, petFloor, petGoals, petHomes, petsMayMove, petsOverride, stepPets, strokesOfLovers,
   type Pet, type PetGoal, type PetInput, type PetMotion, type PetPerson,
 } from '../../src/office3d/logic/pets.ts';
 
@@ -105,12 +108,12 @@ test('with nothing allowed to move nobody is followed: a pet is where it should 
 });
 
 test('pets walk only without reduced motion, in a view that is seen, with shadows on; the view asks just that', () => {
-  assert.equal(petsMayMove({ reducedMotion: false, visible: true, shadows: true }), true);
-  assert.equal(petsMayMove({ reducedMotion: true, visible: true, shadows: true }), false);
-  assert.equal(petsMayMove({ reducedMotion: false, visible: false, shadows: true }), false);
-  assert.equal(petsMayMove({ reducedMotion: false, visible: true, shadows: false }), false);
+  assert.equal(petsMayMove({ reducedMotion: false, visible: true, lively: true }), true);
+  assert.equal(petsMayMove({ reducedMotion: true, visible: true, lively: true }), false);
+  assert.equal(petsMayMove({ reducedMotion: false, visible: false, lively: true }), false);
+  assert.equal(petsMayMove({ reducedMotion: false, visible: true, lively: false }), false);
   const view = readFileSync(new URL('../../src/office3d/Office3DView.tsx', import.meta.url), 'utf8');
-  assert.match(view, /const petsMove = petsMayMove\(\{ reducedMotion, visible, shadows: quality\.shadowMapSize > 0 \}\);/);
+  assert.match(view, /const petsMove = petsMayMove\(\{ reducedMotion, visible, lively \}\);/);
   assert.match(view, /usePets\(layout\.plan, furniture\.rows, scenePeople, petsMove, petFriends\)/);
   assert.match(view, /still: !petsMove/);
 });
@@ -247,4 +250,96 @@ test('who that is comes from the habits; without them nobody is', () => {
   assert.deepEqual([...petLovers(['a', 'b', 'c'], new Map([['a', 'coffee'], ['b', 'pets'], ['gone', 'pets']]))], ['b']);
   assert.equal(petLoversOverride({}), null);
   assert.deepEqual([...petLoversOverride({ __AO_OFFICE3D_PET_LOVERS__: ['a', 3] })!], ['a']);
+});
+
+test('across 600 consecutive slots in PETS_AND_RAIN, goal.name never changes when every other field is identical', () => {
+  const members = demoTeam(12);
+  const planner = createOfficePlanner(memberZoneOf);
+  const layout = planner({ level: 0, facilities: new Set() }, members, new Map());
+  const people: PetPerson[] = [...layout.spots].map(([id, spot]) => ({ id, spot }));
+  const floor = petFloor(layout.plan);
+  const pets = petsOverride({ __AO_OFFICE3D_PETS__: ['orange-cat', 'corgi', 'shiba'] })!;
+  const homes = petHomes(layout.plan, floor, pets);
+  const habits = new Map(members.map(m => [m.id, habitOf(m.id, null)]));
+  const lovers = petLovers(members.map(m => m.id), habits);
+  assert.ok(lovers.size >= 2, `expected at least 2 pet lovers, got ${lovers.size}`);
+
+  const withoutName = (g: PetGoal) => {
+    const { name: _, ...rest } = g;
+    return rest;
+  };
+  const key = (goals: ReadonlyMap<string, PetGoal>) => JSON.stringify([...goals]);
+  const keyWithoutName = (goals: ReadonlyMap<string, PetGoal>) => JSON.stringify([...goals].map(([id, g]) => [id, withoutName(g)]));
+  const baseSlot = Math.floor(T0 / IDLE_SLOT_MS);
+  let prev = petGoals({ now: baseSlot * IDLE_SLOT_MS, plan: layout.plan, floor, homes, pets, people, lovers, enabled: true });
+  for (let s = baseSlot; s < baseSlot + 600; s++) {
+    const next = petGoals({ now: (s + 1) * IDLE_SLOT_MS, plan: layout.plan, floor, homes, pets, people, lovers, enabled: true });
+    for (const [id, g0] of prev) {
+      const g1 = next.get(id)!;
+      if (g0.name !== g1.name) {
+        assert.notEqual(
+          JSON.stringify(withoutName(g0)),
+          JSON.stringify(withoutName(g1)),
+          `slot ${s} -> ${s + 1}, pet ${id}: only name changed (${g0.name} -> ${g1.name})`,
+        );
+      }
+    }
+    if (key(prev) !== key(next)) {
+      assert.notEqual(keyWithoutName(prev), keyWithoutName(next), `slot ${s} -> ${s + 1}: goalsKey changed only because of name`);
+    }
+    prev = next;
+  }
+});
+
+test('when the landing spot beside the same person changes while lead stays the same, the pet walks to the new spot', () => {
+  const s = scene(3);
+  const person = s.people.find(p => p.spot.kind === 'lounge' && besidePerson(s.floor, p.spot, p.spot))!;
+  const pet: Pet[] = [{ id: 'p2', kind: 'shiba' }];
+  const lovers = new Set([person.id]);
+  const homes1 = petHomes(s.plan, s.floor, pet);
+  const g1 = petGoals(input(s, T0, { pets: pet, homes: homes1, lovers })).get('p2')!;
+  assert.equal(g1.why, 'follow');
+  assert.equal(g1.person, person.id);
+
+  // Another pet's basket now occupies g1's spot, so petGoals picks a different landing spot beside the same person with the same lead.
+  const homes2 = new Map([...homes1, ['blocker', { x: g1.x, z: g1.z, heading: 0 }]]);
+  const g2 = petGoals(input(s, T0, { pets: pet, homes: homes2, lovers })).get('p2')!;
+  assert.equal(g2.why, 'follow');
+  assert.equal(g2.person, g1.person);
+  assert.deepEqual(g2.lead, g1.lead);
+  assert.ok(far(g2, g1) > 0.25, `expected a distinct landing spot, got distance ${far(g2, g1)}`);
+
+  const motions = new Map<string, PetMotion>([['p2', petAt(g1)]]);
+  const m = motions.get('p2')!;
+  stepPets(pet, motions, new Map([['p2', g2]]), s.floor, 0.05);
+  assert.ok(m.way, 'pet starts walking when landing spot changes even if person and lead are unchanged');
+  for (let step = 0; step < 600 && m.way; step++) stepPets(pet, motions, new Map([['p2', g2]]), s.floor, 0.05);
+  assert.equal(m.way, null);
+  assert.ok(far(m, g2) < 0.05, `pet arrived at new landing spot (${far(m, g2)})`);
+});
+
+test('payday runs its lap only once even when the 45-second window crosses a 30-second turn boundary', () => {
+  const s = scene(3);
+  const pet: Pet[] = [{ id: 'p3', kind: 'corgi' }];
+  const startSlot = Math.floor(T0 / IDLE_SLOT_MS);
+  // Start at a slot where the next slot advances lastTurn for pet index 0 (n=1, period=2).
+  const slot0 = startSlot % 2 === 1 ? startSlot : startSlot + 1;
+  const t0 = slot0 * IDLE_SLOT_MS;
+  const goals0 = petGoals(input(s, t0, { pets: pet, paid: ['m0'] }));
+  const goals1 = petGoals(input(s, t0 + IDLE_SLOT_MS, { pets: pet, paid: ['m0'] }));
+  assert.equal(goals0.get('p3')!.why, 'payday');
+  assert.equal(goals1.get('p3')!.why, 'payday');
+
+  const motions = new Map([['p3', petAt({ ...petHomes(s.plan, s.floor, pet).get('p3')!, y: 0, act: 'lie', why: 'home', name: 'home:lie' })]]);
+  const m = motions.get('p3')!;
+  let laps = 0;
+  for (let step = 0; step < 900; step++) {
+    const now = t0 + step * 50;
+    const goals = now < t0 + IDLE_SLOT_MS ? goals0 : goals1;
+    const before = m.way;
+    stepPets(pet, motions, goals, s.floor, 0.05);
+    if (m.way && m.way !== before) laps++;
+  }
+  assert.equal(laps, 1, `expected 1 payday lap across slot boundary, got ${laps}`);
+  assert.deepEqual([m.act, m.way], ['sit', null]);
 });

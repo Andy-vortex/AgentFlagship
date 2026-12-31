@@ -2,7 +2,8 @@
 calls, only local requests. The first half is in verify-world-browser.py, and in one job the two came to 24 of its 30 minutes.
 
 SHOP_PARTS in world_shop_checks.py says which part is where, and the head of that file what each of them checks. Here: where
-the rest of a burst of clicks lands, the camera beside the shop, 「去看看」 with the shop spread out, and finding things in it.
+the rest of a burst of clicks lands, the camera beside the shop, 「去看看」 with the shop spread out, two buttons that send the
+camera somewhere one right after the other, and finding things in it.
 Usage: python3 scripts/verify-shop-browser.py OUT
 """
 import os, shutil, socket, subprocess, sys, tempfile
