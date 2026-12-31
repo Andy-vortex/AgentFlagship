@@ -30,7 +30,7 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['LOCAL_PROJECT_BUSY', 409, '这个文件夹正在导入或刷新，等它做完或先取消'], ['LOCAL_PROJECT_ASK_GONE', 409, '这个确认已经用过或过期了，请重新导入'],
   ['LOCAL_PROJECT_IN_USE', 409, '这个文件夹正在派工或规划，或者还有一轮任务没结束，或者程序正在整理保存的那一份。请等它结束或取消后再试，你的文件夹没有动过'],
   ['LOCAL_PROJECT_DELETE_FAILED', 409, '内部副本没有删干净，请再删一次'], ['LOCAL_FOLDER_IS_GIT', 409, '这个文件夹在一个 Git 仓库里，请按 Git 项目打开'],
-  ['GIT_MISSING', 409, '需要先安装 Git（2.31 或更新）才能导入本地文件夹'], ['INVALID_LOCAL_PROJECT', 400, '找不到这个文件夹'],
+  ['GIT_MISSING', 409, '需要先安装 Git（2.36 或更新）才能导入本地文件夹'], ['INVALID_LOCAL_PROJECT', 400, '找不到这个文件夹'],
   // The INVALID_* / MISSING_* family: the kernel's own sentence is the reason.
   ['INVALID_PROVIDER', 400, '服务商名称与 Base URL 不能为空'], ['MISSING_PATH', 400, '缺少文件路径参数 path'],
   ['INVALID_EXTERNAL_SOURCE_CONSENT', 400, '请说明是否同意'], ['INVALID_WORKSPACE_COMMAND_DECISION', 400, '请选择执行或不执行'],

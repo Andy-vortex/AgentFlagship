@@ -185,6 +185,40 @@ async fn a_click_writes_the_result_and_an_undo_takes_it_back() {
     f.finished().await;
 }
 
+// Forward-moving actions (publish, overwrite) are blocked when git is too old, missing or silent; cleanup (undo, end) is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn git_version_blocks_write_back_and_overwrite_but_allows_undo_and_end() {
+    let f = Fixture::new("l6-git").await;
+    let run = f.delivered(three).await;
+    let before = files(&f.user);
+    let before_contents = contents(&f.user);
+    for (git, said) in [
+        (Some("git version 2.35.9"), "这台电脑上的 Git 是 2.35.9，版本太旧，至少要 2.36。"),
+        (None, "这台电脑上没有找到 Git"),
+        (Some("no tools"), "没有问到这台电脑上 Git 的版本（它回答的是：no tools）"),
+    ] {
+        let _other = crate::git_version::pretend::git(&f.state.data_dir, git);
+        for action in ["publish", "overwrite"] {
+            let req =
+                json!({ "action": action, "revision": run["revision"], "expectedSha": run["candidateSha"], "idempotencyKey": action });
+            let refused = recovery_ops::confirm(&f.state, &f.session, RUN, &req).await.unwrap_err();
+            assert_eq!((refused.status.as_u16(), refused.code), (409, Some("RECOVERY_CONFLICT")), "{action}: {refused:?}");
+            assert!(refused.message.starts_with(said), "{action}: {}", refused.message);
+        }
+        assert!(files(&f.user) == before && f.run(RUN).await.unwrap() == run, "{said}: something changed");
+    }
+
+    // Write back with real git, then undo while git version is unknown: cleanup must not be blocked.
+    f.click("publish").await.unwrap();
+    assert_ne!(contents(&f.user), before_contents);
+    {
+        let _unknown = crate::git_version::pretend::git(&f.state.data_dir, Some("no tools"));
+        f.undo().await.unwrap();
+    }
+    assert_eq!(contents(&f.user), before_contents);
+    f.finished().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_the_user_changed_too_stops_the_whole_write_back() {
     let f = Fixture::new("l6-conflict").await;

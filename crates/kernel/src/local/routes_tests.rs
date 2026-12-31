@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::time::Duration;
 use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
@@ -292,7 +293,7 @@ async fn a_silent_git_is_not_a_missing_one() {
             "GIT_NOT_RESPONDING",
             "没能确认 git 在不在（读不了文件夹 /shut），这次没有开始，你的文件夹没有改动，请再试一次",
         ),
-        (End::NotFound, "missing", "GIT_MISSING", "需要先安装 Git（2.31 或更新）才能导入或刷新本地文件夹"),
+        (End::NotFound, "missing", "GIT_MISSING", "需要先安装 Git（2.36 或更新）才能导入或刷新本地文件夹"),
     ];
     for (end, state, error, told) in cases {
         let (here, limit) = (in_dir(&w.data, &["--version"]), std::sync::Arc::new(std::sync::Mutex::new(None)));
@@ -328,16 +329,66 @@ async fn a_silent_git_is_not_a_missing_one() {
 // Too old is neither missing nor silent.
 #[test]
 fn a_git_that_is_too_old_is_told_with_its_version() {
-    let (version, enough) = git_version("2.17.1").unwrap();
+    let (version, enough) = git_version::parse_version("2.17.1").unwrap();
     assert!(!enough);
-    let looked = shown(installed("2.17.1"));
+    let looked = shown(git_version::judge_version("2.17.1"));
     assert_eq!(looked, ("tooOld", Some("2.17.1".to_string()), None), "the client tells how to update by this");
     let refused = usable(Installed::TooOld(version)).unwrap_err();
     assert_eq!(refused.code, Some("GIT_MISSING"));
-    for part in ["2.17.1", "太旧", "更新到 2.31"] {
+    for part in ["2.17.1", "太旧", "更新到 2.36"] {
         assert!(refused.message.contains(part), "{part}: {}", refused.message);
     }
     assert!(!refused.message.contains("安装"), "{}", refused.message);
+}
+
+#[tokio::test]
+async fn a_git_that_is_too_old_missing_or_silent_blocks_create_refresh_and_answer() {
+    use crate::git_version::pretend;
+    let mut w = world("git-blocks").await;
+    let new = util::test_dir("local-routes-git-new");
+    put(&new, "a.txt", b"a");
+    let big = util::test_dir("local-routes-git-big");
+    put(&big, "a.txt", b"a");
+    put(&big, "b.txt", b"b");
+    limit(&big, 1, 5);
+    let asked = w.import(&big, json!({})).await;
+    assert_eq!(asked["status"], "NEEDS_APPROVAL");
+    let yes = json!({ "askId": asked["ask"]["id"], "accepted": true, "textHash": HASH });
+    let listed = w.send("GET", "/api/local-projects", Value::Null).await;
+    for (git, state, code_want, version, words) in [
+        (
+            Some("git version 2.35.9.windows.1"),
+            "tooOld",
+            "GIT_MISSING",
+            json!("2.35.9.windows.1"),
+            "这台电脑上的 Git 是 2.35.9.windows.1，太旧了，需要先更新到 2.36",
+        ),
+        (None, "missing", "GIT_MISSING", Value::Null, "需要先安装 Git（2.36 或更新）"),
+        (Some("no tools"), "noAnswer", "GIT_NOT_RESPONDING", Value::Null, "git 报告了错误（no tools），这次没有开始"),
+    ] {
+        let _other = pretend::git(&w.data, git);
+        let (status, seen) = w.send("POST", "/api/local-projects/inspect", json!({ "path": new.to_string_lossy() })).await;
+        assert_eq!((status, &seen["gitState"], &seen["gitAvailable"], &seen["gitVersion"]), (200, &json!(state), &json!(false), &version));
+        for refused in [
+            w.create(&new, json!({})).await,
+            w.send("POST", &url(&asked, "/refresh"), Value::Null).await,
+            w.send("POST", &url(&asked, "/answer"), yes.clone()).await,
+        ] {
+            assert_eq!(code(&refused), (409, code_want), "{refused:?}");
+            assert!(refused.1["error"].as_str().unwrap().starts_with(words), "{refused:?}");
+        }
+        assert_eq!(w.send("GET", "/api/local-projects", Value::Null).await, listed, "{words}");
+    }
+    assert_eq!(w.send("POST", &url(&asked, "/answer"), yes).await.0, 202, "the question was used up");
+    assert_eq!(w.settled(asked["id"].as_str().unwrap()).await["status"], "READY");
+    // Read-only and cleanup routes keep working when git cannot be asked.
+    {
+        let _unknown = pretend::git(&w.data, Some("no tools"));
+        assert_eq!(w.send("GET", &url(&asked, ""), Value::Null).await.0, 200);
+        assert_eq!(w.send("PATCH", &url(&asked, ""), json!({ "ignore": [] })).await.0, 200);
+        assert_eq!(w.send("POST", &url(&asked, "/cancel"), Value::Null).await.0, 200);
+        assert_eq!(w.remove(&asked).await.0, 200);
+    }
 }
 
 // R2
@@ -970,12 +1021,6 @@ async fn cloud_and_unreadable_files_have_lists_of_their_own() {
 #[test]
 fn small_rules() {
     use crate::local::rules::include_rule;
-    assert_eq!(git_version("2.47.0.windows.1"), Some(("2.47.0.windows.1".into(), true)));
-    assert_eq!(git_version("2.31"), Some(("2.31".into(), true)));
-    assert_eq!(git_version("2.30.9 (Apple Git-1)"), Some(("2.30.9".into(), false)));
-    assert_eq!(git_version("3.0.0"), Some(("3.0.0".into(), true)));
-    assert_eq!((git_version(""), git_version("xcode-select: note")), (None, None));
-
     assert_eq!(include_rule("a b/[x]*.txt"), r"!/a\ b/\[x\]\*.txt");
 
     let stored = json!({ "singleFileBytes": 7, "include": ["a"], "other": 1 });

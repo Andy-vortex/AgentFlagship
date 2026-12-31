@@ -117,6 +117,7 @@ async fn start(
     let files = intent::file_paths(&directive.clean_content);
     let task = |spec: &str| json!({"id": "direct", "agentId": target, "title": title, "executionSpec": spec, "targetFiles": files});
     let way = Way::Mention;
+    crate::git_version::need(&state.data_dir).await?;
     // Before anything of the session or of the member is touched.
     let (st, sup, member, asked) = (state.clone(), supervisor.clone(), target.clone(), task(&directive.clean_content));
     if let Err(refused) = state.db.call(move |conn| given::check(&st, conn, &sup, &member, &asked, way)).await {

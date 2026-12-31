@@ -190,6 +190,10 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     if state.orchestrator.shutting_down() || !visible(state, &run) || run["workspaceKey"] != session["workspacePath"] {
         return Err(conflict("当前会话没有可操作的恢复记录"));
     }
+    // To give a run up needs nothing of git.
+    if !matches!(s(&request, "action"), "end" | "dismiss") {
+        crate::git_version::need(&state.data_dir).await.map_err(conflict)?;
+    }
     // Before git is asked: it would only find no repository there.
     if !matches!(s(&request, "action"), "end" | "dismiss")
         && let Some(why) = stopped_removal(state, &run).await

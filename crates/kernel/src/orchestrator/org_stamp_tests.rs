@@ -14,8 +14,10 @@ use super::dispatch::{DispatchOptions, dispatch};
 use super::local_run_tests::{Fixture, git_repo};
 use super::managed::{self, SlotGuard};
 use super::plan_json::Draft;
-use super::plans::{Proposal, Routing, propose};
-use super::{approve, delivery, finish, intent, mention, plugins, recovery, recovery_ops, runs, store, teams};
+use super::plans::{Proposal, Routing, UserRequest, propose};
+use super::recovery_matrix_tests::last_look::{DRAFT_IN_CANDIDATE, DRAFT_IN_PROJECT};
+use super::{approve, chat, delivery, finish, intent, mention, plan_revise, plugins, recovery, recovery_ops, runs, shown, store, teams};
+use crate::git_version::pretend;
 use crate::mcp::tools;
 use crate::org;
 use crate::repo;
@@ -858,5 +860,182 @@ async fn a_member_who_may_not_take_over_is_not_offered() {
     let nobody = super::shown::reassign(&run, "direct", "qwen", &[]);
     assert_eq!(click(json!(nobody), "k2").await.code, Some("ORG_ASSIGNMENT_REFUSED"));
     assert_eq!(s.stored(&id).await["lockedAgentIds"]["direct"], "kimi");
+    s.f.end().await;
+}
+
+// While the run works, its recovery card looks at neither folder: the look before the task is given away is
+// the only one. Afterwards nothing is kept of the click, so the same one is good once the draft is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_is_not_given_away_over_a_draft() {
+    let s = Started::new("stamp-draft").await;
+    let id = misnamed(&s).await;
+    s.f.state.cli_store.write().unwrap().iter_mut().filter(|c| c["id"] == "kimi").for_each(|c| c["installed"] = json!(false));
+    let run = s.stored(&id).await;
+    let sid = s.f.session.clone();
+    let session = s.f.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+    let seen = recovery::previews(&s.f.state, &session, std::slice::from_ref(&run)).await.unwrap();
+    let digest = seen[0]["suggestion"]["alternatives"].as_array().unwrap().iter().find(|a| a["id"] == "qwen").unwrap()["shown"].clone();
+    let request = json!({ "action": "reassign", "taskId": "direct", "agentId": "qwen", "shown": digest, "revision": run["revision"],
+        "expectedSha": run["candidateSha"], "idempotencyKey": "k-draft" });
+    let candidate = std::path::PathBuf::from(run["candidatePath"].as_str().unwrap());
+    let thread = run["taskThreads"]["direct"].as_str().unwrap().to_string();
+    let live = s.f.state.orchestrator.registry().run(&id).unwrap().0;
+    let locks = live.lock().await.locks.clone();
+    assert_eq!(locks["direct"], "kimi");
+    let as_it_was = managed::get_thread(&s.f.state, &thread).await.unwrap();
+    for (folder, why) in [(s.repo.to_path_buf(), DRAFT_IN_PROJECT), (candidate, DRAFT_IN_CANDIDATE)] {
+        std::fs::write(folder.join("draft.txt"), "mine\n").unwrap();
+        let answer = recovery_ops::confirm(&s.f.state, &s.f.session, &id, &request).await;
+        assert!(answer.is_err(), "given away over a draft: {answer:?}");
+        let refused = answer.unwrap_err();
+        assert_eq!((refused.status.as_u16(), refused.code, refused.message.as_str()), (409, Some("RECOVERY_CONFLICT"), why));
+        assert_eq!(s.stored(&id).await, run, "{why}");
+        assert_eq!(live.lock().await.locks, locks, "{why}");
+        assert_eq!(managed::get_thread(&s.f.state, &thread).await.unwrap(), as_it_was, "{why}");
+        std::fs::remove_file(folder.join("draft.txt")).unwrap();
+    }
+    let given = recovery_ops::confirm(&s.f.state, &s.f.session, &id, &request).await.unwrap();
+    assert_eq!((&given["duplicate"], &live.lock().await.locks["direct"]), (&json!(false), &json!("qwen")));
+    s.f.end().await;
+}
+
+// Every forward-moving entry refuses when git is too old, missing or silent, leaving approvals, cards, sessions and
+// disk untouched; cleanup and read-only entries keep working when git cannot be asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_run_starts_with_an_old_git() {
+    let s = Started::new("stamp-git").await;
+    let (state, session) = (s.f.state.clone(), s.f.session.clone());
+    let folder = state.data_dir.clone();
+    let runs_count = async || {
+        let read = "SELECT COUNT(*) FROM app_settings WHERE key LIKE 'orchestration_run:%'";
+        state.db.call(move |conn| Ok(conn.query_row(read, [], |r| r.get::<_, i64>(0))?)).await.unwrap()
+    };
+    s.card(three()).await;
+    let card = s.f.plan("p").await;
+    let session_before = s.session().await;
+    let cases = [
+        (Some("git version 2.35.9"), "这台电脑上的 Git 是 2.35.9，版本太旧，至少要 2.36。请到 https://git-scm.com/downloads 升级"),
+        (None, "这台电脑上没有找到 Git"),
+        (Some("no tools"), "没有问到这台电脑上 Git 的版本（它回答的是：no tools）"),
+    ];
+    for (git, words) in cases {
+        let _other = pretend::git(&folder, git);
+        // 1. approve
+        let refused = s.approve(json!({})).await.expect_err("approved");
+        assert!(refused.starts_with(words), "approve: {refused}");
+        // 2. dispatch
+        let options = DispatchOptions { run_id: "run_x".into(), ..DispatchOptions::default() };
+        let refused = dispatch(&state, &session, &three(), "改说明", options).await.expect_err("dispatched");
+        assert!(refused.starts_with(words), "dispatch: {refused}");
+        // 3. @ mention
+        let req_m = intent::Request {
+            content: "改说明",
+            skill_name: None,
+            target_agent_id: Some("kimi"),
+            thinking_mode: None,
+            disable_prerequisites: true,
+            attachment_count: 0,
+        };
+        let directive = intent::parse(&req_m, &state.agents(None).await.unwrap());
+        let assessment = Assessment { level: Level::Low, score: 1, mode: "auto".into(), reasons: vec![] };
+        let mut mention_events = state.hub.tap_for_test();
+        let refused = mention::dispatch(&state, &session_before, &directive, &assessment, vec![], "m_dir").await.expect_err("mentioned");
+        assert!(refused.starts_with(words), "mention: {refused}");
+        let session_updates: Vec<Value> =
+            std::iter::from_fn(|| mention_events.try_recv().ok()).filter(|e| e["type"] == "SESSION_UPDATED").collect();
+        assert!(session_updates.is_empty(), "mention touched session status before checking git: {session_updates:?}");
+        // 4. planning (chat::orchestrate)
+        let req = UserRequest { content: "帮我规划".into(), ..Default::default() };
+        let refused = chat::orchestrate(&state, &session, req, vec![], "m_plan").await.expect_err("planned");
+        assert!(refused.starts_with(words), "plan: {refused}");
+        // 5. revise plan
+        let rev = plan_revise::CardRequest { plan_id: "p".into(), message_id: Some("msg_p".into()), text: Some("改一下".into()) };
+        let refused = plan_revise::revise(&state, &session, rev).await.expect_err("revised");
+        assert!(refused.message.starts_with(words), "revise: {}", refused.message);
+        // Nothing changed.
+        assert_eq!((s.f.plan("p").await, runs_count().await), (card.clone(), 0), "{words}");
+        assert_eq!(s.session().await["planStatus"], session_before["planStatus"], "{words}");
+        assert!(state.orchestrator.registry().all().is_empty(), "{words}");
+    }
+
+    // Read-only plan card & dispatch/team previews keep working when git cannot be asked.
+    {
+        let _unknown = pretend::git(&folder, Some("no tools"));
+        let digest = shown::plan_card(&state, &session, "p", Some("msg_p"), &json!({})).await.unwrap();
+        assert!(digest["digest"].as_str().is_some_and(|s| !s.is_empty()), "{digest}");
+        let ctx = teams::context(&state, &session, "p").await.unwrap();
+        assert!(ctx.dispatch["hints"].is_array());
+    }
+
+    // 6. MCP dispatch_worker & 7. auto-start propose (requirePlanApproval = false).
+    s.unasked().await;
+    for (git, words) in cases {
+        let _other = pretend::git(&folder, git);
+        let args = json!({ "agent_id": "kimi", "task_title": "改 a", "execution_spec": "改 a/a.txt", "target_files": ["a/a.txt"] });
+        let refused = tools::dispatch_worker(&state, &args, &session).await.expect_err("mcp dispatched");
+        assert!(refused.message.starts_with(words), "mcp: {}", refused.message);
+        let mut events = state.hub.tap_for_test();
+        propose(&state, s.proposal()).await.unwrap();
+        assert_eq!((runs_count().await, state.orchestrator.registry().all().len()), (0, 0), "propose: {words}");
+        let told: Vec<Value> = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e["type"] == "ERROR").collect();
+        assert!(told.len() == 1 && told[0]["message"].as_str().unwrap().starts_with(words), "propose: {told:?}");
+    }
+
+    // 8. held scheduled turn click ("现在开始") stays PENDING when git cannot be used.
+    let held_card = json!({
+        "planId": "held_1", "status": "PENDING", "originMessageId": "m_origin", "originalGoal": "查一下",
+        "attachmentIds": [], "planMarkdown": "等待开始", "proposedTasks": [], "revisionCount": 0, "feedbackHistory": [],
+        "heldTurn": { "reason": "supervisor_not_read_only", "trigger": "scheduled", "supervisorId": "claude", "supervisorName": "claude" }
+    });
+    s.f.card("held_1", held_card).await;
+    for (git, words) in cases {
+        let _other = pretend::git(&folder, git);
+        let req = json!({ "planId": "held_1", "messageId": "msg_held_1", "revisionCount": 0 });
+        let refused = approve::approve(&state, &session, &req).await.expect_err("held turn started");
+        assert!(refused.message.starts_with(words), "held_turn: {}", refused.message);
+        assert_eq!(s.f.plan("held_1").await["status"], "PENDING", "{words}");
+    }
+    // Cancelling a pending card is cleanup and must not be blocked when git cannot be asked.
+    {
+        let _unknown = pretend::git(&folder, Some("no tools"));
+        let cancel_req = plan_revise::CardRequest { plan_id: "held_1".into(), message_id: Some("msg_held_1".into()), text: None };
+        plan_revise::cancel(&state, &session, cancel_req).await.unwrap();
+        assert_eq!(s.f.plan("held_1").await["status"], "CANCELLED");
+    }
+
+    // Real git starts the approved run; then after restart, recovery card still renders with "end" while forward actions are refused.
+    s.approve(json!({})).await.unwrap();
+    assert_eq!(runs_count().await, 1);
+    s.restart("run_p").await;
+    let run = s.stored("run_p").await;
+    for (git, words) in cases {
+        let _other = pretend::git(&folder, git);
+        let shown_rec = recovery::inspect(&state, &run, &[], false).await.map_err(|e| e.message).unwrap().preview;
+        assert!(shown_rec["reason"].as_str().unwrap().contains(words), "inspect: {shown_rec}");
+        assert_eq!(shown_rec["actions"], json!(["end"]), "inspect keeps end: {shown_rec}");
+        for action in ["resume", "prepare", "reassign"] {
+            let ask = if action == "reassign" {
+                json!({
+                    "action": action, "taskId": "a", "agentId": "kimi", "revision": run["revision"],
+                    "expectedSha": run["candidateSha"], "idempotencyKey": action
+                })
+            } else {
+                json!({
+                    "action": action, "revision": run["revision"],
+                    "expectedSha": run["candidateSha"], "idempotencyKey": action
+                })
+            };
+            let refused = recovery_ops::confirm(&state, &session, "run_p", &ask).await.expect_err("confirmed");
+            assert_eq!((refused.status.as_u16(), refused.code), (409, Some("RECOVERY_CONFLICT")), "{action}");
+            assert!(refused.message.starts_with(words), "{action}: {}", refused.message);
+        }
+        assert_eq!(s.stored("run_p").await, run, "{words}");
+    }
+    // Cleanup ("end") works even when git cannot be asked.
+    {
+        let _unknown = pretend::git(&folder, Some("no tools"));
+        let end = json!({ "action": "end", "revision": run["revision"], "expectedSha": run["candidateSha"], "idempotencyKey": "end" });
+        recovery_ops::confirm(&state, &session, "run_p", &end).await.unwrap();
+    }
     s.f.end().await;
 }

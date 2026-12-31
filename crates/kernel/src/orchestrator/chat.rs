@@ -136,6 +136,7 @@ async fn plan_directive(
     let session_id = str_of(session, "id");
     // Before the supervisor answers himself or plans (P1).
     super::plan_gate::may_begin(state, &session_id, supervisor, &agents).await?;
+    crate::git_version::need(&state.data_dir).await?;
     let planning = super::planning::UnderWay::begin(state, &session_id);
     let done = answer_or_plan(state, session, supervisor, agents, directive, attachments, turn).await;
     planning.over().await;
