@@ -253,7 +253,7 @@ export const DispatchLogsTab: React.FC = () => {
                 : 'text-ao-muted hover:text-ao-primary'
             }`}
           >
-            全部会话
+            全部对话
           </button>
           <button
             type="button"
@@ -265,7 +265,7 @@ export const DispatchLogsTab: React.FC = () => {
                 : 'text-ao-muted hover:text-ao-primary'
             }`}
           >
-            当前会话
+            当前对话
           </button>
         </div>
 
@@ -300,7 +300,7 @@ export const DispatchLogsTab: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索任务标题、执行成员、模型或 Prompt 内容…"
+            placeholder="搜索任务标题、执行成员、模型或指令内容…"
             className="w-full h-6 pl-6 pr-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption text-ao-primary placeholder:text-ao-muted"
           />
         </div>
@@ -316,8 +316,8 @@ export const DispatchLogsTab: React.FC = () => {
           </div>
           <div className="text-ao-caption text-ao-muted">
             {logs.length === 0
-              ? '在群聊中由主控拆解派发任务或 @指定成员执行后，这里将持久化记录每次下发的完整 Prompt。'
-              : '可尝试切换「全部会话 / 全部类型」或清空搜索关键词。'}
+              ? '在对话中由主控拆解派发任务或 @指定成员执行后，这里将持久化记录每次下发的完整指令。'
+              : '可尝试切换「全部对话 / 全部类型」或清空搜索关键词。'}
           </div>
         </div>
       ) : (
@@ -387,7 +387,7 @@ export const DispatchLogsTab: React.FC = () => {
 
                     {log.systemPrompt && (
                       <div>
-                        <div className="text-ao-caption text-ao-muted mb-1">System Prompt</div>
+                        <div className="text-ao-caption text-ao-muted mb-1">系统指令</div>
                         <pre className="p-2 rounded-md bg-ao-canvas border border-ao-hairline font-mono-tabular text-ao-secondary whitespace-pre-wrap break-words max-h-[160px] overflow-y-auto">
                           {log.systemPrompt}
                         </pre>
@@ -397,7 +397,7 @@ export const DispatchLogsTab: React.FC = () => {
                     <div>
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <span className="text-ao-caption text-ao-muted">
-                          实际下发给 {log.workerAgentName} 的完整 Prompt
+                          实际下发给 {log.workerAgentName} 的完整指令
                         </span>
                         <button
                           type="button"
@@ -412,7 +412,7 @@ export const DispatchLogsTab: React.FC = () => {
                           ) : (
                             <>
                               <Copy className="w-2.5 h-2.5" />
-                              <span>复制 Prompt</span>
+                              <span>复制指令</span>
                             </>
                           )}
                         </button>

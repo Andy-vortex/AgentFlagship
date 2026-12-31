@@ -157,7 +157,7 @@ export const AttachmentPreviewModal: React.FC = () => {
                 />
               ) : loadingText ? (
                 <div className="text-ao-body text-ao-muted font-mono-tabular py-11">
-                  正在读取文档内容...
+                  正在读取文档内容…
                 </div>
               ) : (
                 <pre className="w-full h-full max-h-[65vh] overflow-auto text-ao-body leading-relaxed text-ao-secondary font-mono-tabular whitespace-pre-wrap break-words bg-ao-surface p-4 rounded-md border border-ao-hairline">

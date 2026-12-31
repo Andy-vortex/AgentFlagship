@@ -411,7 +411,7 @@ export const LocalRelaysTab: React.FC = () => {
                           type="text"
                           value={modelQuery}
                           onChange={(e) => setModelQuery(e.target.value)}
-                          placeholder="搜索模型名..."
+                          placeholder="搜索模型名…"
                           className="h-6 pl-5 pr-2 w-40 rounded-md bg-ao-surface border border-ao-hairline text-ao-caption text-ao-primary outline-none focus:border-sky-500/50"
                         />
                       </div>

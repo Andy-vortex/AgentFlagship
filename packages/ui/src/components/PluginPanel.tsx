@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PluginCatalog, PluginInfo } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { describeFailure } from '../api/errors';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { pluginEvent } from '../store/useEnabledSkills';
 import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
@@ -21,7 +22,10 @@ export function PluginPanel({sessionId}:{sessionId:string}) {
   const refresh=useCallback(async()=>{
     setBusy(true);setError('');setPending(undefined);setNotTaken(null);
     try {setCatalog(await apiClient.plugins(sessionId));}
-    catch(e){setError(e instanceof Error?e.message:'读取插件失败');}
+    catch(e){
+      const f = describeFailure('loadPlugins', e);
+      setError(f.unsure ? f.headline.replace('失败：', '没有等到结果：') : f.headline);
+    }
     finally {setBusy(false);}
   },[sessionId]);
   useEffect(()=>{void refresh();},[refresh]);
@@ -37,7 +41,10 @@ export function PluginPanel({sessionId}:{sessionId:string}) {
     try {
       const next=await apiClient.changePlugin(sessionId,{id:p.id,enabled:!p.enabled,revision:p.revision,confirmed:!p.enabled});
       setCatalog(next);window.dispatchEvent(new Event(pluginEvent));
-    } catch (e) {setError(e instanceof Error?e.message:'未更新权限，请刷新后核对');}
+    } catch (e) {
+      const f = describeFailure('updatePlugin', e);
+      setError(f.unsure ? `${f.headline.replace('失败：', '没有等到结果：')}（不确定有没有生效，请刷新后核对）` : f.headline);
+    }
     finally {setBusy(false);setPending(undefined);}
   }
   const confirmGrant=(p:PluginInfo,waited:boolean)=>{

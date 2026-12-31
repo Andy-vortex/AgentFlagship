@@ -190,8 +190,8 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
         <button
           type="button"
           data-testid={`node-action-diff-${thread.id}`}
-          aria-label="查看 Diff"
-          title="查看 Diff"
+          aria-label="查看代码改动"
+          title="查看代码改动"
           onClick={(e) => {
             e.stopPropagation();
             selectThread(thread.id, true, true, 'receipt');
@@ -199,7 +199,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           className="h-6 px-1 rounded-md hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center gap-1 text-ao-caption transition-colors cursor-pointer"
         >
           <FileDiff className="w-2.5 h-2.5 text-ao-muted" />
-          <span>Diff</span>
+          <span>改动</span>
         </button>
 
         <button
@@ -300,7 +300,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
             type="button"
             data-testid={`node-exit-confirmation-${thread.id}`}
             data-exit-state={exitView.state}
-            aria-label={`${exitView.shortLabel}，查看监视栏详情`}
+            aria-label={`${exitView.shortLabel}，查看过程详情`}
             onClick={(e) => {
               e.stopPropagation();
               selectThread(thread.id, true, true);

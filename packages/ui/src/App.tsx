@@ -36,7 +36,7 @@ import { useWorldSync } from './world/hooks';
 import { useLocalFolders } from './localFolder';
 import { LocalFolderDialog } from './components/LocalFolderDialog';
 
-const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
+const InspectorPane = deferredPanel('过程', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
 const SettingsModal = deferredPanel('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
 
 // Keep the settings shell mounted after first use so its exit animation and state survive.
