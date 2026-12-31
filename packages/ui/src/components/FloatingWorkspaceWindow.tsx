@@ -258,8 +258,8 @@ const StageViewSwitcher: React.FC = () => {
             onClick={() => tabs.select(tab.key)}
             className={`relative px-2 h-full rounded text-ao-caption font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap border ${
               active
-                ? 'bg-ao-elevated border-ao-hairline text-ao-primary'
-                : 'border-transparent text-ao-muted hover:text-ao-secondary'
+                ? 'bg-ao-elevated border-ao-strong text-ao-primary'
+                : 'border-transparent text-ao-secondary hover:text-ao-primary'
             }`}
           >
             <Icon className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
@@ -384,10 +384,11 @@ export const DockedWorkspacePanel: React.FC = () => {
           </span>
           {activeBadge && (
             <span
+              data-testid="docked-active-badge"
               className={`px-1 py-0.5 rounded-full border text-ao-caption font-mono-tabular shrink-0 ${
                 activeBadge.live
-                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
-                  : 'bg-ao-canvas border-ao-hairline text-ao-secondary'
+                  ? 'bg-ao-canvas border-[var(--ao-diff-added)] text-[var(--ao-diff-added)]'
+                  : 'bg-ao-canvas border-ao-strong text-ao-secondary'
               }`}
             >
               {activeBadge.text}
@@ -606,10 +607,11 @@ export const FloatingWorkspaceWindow: React.FC = () => {
             </span>
             {activeBadge && (
               <span
+                data-testid="float-active-badge"
                 className={`px-1 py-0.5 rounded-full border text-ao-caption font-mono-tabular shrink-0 ${
                   activeBadge.live
-                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
-                    : 'bg-ao-canvas border-ao-hairline text-ao-secondary'
+                    ? 'bg-ao-canvas border-[var(--ao-diff-added)] text-[var(--ao-diff-added)]'
+                    : 'bg-ao-canvas border-ao-strong text-ao-secondary'
                 }`}
               >
                 {activeBadge.text}
