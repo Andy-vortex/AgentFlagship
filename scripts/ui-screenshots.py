@@ -3052,6 +3052,194 @@ def scene_executive_desk(s):
 
 failed = False
 kernels, world, pages, worlds = [], None, [], []
+def scene_swsel_chosen(s):
+    """SWSEL: every chosen toggle/radio/tab in office3d has a measurable checkmark shape (::before), none on unselected
+    siblings, no height growth or text clipping, and >= 3:1 contrast in both light and dark themes at 1440 and 1024."""
+    MEASURE_JS = """(els) => {
+      const parseRgba = (str) => {
+        const m = String(str || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+        if (!m) return [0, 0, 0, 0];
+        return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+      };
+      const over = (fg, bg) => {
+        const a = fg[3];
+        return [
+          Math.round(fg[0] * a + bg[0] * (1 - a)),
+          Math.round(fg[1] * a + bg[1] * (1 - a)),
+          Math.round(fg[2] * a + bg[2] * (1 - a)),
+          1,
+        ];
+      };
+      const lum = ([r, g, b]) => {
+        const c = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+        return 0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b);
+      };
+      const ratio = (a, b) => {
+        const la = lum(a), lb = lum(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+      };
+      const effectiveBg = (el) => {
+        const chain = [];
+        for (let cur = el; cur; cur = cur.parentElement) {
+          const rgba = parseRgba(getComputedStyle(cur).backgroundColor);
+          if (rgba[3] > 0) chain.push(rgba);
+          if (rgba[3] >= 0.999) break;
+        }
+        let acc = [255, 255, 255, 1];
+        for (let i = chain.length - 1; i >= 0; i--) acc = over(chain[i], acc);
+        return acc;
+      };
+      return els.map((el) => {
+        const cs = getComputedStyle(el);
+        const bef = getComputedStyle(el, '::before');
+        const r = el.getBoundingClientRect();
+        const chosen = el.getAttribute('aria-pressed') === 'true'
+          || el.getAttribute('aria-checked') === 'true'
+          || el.getAttribute('aria-selected') === 'true';
+        const bg = effectiveBg(el);
+        const fg = over(parseRgba(bef.borderRightColor), bg);
+        return {
+          text: (el.textContent || '').trim(),
+          chosen,
+          content: bef.content,
+          bw: parseFloat(bef.width) || 0,
+          bh: parseFloat(bef.height) || 0,
+          h: Math.round(r.height * 10) / 10,
+          w: Math.round(r.width * 10) / 10,
+          scrollW: el.scrollWidth,
+          clientW: el.clientWidth,
+          contrast: Math.round(ratio(fg, bg) * 100) / 100,
+          whiteSpace: cs.whiteSpace,
+        };
+      });
+    }"""
+
+    def check_group(locator, label, max_height=30.0):
+        rows = locator.evaluate_all(MEASURE_JS)
+        assert rows, f'{label}: no buttons found'
+        chosen_rows = [r for r in rows if r['chosen']]
+        other_rows = [r for r in rows if not r['chosen']]
+        assert chosen_rows, f'{label}: expected at least one chosen button, got {rows}'
+        assert other_rows, f'{label}: expected at least one unselected button, got {rows}'
+        base_h = max(r['h'] for r in other_rows)
+        for r in chosen_rows:
+            assert r['content'] not in ('none', 'normal', ''), f"{label} ({r['text']}): missing ::before content ({r})"
+            assert r['bw'] > 0 and r['bh'] > 0, f"{label} ({r['text']}): ::before has zero size ({r})"
+            assert r['h'] <= base_h + 0.5 and r['h'] <= max_height, f"{label} ({r['text']}): height grew {r['h']} vs {base_h} ({r})"
+            assert r['scrollW'] <= r['clientW'] + 1, f"{label} ({r['text']}): text clipped scrollW={r['scrollW']} clientW={r['clientW']}"
+            assert r['contrast'] >= 3.0, f"{label} ({r['text']}): contrast {r['contrast']} < 3.0"
+        for r in other_rows:
+            assert r['content'] in ('none', 'normal'), f"{label} ({r['text']}): unselected button unexpectedly has ::before ({r})"
+        return chosen_rows
+
+    def shot_triplet(scene, name):
+        s.set_theme('light')
+        s.shot(scene, f'{name}-light-1440')
+        s.set_theme('dark')
+        s.shot(scene, f'{name}-dark-1440')
+        grey = s.page.add_style_tag(content='html { filter: grayscale(1); }')
+        s.page.wait_for_timeout(150)
+        s.shot(scene, f'{name}-dark-gray-1440')
+        grey.evaluate('e => e.remove()')
+        s.size(1024, 768)
+        s.shot(scene, f'{name}-dark-1024')
+        s.size(1440, 900)
+        s.set_theme('light')
+
+    def body(scene):
+        # Fund treasury so we can buy the longest-named decor items (floor & wall).
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-swsel', 'salaries': [
+            {'taskId': f'swsel-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '核对接口', 'sessionId': 'session-swsel'}
+            for n in range(120)]})
+        catalog = s.world.call('GET', '/api/world/catalog')['items']
+        buyable = lambda slot: [i for i in catalog if i.get('category') == 'decor' and i.get('decorSlot') == slot
+                                and not i.get('retired') and not i.get('reward') and not i.get('availability') and not i.get('requires')]
+        longest_floor = max(buyable('floor'), key=lambda i: len(i['name']))
+        longest_wall = max(buyable('wall'), key=lambda i: len(i['name']))
+        for idx, item in enumerate((longest_floor, longest_wall)):
+            bought = s.world.call('POST', '/api/world/purchases', {'itemId': item['id'], 'payer': {'kind': 'treasury'}, 'requestId': f'swsel_decor_{idx}_{len(item["id"])}'})
+            s.world.call('PUT', f"/api/world/layout/decor/{item['decorSlot']}", {'ownedId': bought['owned']['id']})
+        s.world.call('PATCH', '/api/world/members/claude', {'habit': '咖啡控'})
+        s.pump()
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        s.page.locator('[data-kernel-status=connected]').wait_for()
+
+        open_3d(s)
+        contrasts = {}
+
+        # 1) 布置办公室 -> 装修 (longest decor names selected) + 布置页签
+        tid(s, 'office3d-arrange-btn').click()
+        expect(tid(s, 'office3d-arrange')).to_be_visible()
+        tid(s, 'office3d-arrange').get_by_role('tab', name='装修').click()
+        expect(tid(s, 'office3d-decor-floor')).to_be_visible()
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            for theme in THEMES:
+                s.set_theme(theme)
+                contrasts[f'decor-floor-{theme}-{width}'] = check_group(tid(s, 'office3d-decor-floor').locator('.o3d-decor-choices .o3d-btn'), f'decor-floor-{theme}-{width}')
+                contrasts[f'decor-wall-{theme}-{width}'] = check_group(tid(s, 'office3d-decor-wall').locator('.o3d-decor-choices .o3d-btn'), f'decor-wall-{theme}-{width}')
+                contrasts[f'arrange-tabs-{theme}-{width}'] = check_group(tid(s, 'office3d-arrange').locator('.o3d-shop-tabs [role=tab]'), f'arrange-tabs-{theme}-{width}')
+        s.size(1440, 900)
+        shot_triplet(scene, 'swsel-decor')
+        s.page.get_by_role('button', name='关闭布置').click()
+        expect(tid(s, 'office3d-arrange')).to_have_count(0)
+
+        # 2) 成员名片 -> 小习惯 (longest habit name '咖啡控' already selected)
+        s.page.locator('[data-testid=office3d-member-key][data-member=claude]').focus()
+        s.page.keyboard.press('Enter')
+        expect(tid(s, 'office3d-card')).to_be_visible()
+        tid(s, 'habit-edit').click()
+        habit_btns = tid(s, 'office3d-card').locator('.o3d-habit__choices .o3d-btn')
+        expect(habit_btns.first).to_have_attribute('aria-pressed', 'true')
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            for theme in THEMES:
+                s.set_theme(theme)
+                contrasts[f'habit-{theme}-{width}'] = check_group(habit_btns, f'habit-{theme}-{width}')
+        s.size(1440, 900)
+        shot_triplet(scene, 'swsel-habit')
+        s.page.get_by_role('button', name='关闭名片').click()
+        expect(tid(s, 'office3d-card')).to_have_count(0)
+
+        # 3) 商店筛选 (tabs, view toggle, groups, filters)
+        tid(s, 'office3d-shop-btn').click()
+        expect(tid(s, 'shop-panel')).to_be_visible()
+        tid(s, 'shop-filters-toggle').click()
+        expect(tid(s, 'shop-filters')).to_be_visible()
+        tid(s, 'shop-filter-affordable').click()
+        expect(tid(s, 'shop-filter-affordable')).to_have_attribute('aria-pressed', 'true')
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            for theme in THEMES:
+                s.set_theme(theme)
+                contrasts[f'shop-tabs-{theme}-{width}'] = check_group(tid(s, 'shop-panel').locator('.o3d-shop-tabs [role=tab]'), f'shop-tabs-{theme}-{width}')
+                contrasts[f'shop-groups-{theme}-{width}'] = check_group(tid(s, 'shop-panel').locator('.o3d-shop-body > .o3d-shop-groups .o3d-btn'), f'shop-groups-{theme}-{width}')
+                contrasts[f'shop-filters-{theme}-{width}'] = check_group(tid(s, 'shop-filters').locator('.o3d-btn'), f'shop-filters-{theme}-{width}')
+        s.size(1440, 900)
+        shot_triplet(scene, 'swsel-shop')
+        s.page.get_by_role('button', name='关闭商店').click()
+        expect(tid(s, 'shop-panel')).to_have_count(0)
+
+        # 4) 换装 (filter pill + vertical tabs)
+        tid(s, 'office3d-wardrobe-btn').click()
+        expect(tid(s, 'wardrobe-panel')).to_be_visible()
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            for theme in THEMES:
+                s.set_theme(theme)
+                contrasts[f'wardrobe-filters-{theme}-{width}'] = check_group(tid(s, 'wardrobe-panel').locator('.o3d-wardrobe__filters button'), f'wardrobe-filters-{theme}-{width}', max_height=26.0)
+                contrasts[f'wardrobe-tabs-{theme}-{width}'] = check_group(tid(s, 'wardrobe-panel').locator('.o3d-wardrobe__tab'), f'wardrobe-tabs-{theme}-{width}', max_height=46.0)
+        s.size(1440, 900)
+        shot_triplet(scene, 'swsel-wardrobe')
+        s.page.get_by_role('button', name='关闭换装').click()
+        expect(tid(s, 'wardrobe-panel')).to_have_count(0)
+        close_stage(s)
+        scene['swsel_contrasts'] = {k: [{'text': r['text'], 'contrast': r['contrast'], 'h': r['h']} for r in v] for k, v in contrasts.items()}
+        note('swsel-chosen decor=' + longest_floor['name'] + '/' + longest_wall['name'])
+    run_scene(s, 'swsel-chosen', body, allow=[('PATCH', '/api/world/members/')])
+
+
 with sync_playwright() as api:
     browser = api.chromium.launch(channel='chrome', headless=True,
                                   args=['--disable-background-networking', '--enable-unsafe-swiftshader'])
@@ -3276,6 +3464,11 @@ with sync_playwright() as api:
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
             scene_states(st)
             st.close()
+        if 'swsel-chosen' in only:
+            swsel_world = World(sets=True); worlds.append(swsel_world)
+            swsel_page = Shots(browser, advice, swsel_world, clock + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 12;', 'swsel-chosen'); pages.append(swsel_page)
+            scene_swsel_chosen(swsel_page)
+            swsel_page.close()
     except Exception as e:
         failed = True
         report['error'] = ''.join(traceback.format_exception(type(e), e, e.__traceback__))[-3000:]
