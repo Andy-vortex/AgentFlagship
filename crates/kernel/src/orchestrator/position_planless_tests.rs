@@ -194,3 +194,6 @@ async fn planless_non_position_interrupted_unchanged() {
 
 #[path = "acc_r7mr2_tests.rs"]
 mod acc_r7mr2_tests;
+
+#[path = "acc_r7mr3_tests.rs"]
+mod acc_r7mr3_tests;
