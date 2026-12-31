@@ -1157,5 +1157,8 @@ async fn t14_prior_unconfirmed_git_blocks_later_recognition() {
 #[path = "acc_lflockr4_tests.rs"]
 mod acc_lflockr4_tests;
 #[cfg(test)]
+#[path = "acc_lflockr5_tests.rs"]
+mod acc_lflockr5_tests;
+#[cfg(test)]
 #[path = "acc_lflockr_tests.rs"]
 mod acc_lflockr_tests;
