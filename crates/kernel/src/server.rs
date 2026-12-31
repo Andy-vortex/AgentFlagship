@@ -687,6 +687,7 @@ async fn resume_event(state: &Shared, session_id: String, timeline: Option<Value
 // ---------------------------------------------------------------------------------------------
 
 pub fn router(state: Shared) -> Router {
+    crate::worktree::list::List::of(&state.data_dir).bind_hub(&state.hub);
     routes::api(Router::new())
         .route("/ws", get(ws_upgrade))
         .route("/ws/{*rest}", any(|| async { ui::not_found() }))

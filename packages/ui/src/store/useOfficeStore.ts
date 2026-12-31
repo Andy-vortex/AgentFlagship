@@ -58,6 +58,7 @@ import { routeOrgEvent } from '../org/store';
 import { routeScheduleEvent } from '../schedule/store';
 import { routeSettledInput } from './settledInputs';
 import { cardKey, folderLookup } from './folderLookup';
+import { useWorktreeLeftovers } from './worktreeLeftovers';
 
 // The old 3D engine kept a scene theme and a quality level in localStorage. The new office has
 // neither setting; drop the two keys once, quietly, so nothing stale is left behind.
@@ -648,6 +649,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       wsAttempt = 0;
       // Told on the screen before the user agrees to anything (OtherKernel.tsx).
       kernelVersion.matches().catch(() => {});
+      void useWorktreeLeftovers.getState().onConnected();
       set({ wsStatus: 'connected' });
       const activeId = get().activeSession?.id;
       if (activeId) {
@@ -736,6 +738,10 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     }
     if (event.type === 'LOCAL_COPY_PROGRESS') {
       useCopyProgress.getState().receive(event);
+      return;
+    }
+    if (event.type === 'WORKTREE_LEFTOVERS_UPDATED') {
+      void useWorktreeLeftovers.getState().onSignal();
       return;
     }
     if (routeOrgEvent(event)) return;

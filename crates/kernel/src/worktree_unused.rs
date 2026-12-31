@@ -320,6 +320,7 @@ fn in_use(ids: Vec<String>, before: &HashSet<String>, now: HashSet<String>) -> H
 pub fn list_on_start(state: &Shared, worktrees: Worktrees, elsewhere: JoinHandle<Result<Vec<Kept>, String>>) -> JoinHandle<()> {
     bind_database(state);
     let list = worktrees.list_of_leftovers();
+    list.bind_hub(&state.hub);
     list.checked(None);
     let state = Arc::downgrade(state);
     tokio::spawn(async move {

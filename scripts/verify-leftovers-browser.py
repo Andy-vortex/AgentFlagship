@@ -24,6 +24,12 @@ Verifies WP1-UI-2b (WorktreeLeftoversPanel inspect + guarded delete) on real git
   H: Rushed click on strike-out confirm right when confirmation box appears -> 0 strike-out requests sent, role=alert shown,
      entry stays in worktree-leftovers.json; light screenshot.
   I: Real stray entry outside data_dir -> no inspect/delete button, kernel's verbatim notRemovableHere message shown; light screenshot.
+  J: Main-window LeftRail reminder:
+     (1) Start with leftovers without opening Settings -> reminder visible with accurate count, expanded & collapsed layout,
+         light & dark theme contrast ratios (text >= 4.5:1, icon >= 3:1), normal & grayscale screenshots;
+     (2) Click reminder -> Settings opens directly on 关于与更新 tab with panel visible;
+     (3) After deleting/striking out in Settings and closing Settings -> main-window count updates; clearing all makes it vanish;
+     (4) Second tab on the same kernel strikes out an entry -> first page does nothing and its reminder count updates via WS signal.
 """
 import json
 import os
@@ -34,7 +40,7 @@ import sys
 import tempfile
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
-from browser_session import STOP_ON_STDIN, connect, slowed, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, slowed, still, stop_fixture
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -143,6 +149,151 @@ def deliberate_real_click(
     wait_info = wait_raf_and_assert_stable(page, 1050.0, btn_sel=btn_sel, box_sel=box_sel)
     page.mouse.click(cx, cy)
     return wait_info
+
+
+def save_normal_and_gray(page, out_dir: Path, stem: str) -> None:
+    page.screenshot(path=str(out_dir / f'{stem}.png'))
+    page.evaluate("() => { document.documentElement.style.filter = 'grayscale(1)'; }")
+    page.screenshot(path=str(out_dir / f'{stem}-grayscale.png'))
+    page.evaluate("() => { document.documentElement.style.filter = ''; }")
+
+
+def measure_reminder_contrast(page) -> dict:
+    """Measure WCAG 2.1 contrast ratio of rail-leftovers-reminder text and SVG icon against its computed background."""
+    return page.evaluate(
+        """() => {
+            function parseRgb(str) {
+                const m = String(str || '').match(/rgba?\\((\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?)(?:,\\s*(\\d+(?:\\.\\d+)?))?\\)/);
+                if (!m) return null;
+                return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+            }
+            function blend(fg, bg) {
+                const a = fg[3];
+                return [
+                    fg[0] * a + bg[0] * (1 - a),
+                    fg[1] * a + bg[1] * (1 - a),
+                    fg[2] * a + bg[2] * (1 - a),
+                    1,
+                ];
+            }
+            function effectiveBg(el) {
+                const chain = [];
+                let cur = el;
+                while (cur) {
+                    const c = parseRgb(getComputedStyle(cur).backgroundColor);
+                    if (c && c[3] > 0) chain.push(c);
+                    cur = cur.parentElement;
+                }
+                let acc = [255, 255, 255, 1];
+                for (let i = chain.length - 1; i >= 0; i--) {
+                    acc = blend(chain[i], acc);
+                }
+                return acc;
+            }
+            function lum(rgb) {
+                const [r, g, b] = rgb.slice(0, 3).map((v) => {
+                    const s = v / 255;
+                    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+                });
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            }
+            function ratio(c1, c2) {
+                const l1 = lum(c1);
+                const l2 = lum(c2);
+                const hi = Math.max(l1, l2);
+                const lo = Math.min(l1, l2);
+                return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+            }
+            const btn = document.querySelector('[data-testid="rail-leftovers-reminder"]');
+            if (!btn) throw new Error('rail-leftovers-reminder not found');
+            const bg = effectiveBg(btn);
+            const textColor = parseRgb(getComputedStyle(btn).color);
+            const svg = btn.querySelector('svg');
+            const iconStyle = svg ? getComputedStyle(svg) : null;
+            const iconColor = parseRgb((iconStyle && iconStyle.stroke && iconStyle.stroke !== 'none' ? iconStyle.stroke : null) || (iconStyle && iconStyle.color) || getComputedStyle(btn).color);
+            return {
+                theme: document.documentElement.dataset.theme || 'unknown',
+                textRatio: ratio(blend(textColor, bg), bg),
+                iconRatio: ratio(blend(iconColor, bg), bg),
+                bg: bg.slice(0, 3).map(Math.round),
+                text: textColor.slice(0, 3).map(Math.round),
+                icon: iconColor.slice(0, 3).map(Math.round),
+            };
+        }"""
+    )
+
+
+def assert_rail_footer_layout(page, expanded: bool) -> None:
+    """Assert no button wrapping or horizontal overflow in LeftRail footer."""
+    info = page.evaluate(
+        """(expanded) => {
+            const rail = document.querySelector('[data-testid="left-space-rail"]');
+            const settings = document.querySelector('[data-testid="rail-settings-button"]');
+            const reminder = document.querySelector('[data-testid="rail-leftovers-reminder"]');
+            const railRect = rail.getBoundingClientRect();
+            const footer = settings.parentElement;
+            const footerRect = footer.getBoundingClientRect();
+            const buttons = [...footer.querySelectorAll('button')].map((b) => {
+                const r = b.getBoundingClientRect();
+                return {
+                    testId: b.getAttribute('data-testid') || b.getAttribute('aria-label') || '',
+                    left: Math.round(r.left),
+                    right: Math.round(r.right),
+                    top: Math.round(r.top),
+                    bottom: Math.round(r.bottom),
+                    height: Math.round(r.height),
+                };
+            });
+            return {
+                expanded,
+                railRight: Math.round(railRect.right),
+                footerOverflowX: footer.scrollWidth > footer.clientWidth,
+                reminderPresent: Boolean(reminder),
+                buttons,
+            };
+        }""",
+        expanded,
+    )
+    assert not info['footerOverflowX'], f'LeftRail footer horizontal overflow: {info}'
+    for b in info['buttons']:
+        assert b['right'] <= info['railRight'] + 1, f'LeftRail button overflows rail: {b} vs railRight={info["railRight"]}'
+        assert b['height'] <= 36, f'LeftRail button wrapped vertically: {b}'
+    if expanded:
+        tops = [b['top'] for b in info['buttons']]
+        assert max(tops) - min(tops) <= 4, f'Expanded LeftRail footer buttons wrapped onto multiple rows: {info["buttons"]}'
+
+
+def set_theme(page, target_theme: str) -> None:
+    """Switch UI theme using the real theme toggle button in LeftRail and wait for theme styles to settle."""
+    for _ in range(4):
+        cur = page.evaluate("() => document.documentElement.dataset.theme")
+        if cur == target_theme:
+            break
+        page.get_by_test_id('rail-theme-button').click()
+    assert page.evaluate("() => document.documentElement.dataset.theme") == target_theme, f'failed to switch theme to {target_theme}'
+    expected_dark = target_theme == 'dark'
+    page.wait_for_function(
+        """(expectDark) => new Promise((done) => {
+            const sample = () => {
+                const btn = document.querySelector('[data-testid="rail-leftovers-reminder"]');
+                if (!btn) return 'none';
+                const cs = getComputedStyle(btn);
+                return cs.backgroundColor + '|' + cs.color;
+            };
+            let prev = sample(), same = 0;
+            const tick = () => {
+                const cur = sample();
+                const m = cur.split('|')[0].match(/\\d+/g);
+                const lum = m ? (Number(m[0]) + Number(m[1]) + Number(m[2])) / 3 : 128;
+                const matched = expectDark ? lum < 50 : lum > 230;
+                same = matched && cur === prev ? same + 1 : 0;
+                prev = cur;
+                if (same >= 6) done(true); else requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+        })""",
+        arg=expected_dark,
+    )
 
 
 with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_playwright() as api:
@@ -310,14 +461,64 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         connect(page, tmp)
         page.locator('[data-kernel-status=connected]').wait_for()
 
-        # Open Settings -> 关于与更新
-        page.keyboard.press('Control+,')
-        page.get_by_test_id('settings-tab-update').click()
+        # ---- Path J-①: Start with leftovers, do NOT open Settings -> main-window reminder visible ----
+        reminder = page.get_by_test_id('rail-leftovers-reminder')
+        expect(reminder).to_be_visible()
+        expect(reminder).to_contain_text('残留 6')
+        expect(reminder).to_have_attribute('data-icon', 'AlertTriangle')
+        expect(reminder).to_have_attribute('aria-label', '有 6 个留下的成员工作目录，点这里去处理')
+        expect(reminder).to_have_attribute('title', '有 6 个留下的成员工作目录，点这里去处理')
+        assert reminder.locator('svg').count() == 1, 'Path J-①: reminder must contain an SVG icon'
+        assert_rail_footer_layout(page, expanded=True)
+
+        # Light theme contrast + expanded/collapsed screenshots (normal & grayscale)
+        set_theme(page, 'light')
+        light_contrast = measure_reminder_contrast(page)
+        assert light_contrast['textRatio'] >= 4.5, f'Light text contrast < 4.5: {light_contrast}'
+        assert light_contrast['iconRatio'] >= 3.0, f'Light icon contrast < 3.0: {light_contrast}'
+        save_normal_and_gray(page, out, 'path-j-light-expanded')
+
+        page.get_by_test_id('rail-expand-toggle').click()
+        expect(page.get_by_test_id('left-space-rail')).to_have_attribute('data-expanded', 'false')
+        still(page, '[data-testid="left-space-rail"]')
+        expect(reminder).to_be_visible()
+        assert reminder.inner_text().strip() == '6', f'Collapsed reminder text expected "6", got {reminder.inner_text()!r}'
+        expect(reminder).to_have_attribute('aria-label', '有 6 个留下的成员工作目录，点这里去处理')
+        assert reminder.locator('svg').count() == 1
+        assert_rail_footer_layout(page, expanded=False)
+        save_normal_and_gray(page, out, 'path-j-light-collapsed')
+
+        # Dark theme contrast + collapsed/expanded screenshots (normal & grayscale)
+        set_theme(page, 'dark')
+        dark_contrast = measure_reminder_contrast(page)
+        assert dark_contrast['textRatio'] >= 4.5, f'Dark text contrast < 4.5: {dark_contrast}'
+        assert dark_contrast['iconRatio'] >= 3.0, f'Dark icon contrast < 3.0: {dark_contrast}'
+        save_normal_and_gray(page, out, 'path-j-dark-collapsed')
+
+        page.get_by_test_id('rail-expand-toggle').click()
+        expect(page.get_by_test_id('left-space-rail')).to_have_attribute('data-expanded', 'true')
+        still(page, '[data-testid="left-space-rail"]')
+        expect(reminder).to_contain_text('残留 6')
+        assert_rail_footer_layout(page, expanded=True)
+        save_normal_and_gray(page, out, 'path-j-dark-expanded')
+
+        set_theme(page, 'light')
+        print(
+            f'PASS Path J-1: main-window reminder visible without opening Settings (残留 6, collapsed "6"); '
+            f'contrast light={light_contrast} dark={dark_contrast}',
+            flush=True,
+        )
+
+        # ---- Path J-②: Click reminder -> Settings opens directly on 关于与更新 tab, panel visible ----
+        reminder.click()
+        expect(page.get_by_test_id('settings-modal')).to_be_visible()
+        expect(page.get_by_test_id('settings-tab-update')).to_have_attribute('aria-selected', 'true')
 
         panel = page.get_by_test_id('worktree-leftovers-panel')
         expect(panel).to_be_visible()
         active_list = panel.get_by_test_id('worktree-leftovers-active-list')
         expect(active_list.get_by_test_id('worktree-leftover-entry')).to_have_count(6)
+        print('PASS Path J-2: clicking rail-leftovers-reminder opens Settings directly on update tab with panel visible', flush=True)
         handled_details = panel.get_by_test_id('worktree-leftovers-handled')
         expect(handled_details.get_by_test_id('worktree-leftover-entry')).to_have_count(2)
         assert len(inspect_requests) == 0, f'opening panel must not auto-inspect: {inspect_requests}'
@@ -580,6 +781,54 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             f'wait={wait_f["elapsed"]}ms frames={wait_f["frames"]} first2={wait_f["first2"]} last2={wait_f["last2"]}',
             flush=True,
         )
+
+        # ---- Path J-③: Close Settings after deletions in A & D -> main-window reminder reflects updated count (4) ----
+        page.keyboard.press('Escape')
+        expect(page.get_by_test_id('settings-modal')).to_have_count(0)
+        expect(reminder).to_be_visible()
+        expect(reminder).to_contain_text('残留 4')
+        print('PASS Path J-3a: after closing Settings, main-window reminder reflects updated count (残留 4)', flush=True)
+
+        # ---- Path J-④: Second tab on the same kernel strikes out an active entry -> first page updates via WS signal ----
+        page2 = browser.new_page(viewport={'width': 1280, 'height': 800}, locale='zh-CN')
+        page2.set_default_timeout(30000)
+        page2.on('pageerror', lambda e: errors.append(f'page2: {e}'))
+        page2.goto(url, wait_until='domcontentloaded')
+        connect(page2, tmp)
+        page2.locator('[data-kernel-status=connected]').wait_for()
+        expect(page2.get_by_test_id('rail-leftovers-reminder')).to_contain_text('残留 4')
+
+        fixture_token = (Path(tmp) / 'fixture-session').read_text().strip()
+
+        def strike_out_from_page2(target_path: Path) -> None:
+            resp = page2.request.post(
+                f'{url}api/worktree-leftovers/strike-out',
+                headers={'Authorization': f'Bearer {fixture_token}'},
+                data={'path': str(target_path)},
+                max_redirects=0,
+            )
+            assert resp.status == 200, f'page2 strike-out of {target_path} returned {resp.status}: {resp.text()}'
+
+        # Remove thread-b on disk and strike it out from page2; page1 does NOTHING and must update 4 -> 3 via WS signal.
+        shutil.rmtree(wt_b)
+        run_git(repo, 'worktree', 'prune', '--expire', 'now')
+        strike_out_from_page2(wt_b)
+        expect(reminder).to_contain_text('残留 3')
+        expect(reminder).to_have_attribute('aria-label', '有 3 个留下的成员工作目录，点这里去处理')
+        print('PASS Path J-4: second tab struck out thread-b and first page updated 残留 4 -> 残留 3 via WS signal', flush=True)
+
+        # Clear remaining active entries (thread-c, thread-e, stray_dir) from page2 -> reminder vanishes on page1.
+        for leftover_dir in (wt_c, wt_e, stray_dir):
+            shutil.rmtree(leftover_dir)
+        run_git(repo, 'worktree', 'prune', '--expire', 'now')
+        for leftover_dir in (wt_c, wt_e, stray_dir):
+            strike_out_from_page2(leftover_dir)
+        expect(reminder).to_have_count(0)
+        assert_rail_footer_layout(page, expanded=True)
+        rail_text = page.get_by_test_id('left-space-rail').inner_text()
+        assert '没有残留' not in rail_text and '没有发现残留' not in rail_text, f'Rail must never say no leftovers: {rail_text}'
+        page2.close()
+        print('PASS Path J-3b: after all active leftovers cleared, main-window reminder disappears cleanly', flush=True)
 
         assert not errors, f'page errors: {errors}'
         browser.close()

@@ -155,26 +155,80 @@ interface StruckNotice {
 export interface TabReminder {
   icon: 'alert' | 'loader';
   label: string;
+  count: number | null;
+  compactCount: string | null;
+  fullLabel: string;
 }
 
 /**
- * Reminder next to the "关于与更新" tab in Settings.
+ * Shared reminder calculation for both the main-window LeftRail button (`surface: 'rail'`)
+ * and the Settings "关于与更新" tab (`surface: 'settings'`).
  * Shown whenever `nothing` is false or any broken list file / error exists; never otherwise.
+ * Only difference: when `checked === 'not-yet'` and there are no active entries, `'rail'` stays hidden
+ * while `'settings'` shows "还在检查".
  */
-export function worktreeLeftoversReminder(data: WorktreeLeftovers | null): TabReminder | null {
+export function worktreeLeftoversReminder(
+  data: WorktreeLeftovers | null,
+  options?: { surface?: 'settings' | 'rail' },
+): TabReminder | null {
   if (!data || typeof data.nothing !== 'boolean' || !Array.isArray(data.brokenFiles) || !Array.isArray(data.entries)) {
     return null;
   }
+  const surface = options?.surface ?? 'settings';
   const hasBroken = data.brokenFiles.length > 0 || Boolean(data.brokenError);
   if (data.nothing && !hasBroken) return null;
   const activeCount = data.entries.filter((entry) => entry.stillOver).length;
+  const compactCount = activeCount > 0 ? (activeCount > 99 ? '99+' : String(activeCount)) : null;
   if (hasBroken || data.checked === 'not-updated') {
-    return { icon: 'alert', label: activeCount > 0 ? `残留 ${activeCount}` : '清单没更新' };
+    return activeCount > 0
+      ? {
+          icon: 'alert',
+          label: `残留 ${activeCount}`,
+          count: activeCount,
+          compactCount,
+          fullLabel: `有 ${activeCount} 个留下的成员工作目录，点这里去处理`,
+        }
+      : {
+          icon: 'alert',
+          label: '清单没更新',
+          count: null,
+          compactCount: null,
+          fullLabel: '残留清单没更新，点这里查看',
+        };
   }
   if (data.checked === 'not-yet') {
-    return { icon: 'loader', label: activeCount > 0 ? `残留 ${activeCount}` : '还在检查' };
+    if (activeCount === 0 && surface === 'rail') return null;
+    return activeCount > 0
+      ? {
+          icon: surface === 'rail' ? 'alert' : 'loader',
+          label: `残留 ${activeCount}`,
+          count: activeCount,
+          compactCount,
+          fullLabel: `有 ${activeCount} 个留下的成员工作目录，点这里去处理`,
+        }
+      : {
+          icon: 'loader',
+          label: '还在检查',
+          count: null,
+          compactCount: null,
+          fullLabel: '正在检查留下的成员工作目录，点这里查看',
+        };
   }
-  return { icon: 'alert', label: activeCount > 0 ? `残留 ${activeCount}` : '有残留' };
+  return activeCount > 0
+    ? {
+        icon: 'alert',
+        label: `残留 ${activeCount}`,
+        count: activeCount,
+        compactCount,
+        fullLabel: `有 ${activeCount} 个留下的成员工作目录，点这里去处理`,
+      }
+    : {
+        icon: 'alert',
+        label: '有残留',
+        count: null,
+        compactCount: null,
+        fullLabel: '有留下的成员工作目录，点这里查看',
+      };
 }
 
 export function stateMeta(entry: Pick<WorktreeLeftover, 'state' | 'stillRegistered' | 'underWay'>): {
@@ -625,7 +679,7 @@ export function WorktreeLeftoversPanel({
     };
   }, [api, initialData, onData, reconcileWithEntries]);
 
-  const data = loaded ?? initialData ?? null;
+  const data = initialData ?? loaded ?? null;
 
   useEffect(() => {
     dataRef.current = data;

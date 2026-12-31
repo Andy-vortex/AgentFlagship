@@ -47,6 +47,7 @@ import {
   type ThemeMode,
   useOfficeStore,
 } from '../store/useOfficeStore';
+import { useWorktreeLeftovers } from '../store/worktreeLeftovers';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
 import { CliInstallButton } from './CliInstallButton';
 import { CliCommandLine } from './CliCommandLine';
@@ -65,7 +66,6 @@ import { OrgSettingsTab } from './org/OrgSettingsTab';
 import { UpdateTab } from './UpdateTab';
 import { LeftoverCopies } from './LeftoverCopies';
 import { WorktreeLeftoversPanel, worktreeLeftoversReminder } from './WorktreeLeftoversPanel';
-import type { WorktreeLeftovers } from '@agent-office/shared';
 
 // ============================================================================
 // Tab 1: 模型与 API（大厂一键预设 + 渐进披露：卡片一览 + 按需展开表单）
@@ -1626,21 +1626,14 @@ export const SettingsModal: React.FC = () => {
   const setThemeMode = useOfficeStore((s) => s.setThemeMode);
   const worldAvailable = useWorldAvailable();
   const navGroups = NAV_GROUPS.filter((group) => worldAvailable || !group.requiresWorld);
-  const [worktreeLeftovers, setWorktreeLeftovers] = useState<WorktreeLeftovers | null>(null);
+  const worktreeLeftovers = useWorktreeLeftovers((s) => s.data);
+  const refreshWorktreeLeftovers = useWorktreeLeftovers((s) => s.refresh);
+  const setWorktreeLeftovers = useWorktreeLeftovers((s) => s.setData);
 
   useEffect(() => {
     if (!open) return;
-    let cancelled = false;
-    void apiClient.worktreeLeftovers.list().then(
-      (data) => {
-        if (!cancelled) setWorktreeLeftovers(data);
-      },
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
+    void refreshWorktreeLeftovers();
+  }, [open, refreshWorktreeLeftovers]);
 
   const updateReminder = useMemo(() => worktreeLeftoversReminder(worktreeLeftovers), [worktreeLeftovers]);
 

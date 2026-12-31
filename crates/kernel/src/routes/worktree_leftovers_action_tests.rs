@@ -971,3 +971,98 @@ async fn t18_unreadable_subdir_keeps_seen_but_returns_null_files_and_bytes() {
 
     assert_snapshot_eq(&before, &snapshot_dir(&dir), "worktree folder during t18");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t19_remove_broadcasts_updated_after_disk() {
+    let srv = start("t19").await;
+    let repo = init_repo("t19").await;
+    let dir = make_member_worktree(&srv, &repo, "s19", "t19").await;
+    write_list(&srv.data, json!([member_entry(&dir, &repo, "s19", "t19")]));
+
+    let (st_i, inspect) = srv.post("inspect", json!({ "path": dir })).await;
+    assert_eq!(st_i, 200, "body={inspect}");
+    let seen = inspect["report"]["seen"].as_str().unwrap().to_string();
+
+    let mut rx = srv.state.hub.tap_for_test();
+    let (st_r, body_r) = srv.post("remove", json!({ "path": dir, "seen": seen })).await;
+    assert_eq!(st_r, 200, "body={body_r}");
+
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "WORKTREE_LEFTOVERS_UPDATED" {
+            assert_eq!(ev, json!({ "type": "WORKTREE_LEFTOVERS_UPDATED" }));
+            events.push(ev);
+        }
+    }
+    assert!(!events.is_empty(), "expected WORKTREE_LEFTOVERS_UPDATED after remove");
+    let entries = crate::worktree::list::List::of(&srv.data).entries().unwrap();
+    assert_eq!(entries[0].state, crate::worktree::list::State::Removed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn t20_delete_session_keeping_leftover_broadcasts_updated() {
+    let srv = start("t20").await;
+    let repo = init_repo("t20").await;
+    let ws = repo.to_string_lossy().into_owned();
+    let s1 = srv.state.db.call(move |conn| crate::repo::ensure_default_session(conn, &ws, "claude")).await.unwrap();
+    let sid = s1["id"].as_str().unwrap().to_string();
+    let ws2 = repo.to_string_lossy().into_owned();
+    srv.state
+        .db
+        .call(move |conn| {
+            crate::repo::create_session(
+                conn,
+                crate::repo::NewSession {
+                    title: Some("second".into()),
+                    workspace_path: None,
+                    supervisor_agent_id: None,
+                    require_plan_approval: None,
+                },
+                &ws2,
+                "claude",
+            )
+        })
+        .await
+        .unwrap();
+
+    // Create a member worktree and quarantine it so delete_session keeps it and writes it to the leftovers list.
+    let dir = make_member_worktree(&srv, &repo, &sid, "t20").await;
+    let worktrees = Worktrees::new(&srv.data);
+    crate::worktree_quarantine::bind_database(&srv.state);
+    let target = crate::worktree_quarantine::Target {
+        path: dir.clone(),
+        workspace_path: repo.to_path_buf(),
+        branch_name: Some("agentoffice/t20".into()),
+        thread_id: Some("t20".into()),
+    };
+    assert!(worktrees.quarantine(&target, crate::worktree_quarantine::Kind::Shutdown, "测试隔离", &[]).await);
+
+    let resp1 = srv.client.delete(format!("{}/api/sessions/{sid}", srv.base)).bearer_auth(srv.state.access.token()).send().await.unwrap();
+    let status1 = resp1.status().as_u16();
+    let body1: Value = serde_json::from_str(&resp1.text().await.unwrap()).unwrap_or(Value::Null);
+    assert_eq!(status1, 409, "body1={body1}");
+    let seen = body1["seen"].as_str().expect("seen digest from SESSION_HAS_WORK");
+
+    let mut rx = srv.state.hub.tap_for_test();
+    let resp = srv
+        .client
+        .delete(format!("{}/api/sessions/{sid}?discard={seen}", srv.base))
+        .bearer_auth(srv.state.access.token())
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let body: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap_or(Value::Null);
+    assert_eq!(status, 200, "body={body}");
+
+    let mut count = 0usize;
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "WORKTREE_LEFTOVERS_UPDATED" {
+            assert_eq!(ev, json!({ "type": "WORKTREE_LEFTOVERS_UPDATED" }));
+            count += 1;
+        }
+    }
+    assert!(count >= 1, "expected WORKTREE_LEFTOVERS_UPDATED when delete_session writes kept folder to leftovers list");
+    let entries = crate::worktree::list::List::of(&srv.data).entries().unwrap();
+    assert!(entries.iter().any(|e| e.session.as_deref() == Some(sid.as_str())), "entries={entries:?}");
+}

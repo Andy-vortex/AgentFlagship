@@ -210,6 +210,7 @@ async fn s01_lookup_key_variants_neighbors_and_bad_requests() {
     let mixed_sep = format!("{}/{session}\\{leaf}", worktrees_root.display());
 
     type Cases = Vec<(&'static str, String)>;
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut expect_hit: Cases =
         vec![("trailing /", trailing_slash), ("mid .", with_dot_mid), ("end .", with_dot_end), ("mid ..", with_dotdot_mid)];
     #[cfg_attr(windows, allow(unused_mut))]
@@ -730,4 +731,41 @@ async fn s08_partial_corrupt_quarantine_list_distinguishes_unknown_from_absent()
     let (st_get3, body_get3) = srv.get().await;
     assert_eq!(st_get3, 200, "body={body_get3}");
     assert_eq!(body_get3["entries"][0]["quarantined"], json!(false), "body={body_get3}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s09_strike_out_broadcasts_updated_after_disk() {
+    let srv = start("s09").await;
+    let repo = init_repo("s09").await;
+    let dir = make_member_worktree(&srv, &repo, "s09", "t09").await;
+    write_list(&srv.data, json!([member_entry(&dir, &repo, "s09", "t09", "left")]));
+
+    // Rejected 409 (folder still on disk): list is not written.
+    let mut rx = srv.state.hub.tap_for_test();
+    let (st_rej, body_rej) = srv.post("strike-out", json!({ "path": dir })).await;
+    assert_eq!(st_rej, 409, "body={body_rej}");
+    let mut rejected_signals = 0usize;
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "WORKTREE_LEFTOVERS_UPDATED" {
+            rejected_signals += 1;
+        }
+    }
+    assert_eq!(rejected_signals, 0, "rejected strike-out did not write list");
+
+    // Folder gone: strike-out succeeds -> list written -> signal emitted after disk write.
+    fs::remove_dir_all(&dir).unwrap();
+    run_git(&repo, &["worktree", "prune", "--expire", "now"]).await;
+    let (st_ok, body_ok) = srv.post("strike-out", json!({ "path": dir })).await;
+    assert_eq!(st_ok, 200, "body={body_ok}");
+
+    let mut ok_signals = 0usize;
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "WORKTREE_LEFTOVERS_UPDATED" {
+            assert_eq!(ev, json!({ "type": "WORKTREE_LEFTOVERS_UPDATED" }));
+            ok_signals += 1;
+        }
+    }
+    assert!(ok_signals >= 1, "expected WORKTREE_LEFTOVERS_UPDATED after strike-out");
+    let entries = crate::worktree::list::List::of(&srv.data).entries().unwrap();
+    assert!(entries.is_empty(), "entry must already be gone from disk when signal arrives: {entries:?}");
 }

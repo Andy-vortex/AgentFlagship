@@ -77,3 +77,6 @@ export interface WorktreeLeftoverStrikeOutResponse {
   ok: boolean;
   rest: string | null;
 }
+
+/** Server-to-client WebSocket signal that `GET /api/worktree-leftovers` may have changed. */
+export type WorktreeLeftoversServerEvent = { type: 'WORKTREE_LEFTOVERS_UPDATED' };
