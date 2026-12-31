@@ -646,7 +646,16 @@ async fn acc_am5_am6_am7_in_place_mutations_preserve_file_id_and_reject_clear() 
         f.set_times(times).unwrap();
     };
 
-    // AM5: change content in place (same length, restore mtime & ctime so ONLY sha256 differs)
+    #[cfg(unix)]
+    let unix_stable_id = |file_id: &str| {
+        let parts: Vec<&str> = file_id.split('-').collect();
+        assert_eq!(parts.len(), 5, "unix file_id must be dev-ino-ctime-ctime_nsec-made: {file_id}");
+        (parts[0].to_string(), parts[1].to_string(), parts[4].to_string())
+    };
+
+    // AM5: change content in place (same length, restore mtime & ctime so ONLY sha256 differs on
+    // Windows; on Unix, POSIX automatically advances inode ctime inside `file_id`, which fails
+    // closed while `dev`/`ino`/`birthtime` stay identical).
     {
         let mut f = OpenOptions::new().write(true).open(&index_lock).unwrap();
         f.rewind().unwrap();
@@ -658,7 +667,14 @@ async fn acc_am5_am6_am7_in_place_mutations_preserve_file_id_and_reject_clear() 
     #[cfg(not(windows))]
     set_times(&index_lock, orig_mtime, None);
     let after_am5 = identity_of(&index_lock);
+    #[cfg(windows)]
     assert_eq!(after_am5.file_id, orig_id.file_id, "AM5: file_id must be unchanged");
+    #[cfg(unix)]
+    assert_eq!(
+        unix_stable_id(&after_am5.file_id),
+        unix_stable_id(&orig_id.file_id),
+        "AM5: dev/ino/birthtime must be unchanged on in-place write"
+    );
     assert_eq!(after_am5.len, orig_id.len, "AM5: len must be unchanged");
     assert_eq!(after_am5.modified_ns, orig_id.modified_ns, "AM5: modified_ns must be unchanged");
     assert_eq!(after_am5.created_ns, orig_id.created_ns, "AM5: created_ns must be unchanged");
@@ -669,7 +685,8 @@ async fn acc_am5_am6_am7_in_place_mutations_preserve_file_id_and_reject_clear() 
     assert!(index_lock.is_file(), "AM5: in-place content change (sha256 mismatch) must NOT delete lock");
     assert!(!rec_path.exists(), "AM5: record must be invalidated");
 
-    // AM6: restore content, change modified_ns only (same file_id, len, sha256, created_ns)
+    // AM6: restore content, change modified_ns only (same file_id on Windows; same dev/ino/birthtime
+    // on Unix where POSIX advances inode ctime).
     {
         let mut f = OpenOptions::new().write(true).open(&index_lock).unwrap();
         f.rewind().unwrap();
@@ -682,7 +699,14 @@ async fn acc_am5_am6_am7_in_place_mutations_preserve_file_id_and_reject_clear() 
     #[cfg(not(windows))]
     set_times(&index_lock, shifted_mtime, None);
     let after_am6 = identity_of(&index_lock);
+    #[cfg(windows)]
     assert_eq!(after_am6.file_id, orig_id.file_id, "AM6: file_id must be unchanged");
+    #[cfg(unix)]
+    assert_eq!(
+        unix_stable_id(&after_am6.file_id),
+        unix_stable_id(&orig_id.file_id),
+        "AM6: dev/ino/birthtime must be unchanged on in-place mtime change"
+    );
     assert_eq!(after_am6.sha256, orig_id.sha256, "AM6: sha256 must be unchanged");
     assert_eq!(after_am6.created_ns, orig_id.created_ns, "AM6: created_ns must be unchanged");
     assert_ne!(after_am6.modified_ns, orig_id.modified_ns, "AM6: modified_ns must differ");
