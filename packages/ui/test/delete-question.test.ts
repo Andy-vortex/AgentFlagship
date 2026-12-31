@@ -229,6 +229,30 @@ async function show() {
   await settle();
 }
 
+test('neither the mouse nor a key agrees 1 ms before the read-first threshold, and both agree once it is reached', async () => {
+  assert.equal(READ_FIRST_MS, 1000);
+  // Mouse: 1 ms before READ_FIRST_MS is ignored; at READ_FIRST_MS it agrees.
+  await show();
+  await pause(READ_FIRST_MS - 1);
+  await user.mouse(must('delete-confirm'));
+  assert.deepEqual([waiting(), agreed()], [1, []], 'mouse 1 ms before threshold');
+  await pause(1);
+  await user.mouse(must('delete-confirm'));
+  assert.deepEqual([waiting(), agreed()], [0, [['b', 's1']]], 'mouse at threshold');
+
+  // Keyboard: 1 ms before READ_FIRST_MS is ignored; at READ_FIRST_MS it agrees.
+  store.getState().undoDelete('b');
+  await settle();
+  await show();
+  await pause(READ_FIRST_MS - 1);
+  must('delete-confirm').focus();
+  await user.tap('Enter');
+  assert.deepEqual([waiting(), agreed()], [1, []], 'keyboard 1 ms before threshold');
+  await pause(1);
+  await user.tap('Enter');
+  assert.deepEqual([waiting(), agreed()], [0, [['b', 's1']]], 'keyboard at threshold');
+});
+
 test('a finger that came down too early is too early, whenever it goes up', async () => {
   await show();
   for (const id of ['delete-confirm', 'delete-keep']) {

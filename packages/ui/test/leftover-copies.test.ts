@@ -59,8 +59,12 @@ const press = (at: Element, id: string, nth = 1) => user.mouse(by(at, id) as nev
 let place = 0;
 /** Goes there first, away from wherever it was. */
 const go = async (at: Element, id: string) => { await user.move(place += 100, 0); await press(at, id); };
+/** Matches `UNREAD_MS` in `src/components/CopyCheck.tsx` (not exported). */
+const UNREAD_MS = 500;
+/** Matches the `setTimeout(() => setFresh(false), 500)` backdrop guard in `src/components/LeftoverCopies.tsx`. */
+const BACKDROP_GUARD_MS = 500;
 /** As long as it takes until a question that came up can be answered with a yes. */
-const read = () => clock.advance(520);
+const read = () => clock.advance(UNREAD_MS + 20);
 const goLater = async (at: Element, id: string) => { await read(); await go(at, id); };
 /** Refuses everything but the digest of what it just told; records what it was asked. */
 function kernel(told: Array<Partial<LocalCopyCheck>>) {
@@ -252,7 +256,10 @@ test('one question at a time, in a box of its own: a click beside it is a no, an
     // The second click of a double click falls beside it.
     await user.mouse(by(at, 'leftover-question-backdrop') as never);
     assert.ok(by(at, 'leftover-remove-yes'));
-    await read();
+    await clock.advance(BACKDROP_GUARD_MS - 1);
+    await user.mouse(by(at, 'leftover-question-backdrop') as never);
+    assert.ok(by(at, 'leftover-remove-yes'), 'still open 1 ms before the backdrop guard ends');
+    await clock.advance(1);
     await user.mouse(by(at, 'leftover-question-backdrop') as never);
     assert.deepEqual([!!by(at, 'leftover-remove-yes'), asked, first.hasAttribute('disabled')], [false, [undefined], false]);
   });
@@ -270,6 +277,34 @@ test('the yes counts only after half a second, for the mouse and for a key', asy
     await goLater(at, 'leftover-remove-yes');
     assert.deepEqual(asked, [undefined, 'd1']);
   });
+});
+
+test('the yes is ignored 1 ms before UNREAD_MS and counts once it is reached, for both mouse and keyboard', async () => {
+  {
+    const { asked, remove } = kernel([{}]);
+    await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+      await go(at, 'leftover-remove');
+      await clock.advance(UNREAD_MS - 1);
+      await go(at, 'leftover-remove-yes');
+      assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined], true], 'mouse 1 ms before UNREAD_MS');
+      await clock.advance(1);
+      await go(at, 'leftover-remove-yes');
+      assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined, 'd1'], false], 'mouse at UNREAD_MS');
+    });
+  }
+  {
+    const { asked, remove } = kernel([{}]);
+    await shown({ ...NONE, copies: [KEPT] }, remove, async at => {
+      await go(at, 'leftover-remove');
+      await clock.advance(UNREAD_MS - 1);
+      by(at, 'leftover-remove-yes')!.focus();
+      await user.tap('Enter');
+      assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined], true], 'keyboard 1 ms before UNREAD_MS');
+      await clock.advance(1);
+      await user.tap('Enter');
+      assert.deepEqual([asked, !!by(at, 'leftover-remove-yes')], [[undefined, 'd1'], false], 'keyboard at UNREAD_MS');
+    });
+  }
 });
 
 test('the hand has to go to the yes: where it was when the question came up is not on the way', async () => {
