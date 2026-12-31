@@ -1,10 +1,14 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { AlertTriangle, Download, Info, Lock, ShieldAlert, Upload } from 'lucide-react';
 import type { OrgCheckResponse, OrgImportChange, OrgImportField, OrgPayRow } from '@agent-office/shared';
 import { describeFailure } from '../../api/errors.ts';
 import { getOrgAdapter, type OrgApiError } from '../../org/api.ts';
 import { useOrgStore } from '../../org/store.ts';
 import { Dialog } from '../Dialog';
+import { GUARD_COOLING_CLASS, GuardLabel } from '../GuardLabel';
+import { oneClickPerBurst } from '../oneClick.ts';
+import { agreesTo, useGuardCooling, whyNot } from '../pressOrigin.ts';
+import { useSecondPress } from '../secondPress.ts';
 import {
   CHANGE_TEXT, EXPORT_FILE_NAME, SECTIONS, enforcementText, exportText, fieldLabel, fitsImport, introOf, limitsLost, markText, markedOnly, mayImport, plainRefusal, readImportFile, refusalOf, toConfirm, valueLines,
   type Refusal,
@@ -174,6 +178,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
   // Salary multipliers: row by row, and none is accepted for the user.
   const [accepted, setAccepted] = useState(NOTHING_ACCEPTED);
   const [short, setShort] = useState(false);
+  const [notTaken, setNotTaken] = useState('');
   const list = useRef<HTMLDivElement>(null);
   // A comparison that takes the place of another took the focused control away: start at its text, never at a button.
   useEffect(() => { list.current?.focus({ preventScroll: true }); }, []);
@@ -185,6 +190,11 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
   const said = doubt && doubt.now !== 'stored' ? doubtText({ ...doubt, now: doubt.now }, false) : null;
   const problem = pending.problem ?? (said && plainRefusal(`${said.headline}${said.hint}`));
   const ready = mayImport(pending.check, seen, accepted, enforced);
+  const guardName = ready && !busy && doubt?.now !== 'unknown' ? `org-import-confirm ${pending.preview} ${pending.check.revision}` : '';
+  const cooling = useGuardCooling(guardName);
+  const showing = JSON.stringify([pending.preview, pending.check.revision, seen, [...accepted].sort()]);
+  const onChanged = useCallback(() => setNotTaken(''), []);
+  const second = useSecondPress<string>(guardName ? [showing] : [], onChanged);
   const tick = (key: 'duties' | 'permissions', text: string) => (
     <label className="flex items-start gap-2 text-ao-body text-ao-primary cursor-pointer">
       <input
@@ -253,7 +263,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
           ))}
         </section>
       </div>
-      <div className="px-5 py-4 space-y-2">
+      <div {...oneClickPerBurst} className="px-5 py-4 space-y-2">
         {ask.duties && tick('duties', ORG_TEXT.importDuties)}
         {ask.permissions && tick('permissions', `权限和人员安排我都看过了${ask.wider ? `，包括标出的 ${ask.wider} 处（放宽了或要留意的）` : ''}`)}
         {pay.length > 0 && <p data-testid="org-import-pay-count" className="text-ao-body text-ao-secondary">{payCount(pay, accepted)}</p>}
@@ -262,13 +272,33 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
           {/* Not known to be imported or not: first it is read again. */}
           {doubt?.now === 'unknown' ? <ReadAgain testId="org-import-read" onStored={onStored} /> : (
             <button
-              type="button" data-testid="org-import-confirm" disabled={!ready || busy} onClick={() => void onConfirm(pending, acceptedRows(pay, accepted))}
-              className="h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary cursor-pointer disabled:cursor-not-allowed"
+              type="button"
+              data-testid="org-import-confirm"
+              disabled={!ready || busy}
+              aria-disabled={!ready || busy || cooling || undefined}
+              {...agreesTo(
+                guardName,
+                (waited) => {
+                  if (!ready || busy) return false;
+                  if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
+                    setNotTaken(whyNot('just-changed', '没有导入', '导入内容', '确认导入'));
+                    return false;
+                  }
+                  setNotTaken('');
+                  void onConfirm(pending, acceptedRows(pay, accepted));
+                  return true;
+                },
+                (why) => setNotTaken(whyNot(why, '没有导入', '导入内容', '确认导入')),
+              )}
+              className={`h-7 px-3 rounded-md text-ao-body font-medium ao-btn-primary border border-transparent cursor-pointer disabled:cursor-not-allowed${
+                cooling && ready && !busy ? ` ${GUARD_COOLING_CLASS}` : ''
+              }`}
             >
-              {writing === 'reading' ? '正在重新读取…' : busy ? '正在导入…' : '确认导入'}
+              {writing === 'reading' ? '正在重新读取…' : busy ? '正在导入…' : <GuardLabel label="确认导入" cooling={cooling && ready} />}
             </button>
           )}
         </div>
+        {notTaken && <p role="alert" data-testid="org-import-not-meant" className="text-ao-caption text-red-600 dark:text-red-400">{notTaken}</p>}
       </div>
     </>
   );

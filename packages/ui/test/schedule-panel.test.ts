@@ -192,8 +192,14 @@ test('line 1: a plan a task began waits like any other; the yes is a click on th
   assert.match(tid('plan-scheduled').textContent, /^定时发起 · 早会$/);
   assert.match(document.body.textContent, /等你点头/);
   assert.deepEqual(sent(), [], 'nothing is agreed to without a click');
-  const yes = document.body.querySelectorAll('button').find((b) => b.textContent.trim() === '确认方案，立即派发')!;
+  const yes = document.body.querySelectorAll('button').find((b) => b.textContent.includes('确认方案，立即派发'))!;
   assert.equal(document.activeElement === yes, false);
+  await advanceGuard(600);
+  const b = yes.getBoundingClientRect();
+  const x = b.left + b.width / 2, y = b.top + b.height / 2;
+  document.body.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: 500, clientY: 500, screenX: 500, screenY: 500 }));
+  await user.move(x, y);
+  yes.dispatchEvent(new PageEvent('pointermove', { pointerType: 'mouse', clientX: x, clientY: y, screenX: x, screenY: y }));
   await user.mouse(yes);
   assert.equal(sent().length, 1);
   assert.match(sent()[0][1], /\/plan\/approve$/);

@@ -312,9 +312,10 @@ test('the retry button asks again', () => {
 });
 
 test('the approve button never takes the focus by itself', () => {
-  let approved = 0;
-  const { props } = ApproveButton({ label: '确认方案，立即派发', ready: true, disabled: false, onApprove: () => { approved += 1; } });
-  assert.deepEqual([props.type, props.autoFocus], ['button', undefined]);
-  props.onClick();
-  assert.equal(approved, 1);
+  const html = renderToStaticMarkup(React.createElement(ApproveButton, {
+    label: '确认方案，立即派发', ready: true, disabled: false, onApprove: () => {},
+  }));
+  assert.match(html, /^<button type="button"/);
+  assert.doesNotMatch(html, /autofocus/i);
+  assert.match(html, /data-agrees-to="plan-approve"/);
 });

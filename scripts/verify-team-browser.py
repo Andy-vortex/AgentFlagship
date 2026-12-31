@@ -1,7 +1,7 @@
 """Local production UI + kernel + generated CLI roster. Approval intercepted, no model invoked."""
-import json, os, shutil, socket, subprocess, sys, tempfile
+import json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
-from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, press_agrees, stop_fixture
 from playwright.sync_api import expect, sync_playwright
 
 root=Path(__file__).resolve().parents[1]
@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
             panel=page.get_by_test_id('team-templates')
             panel.locator('summary').click()
             preview=panel.get_by_test_id('team-preview')
-            confirm=page.get_by_role('button',name='确认方案，立即派发')
+            confirm=page.get_by_role('button',name=re.compile('确认方案，立即派发'))
             for name in ('单人快速修复','双成员评审','多成员并行开发'):
                 panel.get_by_role('button',name=name).click()
                 expect(panel.locator('summary')).to_contain_text(name)
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp, sync_p
             assert panel.evaluate('(p)=>p.scrollWidth<=p.clientWidth+1')
             panel.screenshot(path=out/f'team-{width}.png')
             with page.expect_response('**/plan/approve'):
-                confirm.click()
+                press_agrees(page, confirm)
             assert len(approvals)==1 and approvals[0]['teamChoice']['template']==data
             assert 'dispatchSelection' not in approvals[0] and not errors,errors
             print('PASS',width,'three presets, project evidence, mode edit, JSON, invalid/unknown blocked, intercepted explicit approval')

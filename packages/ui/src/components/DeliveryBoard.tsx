@@ -1,13 +1,17 @@
 import { QualityMatrix, qualitySummary } from './QualityMatrix';
 import { UsageCard } from './RunEconomics';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, CircleHelp, Download, GitBranch, Inbox } from 'lucide-react';
 import { usageBreakdown, type DeliveryReason, type DeliveryReceipt, type ThreadNode } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { openRunWords } from '../utils/deliveryWords';
 import { groupThreadsIntoRuns, pastRun } from '../utils/threadBatches';
+import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
+import { oneClickPerBurst } from './oneClick.ts';
 import { PastRound } from './PastRound';
+import { agreesTo, useGuardCooling, whyNot } from './pressOrigin.ts';
+import { useSecondPress } from './secondPress.ts';
 import { BEFORE, preflightWords } from './uiNames';
 import { WriteBackFileList } from './WriteBackFileList';
 
@@ -138,6 +142,7 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
   const [about,setAbout] = useState('');
   const [busy,setBusy] = useState(false);
   const [note,setNote] = useState('');
+  const [notTaken,setNotTaken] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const box = useRef<HTMLElement>(null);
   // The question that was open last: its buttons go away with it, and the focus with them.
@@ -146,6 +151,11 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
   const now = JSON.stringify([d.runId,w?.id,w?.state,w?.message,w?.undoAvailable,w?.undo?.id,w?.undo?.state,w?.undo?.message,w?.undo?.mayLeave,w?.undo?.left]);
   // While the answer to a yes is awaited it is that one which changes it.
   const changed = !!asking && !busy && about !== now;
+  const guardName = asking && !changed ? `write-back-${asking} ${d.runId} ${w?.id ?? ''} ${w?.undo?.id ?? ''}` : '';
+  const cooling = useGuardCooling(guardName);
+  const showing = JSON.stringify([asking, now]);
+  const onChanged = useCallback(() => setNotTaken(''), []);
+  const second = useSecondPress<string>(guardName ? [showing] : [], onChanged);
   useEffect(() => {
     const at = document.activeElement;
     // Not from wherever the user has gone meanwhile.
@@ -163,12 +173,13 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
     // Back to a button that only asks; never to one that does something.
     (box.current.querySelector<HTMLElement>(`[data-asks="${was}"]`) ?? box.current.querySelector<HTMLElement>('[data-asks]') ?? box.current).focus();
   }, [asking,busy,changed]);
-  const ask = (what:'undo'|'leave') => { setNote(''); setAbout(now); setAsking(what); };
+  const ask = (what:'undo'|'leave') => { setNote(''); setNotTaken(''); setAbout(now); setAsking(what); };
   if (!w?.message && !asking) return null;
   const act = async (leaveUndo?:string) => {
     if (busy || changed || !connected || !w?.id) return;
     setBusy(true);
     setNote('');
+    setNotTaken('');
     try {
       await apiClient.undoWriteBack(d.sessionId, d.runId, {revision:d.revision, writeBackId:w.id, ...(leaveUndo ? {leaveUndo} : {})});
     } catch(e) { setNote(e instanceof Error ? e.message : leaveUndo ? '没有记下你的决定，请刷新后再试。' : '没有撤销，请刷新后再试。'); }
@@ -177,19 +188,46 @@ export function WriteBackResult({item:d}:{item:DeliveryReceipt}) {
     setBusy(false);
     setAsking('');
   };
-  return <section ref={box} tabIndex={-1} aria-label="写回结果" className="rounded-md bg-ao-subtle p-2 space-y-1">
+  const confirmAct = (kind:'undo'|'leave', waited:boolean) => {
+    if (busy || changed || !connected || !w?.id) return false;
+    const label = kind === 'leave' ? '我看过了，就这样继续' : '确认撤销';
+    const notDone = kind === 'leave' ? '没有继续' : '没有撤销';
+    if (!waited || second.press(showing, showing, false, waited) !== 'agree') {
+      setNotTaken(whyNot('just-changed', notDone, '写回结果', label));
+      return false;
+    }
+    setNotTaken('');
+    void act(kind === 'leave' ? w?.undo?.id : undefined);
+    return true;
+  };
+  return <section ref={box} tabIndex={-1} aria-label="写回结果" data-focus-place {...oneClickPerBurst} className="rounded-md bg-ao-subtle p-2 space-y-1">
     <p className="whitespace-pre-line text-ao-primary">{w?.message}</p>
     {w?.undo?.message && <p className="select-text">{w.undo.message}</p>}
     {w && <WriteBackFileList writeBack={w}/>}
     {note && <p role="alert" className="text-amber-700 dark:text-amber-400">{note}</p>}
     {changed && <p role="alert">情况变了，请重新看上面写的，再决定要不要做。
-      <button data-cancel className={button} onClick={()=>setAsking('')}>好的</button></p>}
+      <button data-cancel className={button} onClick={()=>{ setNotTaken(''); setAsking(''); }}>好的</button></p>}
     {asking==='leave' && !changed && <p>上次撤销没有做完，上面写着每个文件现在的样子。确认以后，程序不改这些文件，新的任务就从现在的样子开始；以后仍然可以再撤销一次。
-      <button data-cancel className={button} onClick={()=>setAsking('')}>{busy?'关闭':'取消'}</button>
-      <button className={primary} disabled={busy || !connected} onClick={()=>void act(w?.undo?.id)}>{busy?'正在记下…':'我看过了，就这样继续'}</button></p>}
+      <button data-cancel className={button} onClick={()=>{ setNotTaken(''); setAsking(''); }}>{busy?'关闭':'取消'}</button>
+      <button
+        className={`${primary} border border-transparent${cooling && !busy && connected ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+        disabled={busy || !connected}
+        aria-disabled={busy || !connected || cooling || undefined}
+        {...agreesTo(guardName, (waited)=>confirmAct('leave', waited), (why)=>setNotTaken(whyNot(why, '没有继续', '写回结果', '我看过了，就这样继续')))}
+      >
+        {busy ? '正在记下…' : <GuardLabel label="我看过了，就这样继续" cooling={cooling && connected} />}
+      </button></p>}
     {asking==='undo' && !changed && <p>把这些文件恢复成写回之前的内容？你写回以后又改过的文件不会动。
-          <button data-cancel className={button} onClick={()=>setAsking('')}>{busy?'关闭':'取消'}</button>
-          <button className={primary} disabled={busy || !connected} onClick={()=>void act()}>{busy?'正在撤销…':'确认撤销'}</button></p>}
+          <button data-cancel className={button} onClick={()=>{ setNotTaken(''); setAsking(''); }}>{busy?'关闭':'取消'}</button>
+          <button
+            className={`${primary} border border-transparent${cooling && !busy && connected ? ` ${GUARD_COOLING_CLASS}` : ''}`}
+            disabled={busy || !connected}
+            aria-disabled={busy || !connected || cooling || undefined}
+            {...agreesTo(guardName, (waited)=>confirmAct('undo', waited), (why)=>setNotTaken(whyNot(why, '没有撤销', '写回结果', '确认撤销')))}
+          >
+            {busy ? '正在撤销…' : <GuardLabel label="确认撤销" cooling={cooling && connected} />}
+          </button></p>}
+    {notTaken && <p role="alert" data-testid="write-back-not-meant" className="text-ao-caption text-red-600 dark:text-red-400">{notTaken}</p>}
     {w?.undoAvailable && !asking && <button data-asks="undo" className={button} disabled={busy || !connected} onClick={()=>ask('undo')}>{w.undo?.mayLeave || w.undo?.left ? '再撤销一次' : '撤销这次写回'}</button>}
     {w?.undo?.mayLeave && !asking && <button data-asks="leave" className={button} disabled={busy || !connected} onClick={()=>ask('leave')}>就按现在的样子继续</button>}
   </section>;

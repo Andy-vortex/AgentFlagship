@@ -9,7 +9,7 @@ import { after, beforeEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { OrgPayChange, OrgPreset, OrgSnapshot, PutOrgRequest } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { PageEvent, User, installGuardClock, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 import { applyPreset, draftOf, patchPosition, presetFits, presetPay, typePay, type OrgDraft } from '../src/components/org/orgDraft.ts';
 import { PAY_TEXT, payChanged, payKey, payOutcome, payRows, settlePay, type PayOrg } from '../src/components/org/orgPay.ts';
 import { FIXTURE_ORG_DEMO, FIXTURE_ORG_PRESETS } from '../src/org/fixture.ts';
@@ -135,6 +135,7 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
 });
 const { window, document } = openMiniPage();
+const guard = installGuardClock(document);
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {} } });
 Object.assign(globalThis, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
@@ -209,13 +210,13 @@ test('template page: a multiplier is a row that says both numbers, unticked, and
   assert.equal(row.getAttribute('data-accepted'), 'false');
   for (const words of ['职位「员工」', '现在 150% · 模板里 100%', '没勾选：不改，保持 150%']) assert.ok(row.textContent.includes(words), words);
   assert.equal(at('org-preset-pay-count').textContent, '按现在的勾选：工资系数都不变。');
-  await user.mouse(at('org-preset-yes'));
+  await guard.click(at('org-preset-yes'));
   await user.mouse(at('org-save'));
   assert.equal(staffPct(), 150, 'not ticked');
   await user.mouse(at('org-preset-standard'));
   await tick('org-preset-pay-pos.staff');
   assert.ok(at('org-preset-pay-pos.staff').textContent.includes('已勾选：改成 100%'));
-  await user.mouse(at('org-preset-yes'));
+  await guard.click(at('org-preset-yes'));
   await user.mouse(at('org-save'));
   assert.equal(staffPct(), 100, 'ticked');
 });
@@ -248,7 +249,7 @@ const field = (id: string) => at(id).value || at(id).getAttribute('value');
 
 test('unsaved steps: one template on another, and a template over a deleted position, still compare with what is saved', async () => {
   for (const [name, before] of [
-    ['two templates', async () => { await user.mouse(at('org-preset-small')); await user.mouse(at('org-preset-yes')); }],
+    ['two templates', async () => { await user.mouse(at('org-preset-small')); await guard.click(at('org-preset-yes')); }],
     ['deleted first', async () => { await user.mouse(at('org-position-pos.director')); await user.mouse(at('org-position-remove')); }],
   ] as const) {
     for (const ticked of [false, true]) {
@@ -258,7 +259,7 @@ test('unsaved steps: one template on another, and a template over a deleted posi
       await user.mouse(at('org-preset-standard'));
       assert.match(at('org-preset-pay-pos.director').textContent, /现在 150% · 模板里 100%.*没勾选：不改，保持 150%/, name);
       if (ticked) await tick('org-preset-pay-pos.director');
-      await user.mouse(at('org-preset-yes'));
+      await guard.click(at('org-preset-yes'));
       await user.mouse(at('org-save'));
       assert.equal(sentPct()['pos.director'], ticked ? 100 : 150, name);
       assert.deepEqual(sentYes(), ticked ? [['pos.director', 150, 100]] : [], name);
@@ -274,7 +275,7 @@ test('ticks: the one that is ticked and no other, and nothing is confirmed by th
     assert.equal(focused(), 'org-preset-standard', 'the button to confirm does not take the focus');
     await tick(`org-preset-pay-${id}`);
     for (const p of org.positions) assert.equal(at(`org-preset-pay-${p.id}`).getAttribute('data-accepted'), String(p.id === id), `${id}: ${p.id}`);
-    await user.mouse(at('org-preset-yes'));
+    await guard.click(at('org-preset-yes'));
     await user.mouse(at('org-save'));
     assert.deepEqual(sentPct(), Object.fromEntries(org.positions.map((p) => [p.id, p.id === id ? 100 : p.payMultiplierPct])));
     assert.deepEqual(sentYes(), [[id, payMultiplierPct, 100]]);
@@ -329,7 +330,7 @@ test('members: whom a deleted or another position gives another multiplier is to
   await user.mouse(at('org-position-remove'));
   for (const id of [a, b]) assert.match(at(`org-position-remove-pay-${id}`).textContent, /：工资系数从 150% 变成 100%$/);
   assert.equal(find(`org-member-pay-${a}`), undefined, 'not deleted yet');
-  await user.mouse(at('org-position-remove-yes'));
+  await guard.click(at('org-position-remove-yes'));
   await user.mouse(at('org-position-add'));
   await typeIn('org-position-name', '总监2');
   const made = container.querySelectorAll('button').map((x) => x.getAttribute('data-testid') ?? '').find((x) => x.startsWith('org-position-pos_'))!;
@@ -396,7 +397,7 @@ test('conflict: a multiplier saved elsewhere meanwhile is told, and overwritten 
     assert.match(at('org-elsewhere-pay-pos.director').textContent, new RegExp(`现在 200% · 我的 ${mine}%`), where);
     assert.equal(at('org-elsewhere-pay-pos.director').getAttribute('data-accepted'), 'false', where);
     if (ticked) await tick('org-elsewhere-pay-pos.director');
-    await user.mouse(at('org-keep-mine'));
+    await guard.click(at('org-keep-mine'));
     assert.equal(find('org-elsewhere'), undefined, where);
     await user.mouse(at('org-save'));
     assert.equal(saves.at(-1)!.revision, demo.revision + 1);
@@ -411,7 +412,7 @@ test('conflict: a multiplier saved elsewhere meanwhile is told, and overwritten 
   await show(directorAt(150, demo.revision + 1));
   assert.ok(find('org-elsewhere'));
   assert.equal(find('org-elsewhere-pay'), undefined);
-  await user.mouse(at('org-keep-mine'));
+  await guard.click(at('org-keep-mine'));
   await user.mouse(at('org-save'));
   assert.deepEqual(sentYes(), [['pos.director', 150, 120]]);
 });
@@ -432,7 +433,7 @@ test('conflict: a save refused for it says nothing was agreed, and why saving is
   // Without a multiplier among it there is no row to choose.
   await show(directorAt(150, demo.revision + 2));
   assert.ok(at('org-save-bar').textContent.includes(PAY_TEXT.clash));
-  await user.mouse(at('org-keep-mine'));
+  await guard.click(at('org-keep-mine'));
   assert.equal(at('org-save').getAttribute('aria-describedby'), null);
   assert.equal(at('org-save').hasAttribute('disabled'), false);
 });
@@ -470,7 +471,7 @@ test('a refusal by the service is not answered by the page: one click is one sav
   assert.deepEqual([saves.length, sentYes()], [1, []], 'sent by the click, and not again');
   assert.equal(at('org-elsewhere-pay-pos.director').getAttribute('data-accepted'), 'false', 'the user is asked');
   answer = null;
-  await user.mouse(at('org-keep-mine'));
+  await guard.click(at('org-keep-mine'));
   assert.equal(saves.length, 1, 'keeping one\'s own saves nothing yet');
   await user.mouse(at('org-save'));
   assert.deepEqual([saves.length, sentPct()['pos.director'], sentYes()], [2, 200, []]);

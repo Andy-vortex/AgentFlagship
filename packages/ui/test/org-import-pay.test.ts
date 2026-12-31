@@ -8,7 +8,7 @@ import { after, afterEach, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { OrgCheckResponse, OrgImportChange, OrgImportRequest, OrgPayChange } from '@agent-office/shared';
-import { PageElement, PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { PageElement, PageEvent, User, installGuardClock, openMiniPage, settle } from './fixtures/miniPage.ts';
 import { introOf, limitsLost, mayImport, toConfirm } from '../src/components/org/orgImport.ts';
 import { NOTHING_ACCEPTED, PAY_TEXT, acceptedRows, heldText, payChangeText, payChanged, payCount, payDoes, payHolders, payKey, payMoveText, payOutcome, payStatusText, withPay } from '../src/components/org/orgPay.ts';
 import type { OrgAdapter } from '../src/org/api.ts';
@@ -21,6 +21,7 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
 });
 const { document } = openMiniPage();
+const guard = installGuardClock(document);
 // A dialog that keeps the focus inside watches for controls that go away; nothing here waits for that.
 Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
 const { createRoot } = await import('react-dom/client');
@@ -216,7 +217,7 @@ test('pay: the dialog lists the rows apart, says the rule, and has ticked none o
   for (const words of ['工资系数（2 处）', '默认不改工资系数，要改请逐行勾选', '从 100% 变成 200%', '从 150% 变成 100%', '没勾选：不改，保持 150%']) assert.ok(text.includes(words), words);
   assert.deepEqual(accepted(), ['false', 'false']);
   assert.deepEqual(boxes().map((box) => !!box.checked), [false, false]);
-  await user.mouse(at('org-import-confirm'));
+  await guard.click(at('org-import-confirm'));
   assert.deepEqual(sent.map((body) => body.acceptPay), [[]], 'confirmed as it opened, it accepts nothing');
 });
 
@@ -265,7 +266,7 @@ test('pay: a tick is for its own row, and is gone with the preview it was made i
   assert.deepEqual(accepted(), ['false', 'false'], 'opened again');
   await tick(0);
   refuse = true;
-  await user.mouse(at('org-import-confirm'));
+  await guard.click(at('org-import-confirm'));
   for (let i = 0; i < 5; i++) await settle();
   assert.deepEqual(sent.map((body) => body.acceptPay), [[{ subject: 'position', id: A.id }]]);
   assert.deepEqual(accepted(), ['false', 'false'], 'compared again after a conflict');
@@ -290,7 +291,6 @@ test('pay: a key held down from elsewhere neither confirms nor reaches a tick; a
   }
   assert.deepEqual([sent.length, asked], [0, 0]);
   assert.deepEqual(accepted(), ['false', 'false']);
-  at('org-import-confirm').focus();
-  await user.tap('Enter');
+  await guard.key(at('org-import-confirm'), 'Enter');
   assert.equal(sent.length, 1);
 });

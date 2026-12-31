@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from playwright.sync_api import expect, sync_playwright
-from browser_session import connect
+from browser_session import connect, press_meant
 
 root = Path(__file__).resolve().parents[1]
 # The smallest window of the desktop app is 960 x 620; in a browser it may be narrower.
@@ -1005,7 +1005,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         for width, height in SIZES:
             page.set_viewport_size(dict(width=width, height=height))
             page.get_by_test_id('local-folder-keep').click()
-            page.wait_for_timeout(200)
+            expect(page.get_by_test_id('local-folder-remove')).to_be_visible()
+            still()
             spot = page.get_by_test_id('local-folder-remove').bounding_box()
             page.get_by_test_id('local-folder-remove').click()
             expect(yes).to_be_visible()
@@ -1013,8 +1014,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             assert there['y'] + there['height'] <= height, (width, height, there)
             assert spot['x'] >= there['x'] + there['width'] + 8 or spot['x'] + spot['width'] + 8 <= there['x'], f'{width}x{height}: 移除 at {spot} and the yes at {there} are in one column'
         page.set_viewport_size(size)
-        page.wait_for_timeout(600)
-        yes.click()
+        press_meant(page, yes)
         expect(page.get_by_test_id('copy-changed')).to_be_visible()
         both('project-changed')
         yes.click()
@@ -1188,8 +1188,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         wait_for(lambda: held)
         held.pop().fulfill(status=409, json=refusal(None))
         expect(yes).to_be_visible()
-        page.wait_for_timeout(600)
-        yes.click()
+        press_meant(page, yes)
         wait_for(lambda: held)
         assert held[0].request.url.endswith('?seen=d1'), held[0].request.url
         moved_on('deleting', 1234, 56789)

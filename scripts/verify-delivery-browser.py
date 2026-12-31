@@ -1,7 +1,7 @@
 """先 pnpm build；使用 Python Playwright 和本机 Chrome 在临时目录验证合成数据。"""
-import os, sys, shutil, json, subprocess, tempfile, socket, time
+import os, re, sys, shutil, json, subprocess, tempfile, socket, time
 from pathlib import Path
-from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, press_agrees, press_agrees_key, stop_fixture, wait_press_ready
 from playwright.sync_api import sync_playwright, expect
 
 root=Path(__file__).resolve().parents[1]
@@ -172,7 +172,7 @@ def verify_dispatch(page,url,width):
         route.fulfill(status=409,json={'error':'fixture stop'})
     page.route('**/plan/approve',inspect)
     with page.expect_response('**/plan/approve'):
-        page.get_by_role('button',name='确认方案，立即派发').click()
+        press_agrees(page, page.get_by_role('button', name=re.compile('确认方案，立即派发')))
     assert len(captured)==1 and 'editedTasks' not in captured[0]
     decision=captured[0]['dispatchSelection']
     assert decision['choices']==[{'taskId':'api','action':'accept','member':'codex'}] and len(decision['stamp'])==64
@@ -284,13 +284,13 @@ def picture_plan(page, name, width):
     for theme in ('light','dark'):
         page.emulate_media(color_scheme=theme)
         page.wait_for_function('t=>document.documentElement.dataset.theme===t',arg=theme)
-        page.get_by_role('button',name='确认方案，立即派发').scroll_into_view_if_needed()
+        page.get_by_role('button',name=re.compile('确认方案，立即派发')).scroll_into_view_if_needed()
         page.wait_for_timeout(300)
         page.screenshot(path=str(out/f'local-plan-{name}-{theme}-{width}.png'))
 
 def verify_folder_states(page, url, temp, width):
     """What the card says while the kernel is asked, when it cannot tell, for a disk that takes no changes, and after a change."""
-    confirm=page.get_by_role('button',name='确认方案，立即派发')
+    confirm=page.get_by_role('button',name=re.compile('确认方案，立即派发'))
     notice=page.get_by_test_id('local-folder-notice')
     asking=page.get_by_test_id('local-folder-asking')
     unknown=page.get_by_test_id('local-folder-unknown')
@@ -419,7 +419,7 @@ def verify_folder_states(page, url, temp, width):
 
 def verify_outdated_yes(page, url, width):
     """The kernel's own gate: a yes to what the card said before is refused, the card says so and asks for a new one."""
-    confirm=page.get_by_role('button',name='确认方案，立即派发')
+    confirm=page.get_by_role('button',name=re.compile('确认方案，立即派发'))
     told=page.get_by_test_id('plan-asked-again')
     session=page.kernel_get(url+'api/bootstrap').json()['activeSession']
     card=next(m for m in session['messages'] if (m.get('planPayload') or {}).get('status')=='PENDING')
@@ -432,9 +432,8 @@ def verify_outdated_yes(page, url, width):
         assert page.kernel_put(url+'api/routing-policy',{'workerConcurrency':before['cost']['workerConcurrency']%6+1}).ok
     expect(confirm).to_be_enabled()
     page.unroute('**/plan/*/card*')
-    confirm.focus()
     with page.expect_response('**/plan/approve') as refused:
-        page.keyboard.press('Enter')
+        press_agrees_key(page, confirm, 'Enter')
     assert (refused.value.status,refused.value.json()['code'])==(409,'SHOWN_CHANGED'),refused.value.text()
     expect(told).to_contain_text('内容变了，请重新确认')
     expect(told).to_contain_text('派工的费用和并行设置')
@@ -453,7 +452,7 @@ def verify_outdated_yes(page, url, width):
         route.fulfill(status=409,json={'error':'fixture stop'})
     page.route('**/plan/approve',stop)
     with page.expect_response('**/plan/approve'):
-        confirm.click()
+        press_agrees(page, confirm)
     assert approvals==[now] and now!=before['digest'],approvals
     expect(told).to_have_count(0)
     # The mouse goes down on one content and comes up on another: that click agrees to nothing, and says so.
@@ -540,7 +539,7 @@ def verify_feedback(page, url, width):
 def verify_local_plan(page, url, width):
     """The plan card of a local folder: what approving does is told above the button; no key pressed elsewhere approves."""
     notice=page.get_by_test_id('local-folder-notice')
-    confirm=page.get_by_role('button',name='确认方案，立即派发')
+    confirm=page.get_by_role('button',name=re.compile('确认方案，立即派发'))
     # Before anything is scrolled: who types the approval into the box below has the whole notice in view.
     # Below the smallest desktop window (960 wide) the card is taller than the chat: there, the first sentence.
     expect(notice if width>=900 else notice.locator('p').first).to_be_in_viewport(ratio=1)
@@ -570,7 +569,13 @@ def verify_local_plan(page, url, width):
     page.wait_for_timeout(300)
     assert approvals==[],approvals
     # Pressed on the button and held: once, also after the refusal has enabled the button again.
-    confirm.focus()
+    page.evaluate('document.activeElement.blur()')
+    for _ in range(40):
+        page.keyboard.press('Tab')
+        if confirm.evaluate('el => el === document.activeElement'):
+            break
+    expect(confirm).to_be_focused()
+    wait_press_ready(page, confirm)
     with page.expect_response('**/plan/approve'):
         page.keyboard.down('Enter')
     expect(confirm).to_be_enabled()
@@ -645,7 +650,7 @@ def verify(browser, case):
                     preview.get_by_role('spinbutton').fill('1')
                     expect(preview).to_contain_text('需人工决定')
                     expect(preview).to_contain_text('至少需要 2 次')
-                    confirm=page.get_by_role('button',name='确认方案，立即派发')
+                    confirm=page.get_by_role('button',name=re.compile('确认方案，立即派发'))
                     expect(confirm).to_be_disabled()
                     page.screenshot(path=str(out/f'budget-{width}.png'))
                     preview.get_by_role('spinbutton').fill('2')

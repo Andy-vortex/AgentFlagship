@@ -12,6 +12,7 @@ const src = fileURLToPath(new URL('../src/', import.meta.url));
 /** Buttons that agree to nothing one could have missed: the file, the button's name in it, and why. */
 const ALONE: Record<string, { name: RegExp; why: string }> = {
   'components/ExternalSourcesPanel.tsx': { name: /^`source /, why: 'one line, all of it beside the box, and it can be unticked' },
+  'components/RoutingPolicyTab.tsx': { name: /^`routing-(verify|cli-review) /, why: 'one line beside the checkbox, draft-only and can be unticked' },
   'components/WorkspaceCommandsPanel.tsx': { name: / revoke`$/, why: 'it takes a consent away' },
 };
 
