@@ -103,7 +103,15 @@ static RECORD_TURN: Mutex<()> = Mutex::new(());
 /// Registered local folder project IDs owned by this kernel, keyed by normalized `data_dir` key.
 /// Populated when `db::open_database` opens `<data_dir>/history.db` and kept in sync by
 /// `registry::register` and `registry::remove`.
+/// Used ONLY by the narrow recognition path ([`mirror_base`]) for orphan lock recognition/cleanup.
 static REGISTERED_COPIES: LazyLock<Mutex<HashMap<String, HashSet<String>>>> = LazyLock::new(Mutex::default);
+
+/// Data directories owned by this kernel process (kept independently of whether `registry::list`
+/// succeeded or whether an individual project id is in [`REGISTERED_COPIES`]).
+/// Used by [`hold_direct_cli`] (the wide protection path) when a caller does not pass `data_dir`
+/// explicitly; production [`crate::orchestrator::direct::run_cli`] passes `&state.data_dir`
+/// directly via [`hold_direct_cli_in`].
+static KNOWN_DATA_DIRS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
 
 /// Internal copies (`path_key(&base)`) on which at least one git command in this kernel run ended
 /// without confirming an empty process tree. Monotonic: entries are never removed during a run.
@@ -175,23 +183,37 @@ impl Drop for DirectCliGuard {
     }
 }
 
-/// Acquires [`DirectCliGuard`] when `cwd` is a registered internal copy's mirror; returns
-/// `Ok(None)` for any other folder without touching disk.
+/// Acquires [`DirectCliGuard`] when `cwd` resolves anywhere under `<data_dir>/local/<12-hex-id>/`
+/// for `data_dir` (wide protection check — see [`copy_to_protect`]); returns `Ok(None)` otherwise.
 ///
 /// Increments `DIRECT_CLI_STATE` before awaiting [`lock::cli_shared`] inside `spawn_blocking`
 /// (which blocks on lock contention and retries transient I/O errors up to `RUN_ATTEMPTS` times).
 /// If acquiring the cross-process lock still fails (I/O error after retries or blocking task join
 /// error), decrements `DIRECT_CLI_STATE` back, logs a warning, and returns `Err` so the caller
 /// MUST refuse to start the supervisor CLI.
+pub(crate) async fn hold_direct_cli_in(data_dir: &Path, cwd: &Path) -> Result<Option<DirectCliGuard>, DirectCliLockError> {
+    let Some((resolved_data_dir, id)) = copy_to_protect(data_dir, cwd) else {
+        return Ok(None);
+    };
+    hold_direct_cli_for_owner(resolved_data_dir, id).await.map(Some)
+}
+
+/// Acquires [`DirectCliGuard`] when `cwd` resolves under any known kernel `data_dir`'s
+/// `local/<12-hex-id>/` (wide protection check — see [`copy_to_protect`]); returns `Ok(None)`
+/// otherwise. Production callers that already have `state.data_dir` should call
+/// [`hold_direct_cli_in`] directly.
 pub(crate) async fn hold_direct_cli(cwd: &Path) -> Result<Option<DirectCliGuard>, DirectCliLockError> {
-    let Some(base) = mirror_base(cwd) else {
-        return Ok(None);
-    };
-    let Some((data_dir, id)) = copy_owner_parts(&base) else {
-        return Ok(None);
-    };
-    let data_dir = data_dir.to_path_buf();
-    let id_owned = id.to_string();
+    let dirs: Vec<PathBuf> = KNOWN_DATA_DIRS.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
+    for data_dir in dirs {
+        if let Some((resolved_data_dir, id)) = copy_to_protect(&data_dir, cwd) {
+            return hold_direct_cli_for_owner(resolved_data_dir, id).await.map(Some);
+        }
+    }
+    Ok(None)
+}
+
+async fn hold_direct_cli_for_owner(data_dir: PathBuf, id_owned: String) -> Result<DirectCliGuard, DirectCliLockError> {
+    let base = data_dir.join("local").join(&id_owned);
     let base_key = path_key(&base);
     {
         let mut table = DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner());
@@ -205,7 +227,7 @@ pub(crate) async fn hold_direct_cli(cwd: &Path) -> Result<Option<DirectCliGuard>
     let id_for_log = id_owned.clone();
     let acquired = tokio::task::spawn_blocking(move || lock::cli_shared(&data_dir, &id_owned)).await;
     match acquired {
-        Ok(Ok(held)) => Ok(Some(pending.into_guard(held))),
+        Ok(Ok(held)) => Ok(pending.into_guard(held)),
         Ok(Err(error)) => {
             drop(pending);
             logging::warn(
@@ -232,6 +254,14 @@ pub(crate) fn direct_cli_epoch_for_test(repo: &Path) -> u64 {
     let Some(base) = mirror_base(repo) else { return 0 };
     let base_key = path_key(&base);
     DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner()).get(&base_key).map_or(0, |&(_, epoch)| epoch)
+}
+
+#[cfg(test)]
+pub(crate) fn direct_cli_state_for_test(data_dir: &Path, id: &str) -> (usize, u64) {
+    let resolved = resolve_for_protection(data_dir);
+    let base = resolved.join("local").join(id);
+    let base_key = path_key(&base);
+    DIRECT_CLI_STATE.lock().unwrap_or_else(|p| p.into_inner()).get(&base_key).copied().unwrap_or((0, 0))
 }
 
 fn copy_owner_parts(base: &Path) -> Option<(&Path, &str)> {
@@ -327,6 +357,10 @@ fn data_dir_keys(data_dir: &Path) -> Vec<String> {
 /// Registers this kernel's `data_dir` and loads all currently registered `local_projects` IDs from
 /// `conn` into the in-memory ownership table. Called once per `db::open_database`.
 pub(crate) fn register_data_dir(data_dir: &Path, conn: &Connection) {
+    {
+        let mut known = KNOWN_DATA_DIRS.lock().unwrap_or_else(|p| p.into_inner());
+        known.insert(registry::normalize(data_dir));
+    }
     let ids: HashSet<String> = registry::list(conn).map(|rows| rows.into_iter().map(|r| r.id).collect()).unwrap_or_default();
     let keys = data_dir_keys(data_dir);
     let mut table = REGISTERED_COPIES.lock().unwrap_or_else(|p| p.into_inner());
@@ -337,6 +371,10 @@ pub(crate) fn register_data_dir(data_dir: &Path, conn: &Connection) {
 
 /// Records a newly registered local folder project in the in-memory ownership table.
 pub(crate) fn note_registered_project(data_dir: &Path, id: &str) {
+    {
+        let mut known = KNOWN_DATA_DIRS.lock().unwrap_or_else(|p| p.into_inner());
+        known.insert(registry::normalize(data_dir));
+    }
     let keys = data_dir_keys(data_dir);
     let mut table = REGISTERED_COPIES.lock().unwrap_or_else(|p| p.into_inner());
     for key in keys {
@@ -365,6 +403,10 @@ pub(crate) fn forget_registered_project(id: &str, mirror_path: Option<&Path>) {
 #[cfg(test)]
 pub(crate) fn reset_for_restart_test(data_dir: &Path) {
     let keys = data_dir_keys(data_dir);
+    {
+        let mut known = KNOWN_DATA_DIRS.lock().unwrap_or_else(|p| p.into_inner());
+        known.retain(|d| !keys.contains(&path_key(d)));
+    }
     let mut table = REGISTERED_COPIES.lock().unwrap_or_else(|p| p.into_inner());
     for key in &keys {
         table.remove(key);
@@ -420,9 +462,146 @@ pub(crate) struct PreExisting {
     direct_cli_epoch: u64,
 }
 
-/// Pure in-memory check (zero disk I/O): returns `Some(base)` ONLY when `repo` has the exact
-/// `<data_dir>/local/<12-hex-id>/mirror` layout AND `<data_dir>` is a known data directory of this
-/// kernel AND `<12-hex-id>` is a registered project in `local_projects`.
+/// Pure lexical path normalization used as a fallback when [`crate::orchestrator::git_run::realpath`]
+/// cannot resolve a non-existent path: strips Windows `\\?\` / `\\?\UNC\` prefixes, resolves `.`
+/// and `..` components, and drops trailing separators.
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    };
+    #[cfg(not(windows))]
+    let stripped = raw.into_owned();
+
+    let mut out = PathBuf::new();
+    for comp in Path::new(&stripped).components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            Component::Normal(s) => out.push(s),
+        }
+    }
+    out
+}
+
+/// Resolves `path` to its real on-disk location (following symlinks/junctions, collapsing `..`,
+/// expanding Windows 8.3 short names, obtaining real on-disk casing, and stripping `\\?\`).
+/// When `path` itself does not exist on disk, resolves the longest existing ancestor via `realpath`
+/// and lexically appends the remaining tail; if no ancestor can be resolved, falls back to pure
+/// lexical normalization.
+fn resolve_for_protection(path: &Path) -> PathBuf {
+    if let Ok(real) = crate::orchestrator::git_run::realpath(path) {
+        return real;
+    }
+    let lex = lexical_normalize(path);
+    if let Ok(real) = crate::orchestrator::git_run::realpath(&lex) {
+        return real;
+    }
+    let mut tail = Vec::new();
+    let mut cursor = lex.as_path();
+    while let Some(parent) = cursor.parent() {
+        if let Some(name) = cursor.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(real_parent) = crate::orchestrator::git_run::realpath(parent) {
+            let mut combined = real_parent;
+            for part in tail.into_iter().rev() {
+                combined.push(part);
+            }
+            return lexical_normalize(&combined);
+        }
+        cursor = parent;
+    }
+    lex
+}
+
+fn is_valid_project_id(id: &str, ignores_case: bool) -> bool {
+    id.len() == 12
+        && if ignores_case {
+            id.bytes().all(|b| b.is_ascii_hexdigit())
+        } else {
+            id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+}
+
+fn component_eq(a: Component<'_>, b: Component<'_>, ignores_case: bool) -> bool {
+    if !ignores_case {
+        return a == b;
+    }
+    a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+}
+
+/// Core matching logic for [`copy_to_protect`] after both paths have been resolved:
+/// returns the lowercase 12-hex project id whenever `resolved_cwd` is at or under
+/// `<resolved_data_dir>/local/<12-hex-id>`.
+pub(crate) fn match_copy_under_data_dir(resolved_data_dir: &Path, resolved_cwd: &Path, ignores_case: bool) -> Option<String> {
+    let data_comps: Vec<Component<'_>> = resolved_data_dir.components().collect();
+    let cwd_comps: Vec<Component<'_>> = resolved_cwd.components().collect();
+    // Need at least `<data_dir> / local / <12-hex-id>`.
+    if cwd_comps.len() < data_comps.len() + 2 {
+        return None;
+    }
+    for (dc, cc) in data_comps.iter().zip(cwd_comps.iter()) {
+        if !component_eq(*dc, *cc, ignores_case) {
+            return None;
+        }
+    }
+    let Component::Normal(local_seg) = cwd_comps[data_comps.len()] else {
+        return None;
+    };
+    let local_str = local_seg.to_str()?;
+    let local_matches = if ignores_case { local_str.eq_ignore_ascii_case("local") } else { local_str == "local" };
+    if !local_matches {
+        return None;
+    }
+    let Component::Normal(id_seg) = cwd_comps[data_comps.len() + 1] else {
+        return None;
+    };
+    let id_str = id_seg.to_str()?;
+    if !is_valid_project_id(id_str, ignores_case) {
+        return None;
+    }
+    Some(if ignores_case { id_str.to_ascii_lowercase() } else { id_str.to_string() })
+}
+
+/// **Wide** recognition for the **protection** direction ([`hold_direct_cli`] / [`hold_direct_cli_in`]).
+///
+/// **Opposite direction from [`mirror_base`] — NEVER merge them into one function:**
+/// - [`mirror_base`] is deliberately **narrow** (zero disk I/O, exact `<data>/local/<id>/mirror`,
+///   exact case, must be in `REGISTERED_COPIES`) because it gates orphan lock recognition and
+///   cleanup: a false negative only skips one cleanup (safe), while a false positive could touch a
+///   wrong directory (dangerous).
+/// - `copy_to_protect` is deliberately **wide** (touches disk via `realpath` to resolve symlinks,
+///   junctions, `..`, Windows `\\?\`, 8.3 short names, and real casing; falls back to lexical
+///   normalization if the path does not exist; uses `volume_ignores_case` on case-insensitive
+///   volumes; matches any depth at or under `<data_dir>/local/<12-hex-id>/`; does NOT require
+///   `REGISTERED_COPIES`) because it gates whether a supervisor CLI must acquire `<id>.cli.lock`
+///   before starting: a false negative lets a CLI start lockless (dangerous, violates Invariant 甲),
+///   while a false positive only takes an extra harmless shared `.cli.lock` (safe).
+pub(crate) fn copy_to_protect(data_dir: &Path, cwd: &Path) -> Option<(PathBuf, String)> {
+    let resolved_data_dir = resolve_for_protection(data_dir);
+    let resolved_cwd = resolve_for_protection(cwd);
+    let ignores_case = super::writeback::volume_ignores_case(&resolved_data_dir);
+    let id = match_copy_under_data_dir(&resolved_data_dir, &resolved_cwd, ignores_case)?;
+    Some((resolved_data_dir, id))
+}
+
+/// Pure in-memory **narrow** check (zero disk I/O) for orphan lock recognition & cleanup ONLY
+/// (Invariant 乙 — opposite direction from [`copy_to_protect`], NEVER relax or merge):
+/// returns `Some(base)` ONLY when `repo` has the exact `<data_dir>/local/<12-hex-id>/mirror` layout
+/// AND `<data_dir>` is a known data directory of this kernel AND `<12-hex-id>` is a registered
+/// project in `local_projects`.
 /// Path shape alone is NEVER treated as proof — it only serves as a fast zero-lock reject.
 /// User Git repositories (even matching the shape), unregistered folders under `data_dir`, member
 /// worktrees, staging folders (`mirror.partial-*`), and `.git` subdirectories return `None`

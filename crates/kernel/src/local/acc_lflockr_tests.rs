@@ -534,6 +534,7 @@ async fn acc_lflockr4_direct_cli_blocks_recognition_and_cleanup() {
             cwd: &mirror_str,
             limit: Duration::from_secs(15),
             est_prompt: 0,
+            meter_prompt: None,
             model: None,
             prompt_chars: 1,
             by_stdin: None,

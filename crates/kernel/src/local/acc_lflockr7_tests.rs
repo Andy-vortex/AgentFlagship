@@ -11,19 +11,21 @@ use serde_json::{Value, json};
 use super::super::killed_locks::{self, DIRECT_CLI_LOCK_FAILED_MESSAGE, FILE as LOCK_RECORD_FILE};
 use super::super::lock;
 use super::super::routes::tests::world;
-use super::put;
+use super::{make_dir_link, put};
 use crate::orchestrator::direct::{self, Ask, CliUsage, Live, Outcome};
 use crate::orchestrator::store::{self, MessagePatch};
 use crate::{repo, util};
 
-/// Q1 (Blocker #1 - Invariant 甲): `hold_direct_cli` returns `Ok(None)` when `mirror_base(cwd)`
-/// fails to recognize a path that actually resolves inside a registered internal copy:
+/// Q1 (Blocker #1 - Invariant 甲): `hold_direct_cli` / `hold_direct_cli_in` MUST recognize every
+/// spelling that resolves under `<data>/local/<12-hex-id>/` and acquire `<project>.cli.lock`
+/// (and refuse to start the supervisor CLI when `<data>/local-locks` is blocked):
+/// - exact `mirror`, trailing slash, Windows `\\?\` prefix
 /// - subdirectory `<data>/local/<id>/mirror/sub`
 /// - unnormalized `<data>/local/<id>/mirror/../mirror`
 /// - Windows/macOS case variants `<data>/local/<id>/MIRROR` and `<data>/LOCAL/<id>/mirror`
-/// Meanwhile trailing slash and Windows `\\?\` prefix ARE recognized.
-/// When `hold_direct_cli` returns `Ok(None)`, `direct::run_cli` starts the supervisor CLI with NO
-/// `<project>.cli.lock` and NO `DIRECT_CLI_STATE` active count.
+/// - symlink / Windows directory junction pointing to `mirror`
+/// - project ID missing from in-memory `REGISTERED_COPIES`
+/// - Windows 8.3 short name (tested whenever the volume has 8.3 enabled)
 #[tokio::test(flavor = "multi_thread")]
 async fn acc_r7_q1_mirror_base_misses_subdir_dotdot_and_case_variants() {
     let mut w = world("acc-r7-q1").await;
@@ -35,69 +37,125 @@ async fn acc_r7_q1_mirror_base_misses_subdir_dotdot_and_case_variants() {
     let sub = mirror.join("sub");
     fs::create_dir_all(&sub).unwrap();
 
-    // Positive controls: exact mirror, trailing slash, and Windows `\\?\` prefix ARE recognized.
-    let g_exact = killed_locks::hold_direct_cli(&mirror).await.unwrap();
-    assert!(g_exact.is_some(), "exact mirror path must acquire DirectCliGuard");
-    drop(g_exact);
+    // Directory symlink / Windows junction pointing at `mirror`.
+    // On Windows, `make_dir_link` panics loudly if `mklink /J` fails (never silently passes).
+    let link_parent = util::test_dir("acc-r7-q1-link");
+    let link_to_mirror = link_parent.join("mirror-link");
+    make_dir_link(&link_to_mirror, &mirror);
 
-    let with_slash = PathBuf::from(format!("{}{}", mirror.display(), std::path::MAIN_SEPARATOR));
-    let g_slash = killed_locks::hold_direct_cli(&with_slash).await.unwrap();
-    assert!(g_slash.is_some(), "trailing slash mirror path must acquire DirectCliGuard");
-    drop(g_slash);
-
+    // Build all path spellings that must be protected.
+    #[allow(unused_mut)]
+    let mut variants: Vec<(&str, PathBuf)> = vec![
+        ("exact", mirror.clone()),
+        ("trailing_slash", PathBuf::from(format!("{}{}", mirror.display(), std::path::MAIN_SEPARATOR))),
+        ("subdir", sub.clone()),
+        ("dotdot", mirror.join("..").join("mirror")),
+        ("dir_link", link_to_mirror.clone()),
+    ];
     #[cfg(windows)]
     {
-        let verbatim = PathBuf::from(format!(r"\\?\{}", mirror.display()));
-        let g_verbatim = killed_locks::hold_direct_cli(&verbatim).await.unwrap();
-        assert!(g_verbatim.is_some(), "Windows verbatim prefix must acquire DirectCliGuard");
-        drop(g_verbatim);
+        variants.push(("verbatim", PathBuf::from(format!(r"\\?\{}", mirror.display()))));
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        variants.push(("upper_mirror", w.data.join("local").join(&id).join("MIRROR")));
+        variants.push(("upper_local", w.data.join("LOCAL").join(&id).join("mirror")));
     }
 
-    // Attack A: subdirectory inside internal copy -> mirror_base returns None -> lockless start!
-    let sub_guard = killed_locks::hold_direct_cli(&sub).await.unwrap();
-    println!("Q1_SUBDIR_RETURNED_NONE={}", sub_guard.is_none());
-    assert!(sub_guard.is_none(), "reproducer: current mirror_base misses mirror/sub");
+    // 1. Every variant must acquire `DirectCliGuard` and genuinely hold OS `<id>.cli.lock`.
+    for (label, path) in &variants {
+        let guard = killed_locks::hold_direct_cli(path)
+            .await
+            .unwrap_or_else(|e| panic!("Q1 ({label}): hold_direct_cli failed unexpectedly: {e:?}"))
+            .unwrap_or_else(|| panic!("Q1 ({label}): hold_direct_cli must recognize {} and take .cli.lock", path.display()));
+        assert!(lock::try_no_cli(&w.data, &id).unwrap().is_none(), "Q1 ({label}): OS .cli.lock must be held while DirectCliGuard is alive");
+        drop(guard);
+        assert!(lock::try_no_cli(&w.data, &id).unwrap().is_some(), "Q1 ({label}): OS .cli.lock must be released on drop");
+    }
 
-    // Prove `direct::run_cli` actually starts a CLI in `mirror/sub` even when `local-locks` is
-    // blocked and `try_no_cli` would succeed on normal locks.
+    // 2. Even when `id` is missing from `REGISTERED_COPIES` (e.g. registered by another process
+    //    or `registry::list` failed at startup), wide protection MUST still take `.cli.lock`.
+    killed_locks::forget_registered_project(&id, Some(&mirror));
+    assert!(killed_locks::mirror_base(&mirror).is_none(), "narrow mirror_base must reject unregistered id");
+    let guard_unreg = killed_locks::hold_direct_cli(&mirror)
+        .await
+        .unwrap()
+        .expect("Q1 (unregistered id): wide hold_direct_cli must STILL acquire .cli.lock");
+    assert!(lock::try_no_cli(&w.data, &id).unwrap().is_none());
+    drop(guard_unreg);
+    killed_locks::note_registered_project(&w.data, &id);
+
+    // 3. Windows 8.3 short name check (if the volume generates 8.3 short names).
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let long_sub = mirror.join("long folder name for 83 test");
+        fs::create_dir_all(&long_sub).unwrap();
+        let out = std::process::Command::new("cmd")
+            .args(["/c", &format!("for %I in (\"{}\") do @echo %~sI", long_sub.display())])
+            .stdin(std::process::Stdio::null())
+            .creation_flags(0x0800_0000)
+            .output()
+            .unwrap();
+        let short_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !short_str.is_empty() && short_str.contains('~') {
+            let short_path = PathBuf::from(&short_str);
+            let g_short = killed_locks::hold_direct_cli(&short_path).await.unwrap().expect("Q1 (8.3 short name): must acquire .cli.lock");
+            assert!(lock::try_no_cli(&w.data, &id).unwrap().is_none());
+            drop(g_short);
+            println!("Q1_SHORT_83_TESTED={short_str}");
+        } else {
+            println!("Q1_SHORT_83_UNAVAILABLE_ON_VOLUME=true");
+        }
+    }
+
+    // 4. When `<data>/local-locks` is blocked, `direct::run_cli` MUST refuse to start the CLI for
+    //    every single variant (none may start locklessly).
+    let locks_dir = w.data.join("local-locks");
+    if locks_dir.is_dir() {
+        fs::remove_dir_all(&locks_dir).unwrap();
+    }
+    fs::write(&locks_dir, b"block-locks-dir").unwrap();
+
     let cli_dir = util::test_dir("acc-r7-q1-cli");
-    let ran_marker = cli_dir.join("subdir-ran.marker");
+    let ran_marker = cli_dir.join("variant-ran.marker");
     let script = format!(
         "fs.writeFileSync({}, 'ran-without-lock'); say('ok');",
         serde_json::to_string(&ran_marker.to_string_lossy().into_owned()).unwrap(),
     );
     let exe = direct::stdin_tests::stand_in(&cli_dir, "claude", &script);
-    let sub_str = sub.to_string_lossy().into_owned();
-    let usage = CliUsage {
-        cwd: &sub_str,
-        limit: Duration::from_secs(30),
-        est_prompt: 0,
-        model: None,
-        prompt_chars: 1,
-        by_stdin: None,
-        instead: "",
+
+    // Exhaust retries fast only once per key variant (subdir, dotdot, dir_link, case).
+    let check_variants: Vec<(&str, PathBuf)> = {
+        #[allow(unused_mut)]
+        let mut v = vec![("subdir", sub.clone()), ("dotdot", mirror.join("..").join("mirror")), ("dir_link", link_to_mirror.clone())];
+        #[cfg(any(windows, target_os = "macos"))]
+        v.push(("upper_mirror", w.data.join("local").join(&id).join("MIRROR")));
+        v
     };
-    let mut live = Live::quiet(&w.state, "s-q1-sub");
-    let out = direct::run_cli(&w.state, "claude", &exe.to_string_lossy(), vec!["-p".into(), "hi".into()], &mut live, &usage).await;
-    println!("Q1_SUBDIR_CLI_STARTED_LOCKLESS={}", out.is_some() && ran_marker.exists());
-    assert!(out.is_some() && ran_marker.exists(), "reproducer: CLI started locklessly in mirror/sub");
-
-    // Attack B: `mirror/../mirror` unnormalized path -> mirror_base returns None.
-    let dotdot = mirror.join("..").join("mirror");
-    let dotdot_guard = killed_locks::hold_direct_cli(&dotdot).await.unwrap();
-    println!("Q1_DOTDOT_RETURNED_NONE={}", dotdot_guard.is_none());
-    assert!(dotdot_guard.is_none(), "reproducer: current mirror_base misses mirror/../mirror");
-
-    // Attack C (Windows/macOS case-insensitive FS): `MIRROR` / `LOCAL` -> mirror_base returns None.
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        let upper_mirror = w.data.join("local").join(&id).join("MIRROR");
-        let upper_local = w.data.join("LOCAL").join(&id).join("mirror");
-        let g_um = killed_locks::hold_direct_cli(&upper_mirror).await.unwrap();
-        let g_ul = killed_locks::hold_direct_cli(&upper_local).await.unwrap();
-        println!("Q1_UPPER_MIRROR_RETURNED_NONE={} Q1_UPPER_LOCAL_RETURNED_NONE={}", g_um.is_none(), g_ul.is_none());
-        assert!(g_um.is_none() && g_ul.is_none(), "reproducer: current mirror_base misses case variants on case-insensitive FS");
+    for (label, path) in &check_variants {
+        let cwd_str = path.to_string_lossy().into_owned();
+        let usage = CliUsage {
+            cwd: &cwd_str,
+            limit: Duration::from_secs(30),
+            est_prompt: 0,
+            meter_prompt: None,
+            model: None,
+            prompt_chars: 1,
+            by_stdin: None,
+            instead: "",
+        };
+        let mut live = Live::quiet(&w.state, "s-q1");
+        let out = direct::run_cli(&w.state, "claude", &exe.to_string_lossy(), vec!["-p".into(), "hi".into()], &mut live, &usage).await;
+        assert!(out.is_none(), "Q1 ({label}): run_cli MUST return None when .cli.lock fails");
+        assert!(!ran_marker.exists(), "Q1 ({label}): supervisor CLI MUST NEVER start without .cli.lock");
     }
+
+    let _ = fs::remove_file(&locks_dir);
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&link_to_mirror);
+    #[cfg(not(windows))]
+    let _ = fs::remove_file(&link_to_mirror);
 }
 
 /// Q2 & Q3:
@@ -254,10 +312,11 @@ async fn acc_r7_q5_reply_failure_states_quota_leak_status_inquiry_and_unattended
         }
     };
 
-    // Case 1: empty session + quota leak check.
+    // Case 1: empty session + Invariant 丙 (zero quota recorded in memory AND on disk).
     let s1 = make_session("q5-empty").await;
-    let used_before = w.state.quotas.quota("claude").and_then(|q| q["usedTokens"].as_u64()).unwrap_or(0);
-    let prompt_before = w.state.quotas.quota("claude").and_then(|q| q["promptTokens"].as_u64()).unwrap_or(0);
+    let quota_file = w.data.join("quota-usage.json");
+    let quota_before_mem = w.state.quotas.quota("claude");
+    let quota_before_disk = fs::read(&quota_file).ok();
     let res1 = direct::reply(
         &w.state,
         Ask {
@@ -276,12 +335,12 @@ async fn acc_r7_q5_reply_failure_states_quota_leak_status_inquiry_and_unattended
     .await;
     assert_eq!(res1.err().as_deref(), Some(DIRECT_CLI_LOCK_FAILED_MESSAGE));
     assert!(!ran_marker.exists());
-    let used_after = w.state.quotas.quota("claude").and_then(|q| q["usedTokens"].as_u64()).unwrap_or(0);
-    let prompt_after = w.state.quotas.quota("claude").and_then(|q| q["promptTokens"].as_u64()).unwrap_or(0);
-    println!("Q5_QUOTA_LEAKED_USED={} Q5_QUOTA_LEAKED_PROMPT={}", used_after - used_before, prompt_after - prompt_before);
-    assert!(
-        used_after > used_before && prompt_after > prompt_before,
-        "reproducer: quotas.record_prompt leaked tokens even though CLI never started"
+    let quota_after_mem = w.state.quotas.quota("claude");
+    let quota_after_disk = fs::read(&quota_file).ok();
+    assert_eq!(quota_after_mem, quota_before_mem, "Invariant 丙: in-memory quota must be identical when CLI did not start");
+    assert_eq!(
+        quota_after_disk, quota_before_disk,
+        "Invariant 丙: quota-usage.json must be byte-for-byte identical when CLI did not start"
     );
 
     // Case 2: session with active thread -> returns to EXECUTING.

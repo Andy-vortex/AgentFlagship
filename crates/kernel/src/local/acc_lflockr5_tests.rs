@@ -14,7 +14,6 @@ use super::super::routes::tests::world;
 use super::put;
 use crate::util;
 
-#[cfg(windows)]
 const Q12_OTHER_PROC_ENV: &str = "AF_TEST_ACCR5_Q12_OTHER";
 
 /// Q10:
@@ -236,11 +235,9 @@ async fn acc_r5_q11_cancel_hold_direct_cli_while_blocked_cleans_up_state_and_loc
     println!("Q11_CANCEL_CLEANUP_OK=true epoch0={epoch0} waiting={epoch_while_waiting} after_cancel={epoch_after_cancel}");
 }
 
-/// Helper subprocess for Q12 (Windows): opens the same data_dir DB, acquires exclusive project
-/// lock, runs `prepare_before_git` (which calls `try_no_cli`), waits for parent to create
-/// `index.lock` (simulating parent's active supervisor CLI), then runs `record_orphan_after_kill`
-/// and reports whether it recorded the orphan lock.
-#[cfg(windows)]
+/// Helper subprocess for Q12 (Windows & Unix): opens the same data_dir DB, acquires exclusive
+/// project lock, runs `prepare_before_git` (which calls `try_no_cli`), waits for parent to signal
+/// go, then runs `record_orphan_after_kill` to verify it never misrecognizes a supervisor CLI lock.
 #[test]
 fn acc_r5_q12_other_process_probe_subprocess() {
     let Some(spec) = std::env::var_os(Q12_OTHER_PROC_ENV) else { return };
@@ -307,6 +304,7 @@ async fn acc_r5_q12_transient_share_mode_0_this_proc_fails_other_proc_succeeds()
         cwd: &cwd,
         limit: Duration::from_secs(30),
         est_prompt: 0,
+        meter_prompt: None,
         model: None,
         prompt_chars: 1,
         by_stdin: None,
@@ -349,6 +347,88 @@ async fn acc_r5_q12_transient_share_mode_0_this_proc_fails_other_proc_succeeds()
         !rec_path.is_file(),
         "Q12: another process must NEVER misrecognize a supervisor CLI lock as orphan because the CLI never started"
     );
+
+    let _ = fs::remove_file(&ready_flag);
+    let _ = fs::remove_file(&go_flag);
+}
+
+/// Q12 (Unix counterpart): Replace `<data>/local-locks` with a regular file so `hold_direct_cli`
+/// fails all retries and `direct::run_cli` refuses to start the supervisor CLI; after removing the
+/// blocker file, spawn a second real process probe and assert no orphan lock is recorded.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn acc_r9_q12_unix_lock_dir_blocked_this_proc_fails_other_proc_succeeds() {
+    use std::process::{Command, Stdio};
+
+    let mut w = world("acc-r9-q12-unix").await;
+    let user = util::test_dir("acc-r9-q12-unix-user");
+    put(&user, "a.txt", b"v1");
+    let project = w.import(&user, Value::Null).await;
+    let id = project["id"].as_str().unwrap().to_string();
+    let base = w.data.join("local").join(&id);
+    let mirror = base.join("mirror");
+    let index_lock = mirror.join(".git").join("index.lock");
+    let rec_path = base.join(LOCK_RECORD_FILE);
+
+    let cli_dir = util::test_dir("acc-r9-q12-unix-cli");
+    let ran_marker = cli_dir.join("cli-ran.marker");
+    let script = format!(
+        "fs.writeFileSync({}, 'ran'); fs.writeFileSync({}, 'supervisor-cli-active-lock'); say('ok');",
+        serde_json::to_string(&ran_marker.to_string_lossy().into_owned()).unwrap(),
+        serde_json::to_string(&index_lock.to_string_lossy().into_owned()).unwrap(),
+    );
+    let exe = crate::orchestrator::direct::stdin_tests::stand_in(&cli_dir, "claude", &script);
+
+    // Block `<data>/local-locks` with a regular file so `hold_direct_cli` fails all retries.
+    let locks_dir = w.data.join("local-locks");
+    if locks_dir.is_dir() {
+        fs::remove_dir_all(&locks_dir).unwrap();
+    }
+    fs::write(&locks_dir, b"unix-q12-blocker").unwrap();
+
+    let cwd = mirror.to_string_lossy().into_owned();
+    let usage = crate::orchestrator::direct::CliUsage {
+        cwd: &cwd,
+        limit: Duration::from_secs(30),
+        est_prompt: 0,
+        meter_prompt: None,
+        model: None,
+        prompt_chars: 1,
+        by_stdin: None,
+        instead: "",
+    };
+    let mut live = crate::orchestrator::direct::Live::quiet(&w.state, "s-q12-unix");
+    let out =
+        crate::orchestrator::direct::run_cli(&w.state, "claude", &exe.to_string_lossy(), vec!["-p".into(), "hi".into()], &mut live, &usage)
+            .await;
+    assert!(out.is_none(), "Q12 (Unix): run_cli must return None when .cli.lock cannot be acquired");
+    assert!(!ran_marker.exists(), "Q12 (Unix): supervisor CLI must NEVER start without .cli.lock");
+    assert!(!index_lock.exists(), "Q12 (Unix): index.lock must not exist because supervisor CLI never started");
+
+    // Unblock `local-locks` and spawn second real process probe.
+    fs::remove_file(&locks_dir).unwrap();
+
+    let ready_flag = base.join("q12-unix-ready.flag");
+    let go_flag = base.join("q12-unix-go.flag");
+    let env_val = format!("{}|{}|{}|{}", w.data.display(), id, ready_flag.display(), go_flag.display());
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "local::killed_locks_tests::acc_lflockr5_tests::acc_r5_q12_other_process_probe_subprocess", "--nocapture"])
+        .env(Q12_OTHER_PROC_ENV, &env_val)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ready_flag.is_file() {
+        assert!(std::time::Instant::now() < deadline, "Q12 (Unix): child process never became ready");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    fs::write(&go_flag, b"go").unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "Q12 (Unix): child process exited with {status:?}");
+    assert!(!rec_path.is_file(), "Q12 (Unix): second process must NEVER record an orphan lock");
 
     let _ = fs::remove_file(&ready_flag);
     let _ = fs::remove_file(&go_flag);
@@ -460,6 +540,7 @@ async fn acc_r7_transient_cli_lock_error_recovers_within_retries_and_holds_lock(
         cwd: &cwd,
         limit: Duration::from_secs(30),
         est_prompt: 0,
+        meter_prompt: None,
         model: None,
         prompt_chars: 1,
         by_stdin: None,
