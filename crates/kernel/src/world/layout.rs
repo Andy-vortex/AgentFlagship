@@ -9,14 +9,16 @@
 //! here (the interface shows them). A piece that stood somewhere legal before the office grew and
 //! no longer does stays where it is until the interface puts it away.
 //!
-//! Order of the checks (each refusal changes nothing). A placement: the request's shape (400
-//! `INVALID_LAYOUT`); the item (404 `OWNED_ITEM_NOT_FOUND`); furniture of the treasury (400
-//! `NOT_PLACEABLE`); already exactly there: 200, nothing changes, whatever the revision (so a retry
-//! whose first answer was lost succeeds); the revision (409 `LAYOUT_CONFLICT`); the room (409
-//! `PLACEMENT_OUT_OF_ROOM`); for a piece that comes out of storage, the limit (409
-//! `PLACEMENT_LIMIT`). Decor: the shape, the item, then its place (400 `DECOR_SLOT_MISMATCH`).
-//! Every real change raises the layout's revision by one.
+//! Order of the checks (each refusal changes nothing). All four writes share one revision gate
+//! (`gate_change`): already in the requested state → 200, nothing changes, whatever the revision
+//! (so a retry whose first answer was lost succeeds); otherwise a stale revision → 409
+//! `LAYOUT_CONFLICT`, nothing changes; matching revision → apply and raise the revision by one.
+//! A placement: shape (400 `INVALID_LAYOUT`), item (404 `OWNED_ITEM_NOT_FOUND`), furniture of the
+//! treasury (400 `NOT_PLACEABLE`), `gate_change`, room (409 `PLACEMENT_OUT_OF_ROOM`), limit for a
+//! piece coming out of storage (409 `PLACEMENT_LIMIT`). Put away: shape, `gate_change`. Decor:
+//! shape, item, place (400 `DECOR_SLOT_MISMATCH`), `gate_change`. Clear decor: shape, `gate_change`.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
@@ -173,18 +175,54 @@ fn check_owned_id(owned_id: &str) -> ApiResult<()> {
     if validate::is_owned_id(owned_id) { Ok(()) } else { Err(invalid("物品 id 应为 own_ 加 16 位小写十六进制")) }
 }
 
+/// Parses the non-negative integer `revision` from a JSON request body.
+fn body_revision(body: &Value) -> ApiResult<i64> {
+    let seen = body.get("revision").and_then(Value::as_i64).ok_or_else(|| invalid("revision 应为整数"))?;
+    if seen < 0 {
+        return Err(invalid("revision 不能是负数"));
+    }
+    Ok(seen)
+}
+
+/// Parses the required non-negative integer `revision` query parameter for `DELETE` layout routes.
+pub fn query_revision(query: &HashMap<String, String>) -> ApiResult<i64> {
+    let raw = query.get("revision").ok_or_else(|| invalid("缺少 revision"))?;
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid("revision 应为非负整数"));
+    }
+    raw.parse::<i64>().map_err(|_| invalid("revision 应为非负整数"))
+}
+
+enum LayoutGate {
+    Unchanged(Value),
+    Proceed,
+}
+
+/// The one revision check shared by all four layout writes (`place`, `put_away`, `choose_decor`,
+/// `clear_decor`):
+/// 1. Already in the requested state → 200, nothing changes, revision stays (retries succeed);
+/// 2. Otherwise, revision mismatch → 409 `LAYOUT_CONFLICT`, nothing changes;
+/// 3. Revision matches → proceed to apply and bump the revision.
+fn gate_change(tx: &Connection, already_there: bool, seen: i64) -> ApiResult<LayoutGate> {
+    if already_there {
+        return Ok(LayoutGate::Unchanged(layout(tx)?));
+    }
+    if seen != revision(tx)? {
+        return Err(conflict("办公室的布置刚在别处改过，请看过最新的样子再改", "LAYOUT_CONFLICT"));
+    }
+    Ok(LayoutGate::Proceed)
+}
+
 /// Puts the furniture `owned_id` where `body` (a `PlaceFurnitureRequest`) says, out of storage or
 /// from where it stood; returns the `WorldLayout` and whether anything changed. One IMMEDIATE
 /// transaction.
 pub fn place(conn: &mut Connection, owned_id: &str, body: &Value) -> ApiResult<(Value, bool)> {
     check_owned_id(owned_id)?;
     let whole = |name: &str| body.get(name).and_then(Value::as_i64).ok_or_else(|| invalid(&format!("{name} 应为整数")));
-    let (col, row, rotation, seen) = (whole("col")?, whole("row")?, whole("rotation")?, whole("revision")?);
+    let (col, row, rotation) = (whole("col")?, whole("row")?, whole("rotation")?);
+    let seen = body_revision(body)?;
     if ![0, 90, 180, 270].contains(&rotation) {
         return Err(invalid("rotation 只能是 0、90、180、270"));
-    }
-    if seen < 0 {
-        return Err(invalid("revision 不能是负数"));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (item, company) = owned_item(&tx, owned_id)?;
@@ -196,11 +234,8 @@ pub fn place(conn: &mut Connection, owned_id: &str, body: &Value) -> ApiResult<(
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()?;
-    if current == Some((col, row, rotation)) {
-        return Ok((layout(&tx)?, false));
-    }
-    if seen != revision(&tx)? {
-        return Err(conflict("办公室的布置刚在别处改过，请看过最新的样子再摆", "LAYOUT_CONFLICT"));
+    if let LayoutGate::Unchanged(unchanged) = gate_change(&tx, current == Some((col, row, rotation)), seen)? {
+        return Ok((unchanged, false));
     }
     let (w, d) = cells_of(item, rotation);
     if !grid(level(&tx)?).takes(col, row, w, d) {
@@ -225,13 +260,18 @@ pub fn place(conn: &mut Connection, owned_id: &str, body: &Value) -> ApiResult<(
 }
 
 /// Puts the furniture `owned_id` back into storage. An item that does not stand, or does not
-/// exist, changes nothing.
-pub fn put_away(conn: &mut Connection, owned_id: &str) -> ApiResult<(Value, bool)> {
+/// exist, changes nothing (whatever `seen`). Otherwise `seen` must match the current revision.
+pub fn put_away(conn: &mut Connection, owned_id: &str, seen: i64) -> ApiResult<(Value, bool)> {
     check_owned_id(owned_id)?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if tx.execute("DELETE FROM world_placements WHERE owned_id = ?", [owned_id])? == 0 {
-        return Ok((layout(&tx)?, false));
+    if seen < 0 {
+        return Err(invalid("revision 不能是负数"));
     }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let stands: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM world_placements WHERE owned_id = ?)", [owned_id], |r| r.get(0))?;
+    if let LayoutGate::Unchanged(unchanged) = gate_change(&tx, !stands, seen)? {
+        return Ok((unchanged, false));
+    }
+    tx.execute("DELETE FROM world_placements WHERE owned_id = ?", [owned_id])?;
     finish(tx)
 }
 
@@ -243,11 +283,12 @@ fn decor_slot(slot: &str) -> ApiResult<DecorSlot> {
         .ok_or_else(|| invalid("装修位置只能是 floor、wall、light、window"))
 }
 
-/// Uses the decor `body` (an `EquipRequest`) names in `slot`, replacing what was there.
+/// Uses the decor `body` (a `ChooseDecorRequest`) names in `slot`, replacing what was there.
 pub fn choose_decor(conn: &mut Connection, slot: &str, body: &Value) -> ApiResult<(Value, bool)> {
     let wanted = decor_slot(slot)?;
     let owned_id = body.get("ownedId").and_then(Value::as_str).ok_or_else(|| invalid("缺少 ownedId"))?;
     check_owned_id(owned_id)?;
+    let seen = body_revision(body)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (item, company) = owned_item(&tx, owned_id)?;
     if !item.is_some_and(|item| company && item.category == Category::Decor && item.decor_slot == Some(wanted)) {
@@ -255,8 +296,8 @@ pub fn choose_decor(conn: &mut Connection, slot: &str, body: &Value) -> ApiResul
     }
     let current: Option<String> =
         tx.query_row("SELECT owned_id FROM world_decor_choice WHERE slot = ?", [slot], |r| r.get(0)).optional()?;
-    if current.as_deref() == Some(owned_id) {
-        return Ok((layout(&tx)?, false));
+    if let LayoutGate::Unchanged(unchanged) = gate_change(&tx, current.as_deref() == Some(owned_id), seen)? {
+        return Ok((unchanged, false));
     }
     tx.execute("DELETE FROM world_decor_choice WHERE slot = ?", [slot])?;
     tx.execute(
@@ -266,13 +307,19 @@ pub fn choose_decor(conn: &mut Connection, slot: &str, body: &Value) -> ApiResul
     finish(tx)
 }
 
-/// Goes back to the default look of `slot`; without a choice nothing changes.
-pub fn clear_decor(conn: &mut Connection, slot: &str) -> ApiResult<(Value, bool)> {
+/// Goes back to the default look of `slot`; without a choice nothing changes (whatever `seen`).
+/// Otherwise `seen` must match the current revision.
+pub fn clear_decor(conn: &mut Connection, slot: &str, seen: i64) -> ApiResult<(Value, bool)> {
     decor_slot(slot)?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if tx.execute("DELETE FROM world_decor_choice WHERE slot = ?", [slot])? == 0 {
-        return Ok((layout(&tx)?, false));
+    if seen < 0 {
+        return Err(invalid("revision 不能是负数"));
     }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_decor: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM world_decor_choice WHERE slot = ?)", [slot], |r| r.get(0))?;
+    if let LayoutGate::Unchanged(unchanged) = gate_change(&tx, !has_decor, seen)? {
+        return Ok((unchanged, false));
+    }
+    tx.execute("DELETE FROM world_decor_choice WHERE slot = ?", [slot])?;
     finish(tx)
 }
 

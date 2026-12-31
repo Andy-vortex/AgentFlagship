@@ -301,12 +301,12 @@ fn purchases_rooms_and_the_layout_have_their_badges_and_pay_nothing() {
     let (level_one, _) = layout::place(&mut conn, &books, &json!({ "col": 0, "row": 10, "rotation": 0, "revision": 0 })).unwrap();
     assert_eq!(level_one["revision"], 1);
     assert_eq!(stored(&conn), ["first-placement", "first-purchase", "level-1", "level-2"]);
-    layout::put_away(&mut conn, &books).unwrap();
-    layout::choose_decor(&mut conn, "floor", &json!({ "ownedId": floor })).unwrap();
+    layout::put_away(&mut conn, &books, 1).unwrap();
+    layout::choose_decor(&mut conn, "floor", &json!({ "ownedId": floor, "revision": 2 })).unwrap();
     let all = ["first-decor", "first-placement", "first-purchase", "level-1", "level-2"];
     assert_eq!(stored(&conn), all, "putting it away again takes nothing back");
-    layout::clear_decor(&mut conn, "floor").unwrap();
-    layout::choose_decor(&mut conn, "floor", &json!({ "ownedId": floor })).unwrap();
+    layout::clear_decor(&mut conn, "floor", 3).unwrap();
+    layout::choose_decor(&mut conn, "floor", &json!({ "ownedId": floor, "revision": 4 })).unwrap();
     assert_eq!(stored(&conn), all);
 
     // A later room without the ones before it (a hand-edited file) does not raise the level.

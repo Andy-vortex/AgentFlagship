@@ -5774,7 +5774,7 @@ paths:
       operationId: "putApiWorldLayoutDecorSlot"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Uses an owned decor in one place of the office (floor, wall, light or window view), replacing what was there. The item must exist (404 OWNED_ITEM_NOT_FOUND) and be decor for this place owned by the treasury (400 DECOR_SLOT_MISMATCH); a malformed request is 400 INVALID_LAYOUT. Without a revision: the last request wins. A change raises the layout revision by one and sends WORLD_LAYOUT_UPDATED; choosing the decor already in use answers 200 with the layout unchanged and sends no event. Moves no money."
+      description: "Uses an owned decor in one place of the office (floor, wall, light or window view), replacing what was there. The item must exist (404 OWNED_ITEM_NOT_FOUND) and be decor for this place owned by the treasury (400 DECOR_SLOT_MISMATCH); a malformed request or a missing/non-integer/negative revision is 400 INVALID_LAYOUT. Choosing the decor already in use answers 200 whatever the revision, changing nothing and sending no event (so a retry after a lost answer succeeds). Otherwise revision must equal the layout's (409 LAYOUT_CONFLICT, nothing changes). A change raises the layout revision by one and sends WORLD_LAYOUT_UPDATED. Moves no money."
       parameters:
         - name: "slot"
           in: "path"
@@ -5790,7 +5790,7 @@ paths:
         content:
           "application/json":
             schema:
-              $ref: "#/components/schemas/EquipRequest"
+              $ref: "#/components/schemas/ChooseDecorRequest"
       responses:
         "200":
           description: "Success"
@@ -5821,6 +5821,15 @@ paths:
                   - $ref: "#/components/schemas/ApiErrorResponse"
                 x-codes:
                   - "OWNED_ITEM_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LAYOUT_CONFLICT"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
@@ -5830,7 +5839,7 @@ paths:
       operationId: "deleteApiWorldLayoutDecorSlot"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Goes back to the default look of one place. When a decor was in use there, the layout revision goes up by one and WORLD_LAYOUT_UPDATED is sent; otherwise 200 with the layout unchanged and no event (idempotent)."
+      description: "Goes back to the default look of one place. Requires query parameter revision (non-negative integer; missing or invalid is 400 INVALID_LAYOUT). When no decor is in use there, answers 200 with the layout unchanged and no event whatever the revision (idempotent retry). Otherwise revision must equal the layout's (409 LAYOUT_CONFLICT, nothing changes); when it matches, clears the slot, raises revision by one and sends WORLD_LAYOUT_UPDATED."
       parameters:
         - name: "slot"
           in: "path"
@@ -5841,6 +5850,13 @@ paths:
               - "wall"
               - "light"
               - "window"
+        - name: "revision"
+          in: "query"
+          required: true
+          description: "WorldLayout.revision the client has seen; another one is 409 LAYOUT_CONFLICT."
+          schema:
+            type: "integer"
+            minimum: 0
       responses:
         "200":
           description: "Success"
@@ -5861,6 +5877,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LAYOUT_CONFLICT"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
@@ -5933,13 +5958,20 @@ paths:
       operationId: "deleteApiWorldLayoutPlacementsOwnedId"
       x-kernel: "rust-only"
       x-source: "docs/kernel-contract/world-operations.json"
-      description: "Puts a piece of furniture back into storage. Without a revision: the last request wins. When it stood, the layout revision goes up by one and WORLD_LAYOUT_UPDATED is sent; a piece in storage or an id that is not owned answers 200 with the layout unchanged and sends no event (idempotent)."
+      description: "Puts a piece of furniture back into storage. Requires query parameter revision (non-negative integer; missing or invalid is 400 INVALID_LAYOUT). A piece already in storage or an id that is not owned answers 200 with the layout unchanged and sends no event whatever the revision (idempotent retry). Otherwise revision must equal the layout's (409 LAYOUT_CONFLICT, nothing changes); when it matches, removes the placement, raises revision by one and sends WORLD_LAYOUT_UPDATED."
       parameters:
         - name: "ownedId"
           in: "path"
           required: true
           schema:
             type: "string"
+        - name: "revision"
+          in: "query"
+          required: true
+          description: "WorldLayout.revision the client has seen; another one is 409 LAYOUT_CONFLICT."
+          schema:
+            type: "integer"
+            minimum: 0
       responses:
         "200":
           description: "Success"
@@ -5960,6 +5992,15 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "LAYOUT_CONFLICT"
         "500":
           $ref: "#/components/responses/InternalError"
       x-events:
@@ -6783,6 +6824,16 @@ components:
         - "kind"
         - "scheduleId"
         - "name"
+    ChooseDecorRequest:
+      type: "object"
+      properties:
+        ownedId:
+          type: "string"
+        revision:
+          type: "number"
+      required:
+        - "ownedId"
+        - "revision"
     CliStoreItem:
       type: "object"
       properties:

@@ -181,22 +181,32 @@ async fn place(State(state): State<Shared>, Path(owned_id): Path<String>, header
     change_layout(&state, move |conn| super::layout::place(conn, &owned_id, &request)).await
 }
 
-/// Route 10: `DELETE /api/world/layout/placements/{ownedId}` → `{ layout }`, `WORLD_LAYOUT_UPDATED`
-/// when the piece stood.
-async fn put_away(State(state): State<Shared>, Path(owned_id): Path<String>) -> ApiResult<Response> {
-    change_layout(&state, move |conn| super::layout::put_away(conn, &owned_id)).await
+/// Route 10: `DELETE /api/world/layout/placements/{ownedId}?revision=<n>` → `{ layout }`,
+/// `WORLD_LAYOUT_UPDATED` when the piece stood.
+async fn put_away(
+    State(state): State<Shared>,
+    Path(owned_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let seen = super::layout::query_revision(&query)?;
+    change_layout(&state, move |conn| super::layout::put_away(conn, &owned_id, seen)).await
 }
 
-/// Route 11: `PUT /api/world/layout/decor/{slot}` (`EquipRequest`) → `{ layout }`, `WORLD_LAYOUT_UPDATED`.
+/// Route 11: `PUT /api/world/layout/decor/{slot}` (`ChooseDecorRequest`) → `{ layout }`, `WORLD_LAYOUT_UPDATED`.
 async fn choose_decor(State(state): State<Shared>, Path(slot): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
     let request = layout_request(&headers, body).await?;
     change_layout(&state, move |conn| super::layout::choose_decor(conn, &slot, &request)).await
 }
 
-/// Route 12: `DELETE /api/world/layout/decor/{slot}` → `{ layout }`, `WORLD_LAYOUT_UPDATED` when a
-/// decor was in use there.
-async fn clear_decor(State(state): State<Shared>, Path(slot): Path<String>) -> ApiResult<Response> {
-    change_layout(&state, move |conn| super::layout::clear_decor(conn, &slot)).await
+/// Route 12: `DELETE /api/world/layout/decor/{slot}?revision=<n>` → `{ layout }`,
+/// `WORLD_LAYOUT_UPDATED` when a decor was in use there.
+async fn clear_decor(
+    State(state): State<Shared>,
+    Path(slot): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let seen = super::layout::query_revision(&query)?;
+    change_layout(&state, move |conn| super::layout::clear_decor(conn, &slot, seen)).await
 }
 
 /// Route 13: `PUT /api/world/milestones/seen` (`MarkMilestonesSeenRequest`) → `{ milestonesSeen }`.
@@ -693,20 +703,28 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let (piece, floor) = (format!("{base}/placements/own_0000000000000001"), format!("{base}/decor/floor"));
         let there = r#"{"col":0,"row":10,"rotation":0,"revision":0}"#;
-        let oak = r#"{"ownedId":"own_0000000000000002"}"#;
+        let oak = r#"{"ownedId":"own_0000000000000002","revision":1}"#;
         // (request, status, code, revision of the event it sends)
         let calls = [
             (client.put(&piece).body(there), 200, None, Some(1)),
             (client.put(&piece).body(there), 200, None, None),
             (client.put(&piece).body(r#"{"col":1,"row":10,"rotation":0,"revision":0}"#), 409, Some("LAYOUT_CONFLICT"), None),
             (client.put(&piece).body("{not json"), 400, Some("INVALID_LAYOUT"), None),
+            (client.put(&floor).body(r#"{"ownedId":"own_0000000000000002"}"#), 400, Some("INVALID_LAYOUT"), None),
+            (client.put(&floor).body(r#"{"ownedId":"own_0000000000000002","revision":0}"#), 409, Some("LAYOUT_CONFLICT"), None),
             (client.put(&floor).body(oak), 200, None, Some(2)),
             (client.put(&floor).body(oak), 200, None, None),
             (client.put(&floor).body("{not json"), 400, Some("INVALID_LAYOUT"), None),
-            (client.delete(&floor), 200, None, Some(3)),
-            (client.delete(&floor), 200, None, None),
-            (client.delete(&piece), 200, None, Some(4)),
-            (client.delete(&piece), 200, None, None),
+            (client.delete(&floor), 400, Some("INVALID_LAYOUT"), None),
+            (client.delete(format!("{floor}?revision=-1")), 400, Some("INVALID_LAYOUT"), None),
+            (client.delete(format!("{floor}?revision=1")), 409, Some("LAYOUT_CONFLICT"), None),
+            (client.delete(format!("{floor}?revision=2")), 200, None, Some(3)),
+            (client.delete(format!("{floor}?revision=2")), 200, None, None),
+            (client.delete(&piece), 400, Some("INVALID_LAYOUT"), None),
+            (client.delete(format!("{piece}?revision=abc")), 400, Some("INVALID_LAYOUT"), None),
+            (client.delete(format!("{piece}?revision=2")), 409, Some("LAYOUT_CONFLICT"), None),
+            (client.delete(format!("{piece}?revision=3")), 200, None, Some(4)),
+            (client.delete(format!("{piece}?revision=3")), 200, None, None),
         ];
         for (i, (call, status, code, event)) in calls.into_iter().enumerate() {
             let response = call.header("content-type", "application/json").send().await.unwrap();

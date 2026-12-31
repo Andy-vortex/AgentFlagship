@@ -250,9 +250,9 @@ const layoutQueue = createLayoutQueue({
     const api = adapter();
     switch (change.kind) {
       case 'place': return api.placeFurniture(change.ownedId, { col: change.col, row: change.row, rotation: change.rotation, revision });
-      case 'putAway': return api.putAwayFurniture(change.ownedId);
-      case 'chooseDecor': return api.chooseDecor(change.slot, change.ownedId);
-      default: return api.clearDecor(change.slot);
+      case 'putAway': return api.putAwayFurniture(change.ownedId, revision);
+      case 'chooseDecor': return api.chooseDecor(change.slot, change.ownedId, revision);
+      default: return api.clearDecor(change.slot, revision);
     }
   },
   revision: () => useWorldStore.getState().layout?.revision ?? 0,

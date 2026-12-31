@@ -48,6 +48,10 @@ test('world api: each operation hits its route with its method, path parameters 
   await api.unequip('claude', 'face');
   await api.getLedger({ agentId: 'claude', before: 40, limit: 20 });
   await api.purchase({ itemId: 'apparel.head.cap-blue', payer: { kind: 'treasury' }, requestId: 'abcdefgh' });
+  await api.placeFurniture('own_0000000000000002', { col: 1, row: 2, rotation: 90, revision: 4 });
+  await api.putAwayFurniture('own_0000000000000002', 5);
+  await api.chooseDecor('floor', 'own_0000000000000003', 6);
+  await api.clearDecor('floor', 7);
   assert.deepEqual(calls.map((c) => c.method + ' ' + c.path), [
     'GET /api/world',
     'PATCH /api/world/profile',
@@ -57,10 +61,18 @@ test('world api: each operation hits its route with its method, path parameters 
     'DELETE /api/world/members/claude/equipment/face',
     'GET /api/world/ledger?agentId=claude&before=40&limit=20',
     'POST /api/world/purchases',
+    'PUT /api/world/layout/placements/own_0000000000000002',
+    'DELETE /api/world/layout/placements/own_0000000000000002?revision=5',
+    'PUT /api/world/layout/decor/floor',
+    'DELETE /api/world/layout/decor/floor?revision=7',
   ]);
   assert.deepEqual(calls[1].body, { displayName: '小屋', revision: 3 });
   assert.deepEqual(calls[4].body, { ownedId: 'own_0000000000000001' });
   assert.equal(calls[5].body, undefined);
+  assert.deepEqual(calls[8].body, { col: 1, row: 2, rotation: 90, revision: 4 });
+  assert.equal(calls[9].body, undefined);
+  assert.deepEqual(calls[10].body, { ownedId: 'own_0000000000000003', revision: 6 });
+  assert.equal(calls[11].body, undefined);
 });
 
 test('world api: ledger query string carries only the fields given', () => {

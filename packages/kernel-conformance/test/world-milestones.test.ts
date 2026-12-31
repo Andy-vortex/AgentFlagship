@@ -125,10 +125,10 @@ describe('milestones', { skip }, () => {
     await reaches('first-placement', () => place(0, layout.revision));
     const mark = events.events.length;
     await place(1, layout.revision + 1);
-    await kernel.api('DELETE /api/world/layout/placements/{ownedId}', { params: { ownedId: books.owned.id } });
+    await kernel.api('DELETE /api/world/layout/placements/{ownedId}', { params: { ownedId: books.owned.id }, query: { revision: String(layout.revision + 2) } });
     const floor = await buy('decor.floor.tile');
     assert.deepEqual((await worldEvents(mark)).filter(e => e.type === 'WORLD_MILESTONE'), []);
-    await reaches('first-decor', () => kernel.api('PUT /api/world/layout/decor/{slot}', { params: { slot: 'floor' }, body: { ownedId: floor.owned.id } }));
+    await reaches('first-decor', () => kernel.api('PUT /api/world/layout/decor/{slot}', { params: { slot: 'floor' }, body: { ownedId: floor.owned.id, revision: layout.revision + 3 } }));
     await reaches('level-1', () => buy('room.open-plan'));
   });
 
