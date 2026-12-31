@@ -318,94 +318,96 @@ pub async fn dispatch_direct(
         {
             #[cfg(test)]
             super::mention::test_hook::fire(state, &format!("dispatch_before_first_write:{session_id}")).await;
+            // Read before the transaction (`start_facts`), so it may be stale: the position limit can be
+            // switched on between that read and this save, which is why the transaction checks again.
+            // It never decides whether the check is tried, only which words an outer `Err` gets below.
             let might_be_enforced = run.evidence.contains_key(effective::RUN_KEY);
-            if super::exit_confirm::is_shutdown_abandoned(state) && !might_be_enforced {
-                // Matches baseline `persist_logged`: skip touching the database after shutdown abandon.
-            } else {
-                let (st, sup, id, snap, tasks_tx, locks_tx) = (
-                    state.clone(),
-                    supervisor.clone(),
-                    run.run_id.clone(),
-                    run.snapshot("PREPARING", None),
-                    sorted.clone(),
-                    opts.locked.clone(),
-                );
-                #[cfg(test)]
-                let sid_tx = session_id.to_string();
-                let outcome = state
-                    .db
-                    .call(move |conn: &mut Connection| {
-                        let begin_err = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-                            Ok(tx) => {
-                                let mut enforced = false;
-                                for task in &tasks_tx {
-                                    let tid = task["id"].as_str().unwrap_or_default();
-                                    let member =
-                                        locks_tx.get(tid).and_then(Value::as_str).or_else(|| task["agentId"].as_str()).unwrap_or_default();
-                                    match super::given::check_enforced(&st, &tx, &sup, member, task, way) {
-                                        Ok(in_force) => enforced |= in_force,
-                                        Err(refused) => return Ok(TxOutcome::Refused(refused)),
-                                    }
+            let (st, sup, id, snap, tasks_tx, locks_tx) = (
+                state.clone(),
+                supervisor.clone(),
+                run.run_id.clone(),
+                run.snapshot("PREPARING", None),
+                sorted.clone(),
+                opts.locked.clone(),
+            );
+            #[cfg(test)]
+            let sid_tx = session_id.to_string();
+            let outcome = state
+                .db
+                .call(move |conn: &mut Connection| {
+                    let begin_err = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                        Ok(tx) => {
+                            let mut enforced = false;
+                            for task in &tasks_tx {
+                                let tid = task["id"].as_str().unwrap_or_default();
+                                let member =
+                                    locks_tx.get(tid).and_then(Value::as_str).or_else(|| task["agentId"].as_str()).unwrap_or_default();
+                                match super::given::check_enforced(&st, &tx, &sup, member, task, way) {
+                                    Ok(in_force) => enforced |= in_force,
+                                    Err(refused) => return Ok(TxOutcome::Refused(refused)),
                                 }
-                                #[cfg(test)]
-                                super::mention::test_hook::fire_sync(&format!("dispatch_before_save_run:{sid_tx}"));
-                                if let Err(err) = runs::save_run(&tx, &id, &snap) {
-                                    return Ok(if enforced {
-                                        TxOutcome::TxFailed(TxStage::Save, err.message)
-                                    } else {
-                                        TxOutcome::UnenforcedWriteFailed(err)
-                                    });
-                                }
-                                if let Err(err) = tx.commit() {
-                                    return Ok(if enforced {
-                                        TxOutcome::TxFailed(TxStage::Commit, err.to_string())
-                                    } else {
-                                        TxOutcome::UnenforcedWriteFailed(err.into())
-                                    });
-                                }
-                                return Ok(TxOutcome::Saved);
                             }
-                            Err(begin_err) => begin_err,
-                        };
-                        match effective::Applied::now(conn) {
-                            Ok(org) if !org.in_force() => Ok(TxOutcome::UnenforcedWriteFailed(begin_err.into())),
-                            Ok(_) => Ok(TxOutcome::TxFailed(TxStage::Begin { busy: is_busy_sqlite(&begin_err) }, begin_err.to_string())),
-                            Err(org_err) => Ok(TxOutcome::Refused(org_err)),
+                            #[cfg(test)]
+                            super::mention::test_hook::fire_sync(&format!("dispatch_before_save_run:{sid_tx}"));
+                            if let Err(err) = runs::save_run(&tx, &id, &snap) {
+                                return Ok(if enforced {
+                                    TxOutcome::TxFailed(TxStage::Save, err.message)
+                                } else {
+                                    TxOutcome::UnenforcedWriteFailed(err)
+                                });
+                            }
+                            if let Err(err) = tx.commit() {
+                                return Ok(if enforced {
+                                    TxOutcome::TxFailed(TxStage::Commit, err.to_string())
+                                } else {
+                                    TxOutcome::UnenforcedWriteFailed(err.into())
+                                });
+                            }
+                            return Ok(TxOutcome::Saved);
                         }
-                    })
-                    .await;
-                match outcome {
-                    Ok(TxOutcome::Saved) => {}
-                    Ok(TxOutcome::UnenforcedWriteFailed(err)) => {
-                        if !super::exit_confirm::is_shutdown_abandoned(state) {
-                            logging::error("REVIEW", "状态写入失败", json!({"error": err.message}));
-                        }
+                        Err(begin_err) => begin_err,
+                    };
+                    match effective::Applied::now(conn) {
+                        Ok(org) if !org.in_force() => Ok(TxOutcome::UnenforcedWriteFailed(begin_err.into())),
+                        Ok(_) => Ok(TxOutcome::TxFailed(TxStage::Begin { busy: is_busy_sqlite(&begin_err) }, begin_err.to_string())),
+                        Err(org_err) => Ok(TxOutcome::Refused(org_err)),
                     }
-                    Ok(TxOutcome::Refused(refused)) => {
-                        ctl.reported();
-                        registry.remove(&opts.run_id);
-                        return Err(DispatchError::Refused(refused));
+                })
+                .await;
+            match outcome {
+                Ok(TxOutcome::Saved) => {}
+                Ok(TxOutcome::UnenforcedWriteFailed(err)) => {
+                    if !super::exit_confirm::is_shutdown_abandoned(state) {
+                        logging::error("REVIEW", "状态写入失败", json!({"error": err.message}));
                     }
-                    Ok(TxOutcome::TxFailed(stage, detail)) => {
-                        ctl.reported();
-                        registry.remove(&opts.run_id);
-                        return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, &detail)));
+                }
+                Ok(TxOutcome::Refused(refused)) => {
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    return Err(DispatchError::Refused(refused));
+                }
+                Ok(TxOutcome::TxFailed(stage, detail)) => {
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, &detail)));
+                }
+                // The database thread is gone, so nothing after this can be created or saved: choosing
+                // the words from the earlier (possibly stale) read is safe here and only here. After a
+                // shutdown abandon this matches baseline `persist_logged` (no log, then 保存任务时出错).
+                Err(unavailable) if !might_be_enforced => {
+                    if !super::exit_confirm::is_shutdown_abandoned(state) {
+                        logging::error("REVIEW", "状态写入失败", json!({"error": unavailable.message}));
                     }
-                    Err(unavailable) if !might_be_enforced => {
-                        if !super::exit_confirm::is_shutdown_abandoned(state) {
-                            logging::error("REVIEW", "状态写入失败", json!({"error": unavailable.message}));
-                        }
-                    }
-                    Err(unavailable) => {
-                        ctl.reported();
-                        registry.remove(&opts.run_id);
-                        let stage = if state.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(state) {
-                            TxStage::ShuttingDown
-                        } else {
-                            TxStage::Begin { busy: false }
-                        };
-                        return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, unavailable.log_detail())));
-                    }
+                }
+                Err(unavailable) => {
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    let stage = if state.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(state) {
+                        TxStage::ShuttingDown
+                    } else {
+                        TxStage::Begin { busy: false }
+                    };
+                    return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, unavailable.log_detail())));
                 }
             }
         } else {

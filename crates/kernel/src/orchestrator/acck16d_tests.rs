@@ -772,3 +772,72 @@ async fn k16e_db_call_unavailable_2x2x2_matrix() {
         assert!(env.state.orchestrator.registry().all().is_empty());
     }
 }
+
+// =================================================================================================
+// K16F: after a shutdown abandon, with the database still alive, the transaction's check is still
+// tried. `start_facts` read "not enforced"; the position limit is switched on (and this dispatch
+// violates it) right before the first write. The check inside the transaction must refuse with the
+// same words as when not shutting down: 0 runs, 0 threads, memory run removed.
+// =================================================================================================
+
+#[tokio::test(flavor = "multi_thread")]
+async fn k16f_shutdown_abandoned_live_db_limit_switched_on_after_start_facts_is_refused_by_tx_check() {
+    use super::super::super::super::exit_confirm;
+
+    // @mention, not shutting down: the refusal words to compare against.
+    let control = Env::new("k16f-mention-control").await;
+    test_org::save(&control.state, draft_json(false, &[("gemini", json!({}))], plain_rules())).await;
+    test_hook::arm(&format!("dispatch_before_first_write:{}", control.session_id), |st| async move {
+        test_org::save(&st, draft_json(true, &[("gemini", json!({"mentionable": false}))], plain_rules())).await;
+    });
+    let control_err = control.mention("gemini").await.unwrap_err();
+    assert!(control_err.contains("不接受用 @ 直接派活"), "{control_err}");
+    control.end().await;
+
+    // @mention, shutdown abandoned, database alive.
+    let env = Env::new("k16f-mention-abandoned-live-db").await;
+    test_org::save(&env.state, draft_json(false, &[("gemini", json!({}))], plain_rules())).await;
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), |st| async move {
+        test_org::save(&st, draft_json(true, &[("gemini", json!({"mentionable": false}))], plain_rules())).await;
+        exit_confirm::abandon_all(&st).await;
+    });
+    let res = env.mention("gemini").await;
+    let (runs, threads) = (env.runs().await, env.threads().await);
+    let left_in_memory = env.state.orchestrator.registry().all().len();
+    env.state.orchestrator.shut_down();
+    assert_eq!(res, Err(control_err.clone()), "after a shutdown abandon the check in the transaction must still refuse");
+    assert!(runs.is_empty(), "0 runs: {runs:?}");
+    assert!(threads.is_empty(), "0 threads: {threads:?}");
+    assert_eq!(left_in_memory, 0, "memory run must be removed");
+
+    // MCP, not shutting down: the refusal to compare against.
+    let control = Env::new("k16f-mcp-control").await;
+    test_org::save(&control.state, draft_json(false, &[("qwen", json!({}))], plain_rules())).await;
+    test_hook::arm(&format!("dispatch_before_first_write:{}", control.session_id), |st| async move {
+        test_org::save(&st, draft_json(true, &[("qwen", json!({"mcpDispatchable": false}))], plain_rules())).await;
+    });
+    let control_err = control.mcp_dispatch("qwen").await.unwrap_err();
+    assert_eq!(control_err.code, Some("ORG_ASSIGNMENT_REFUSED"), "{control_err:?}");
+    control.end().await;
+
+    // MCP, shutdown abandoned, database alive.
+    let env = Env::new("k16f-mcp-abandoned-live-db").await;
+    test_org::save(&env.state, draft_json(false, &[("qwen", json!({}))], plain_rules())).await;
+    test_hook::arm(&format!("dispatch_before_first_write:{}", env.session_id), |st| async move {
+        test_org::save(&st, draft_json(true, &[("qwen", json!({"mcpDispatchable": false}))], plain_rules())).await;
+        exit_confirm::abandon_all(&st).await;
+    });
+    let res = env.mcp_dispatch("qwen").await;
+    let (runs, threads) = (env.runs().await, env.threads().await);
+    let left_in_memory = env.state.orchestrator.registry().all().len();
+    env.state.orchestrator.shut_down();
+    let err = res.expect_err("after a shutdown abandon the check in the transaction must still refuse");
+    assert_eq!(
+        (err.status, err.code, err.message.as_str()),
+        (control_err.status, control_err.code, control_err.message.as_str()),
+        "same refusal as when not shutting down"
+    );
+    assert!(runs.is_empty(), "0 runs: {runs:?}");
+    assert!(threads.is_empty(), "0 threads: {threads:?}");
+    assert_eq!(left_in_memory, 0, "memory run must be removed");
+}
