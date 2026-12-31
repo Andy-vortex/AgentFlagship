@@ -870,6 +870,12 @@ fn listed(changes: &[Recorded]) -> Value {
     changes.iter().take(LISTED).map(|c| json!({ "path": c.rel, "kind": kind(c) })).collect()
 }
 
+/// Recovery-panel button labels for local-folder conflict actions, kept in sync with
+/// `packages/ui/src/components/RecoveryPanel.tsx` (`actionLabels` line 31 & `actionText` line 39).
+pub(super) const BTN_PUBLISH: &str = "写回文件夹";
+pub(super) const BTN_OVERWRITE: &str = "用成员的版本";
+pub(super) const BTN_END: &str = "保留现场并结束";
+
 pub(super) const SHOWN_IN_MESSAGE: usize = 20;
 
 fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
@@ -897,9 +903,13 @@ fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
         lines.push(format!("……一共 {} 个文件，这里只列了前 {SHOWN_IN_MESSAGE} 个。", rows.len()));
     }
     let next = if all_can {
-        "可以改用成员的版本（你的版本会先存一份，也能撤销），或者结束这一轮，按你现在的内容重新派工。"
+        format!(
+            "可以在恢复区点“{BTN_OVERWRITE}”逐个决定留你的还是用成员的（被换下的会先存一份，也能撤销），或者核对后点“{BTN_PUBLISH}”再试，也可以点“{BTN_END}”。"
+        )
     } else {
-        "处理好以后，请在恢复区点“写回文件夹”再试，或者结束这一轮。"
+        format!(
+            "可以在恢复区点“{BTN_OVERWRITE}”逐个决定（其中不能改用成员版本的文件只能留你的），也可以处理好后点“{BTN_PUBLISH}”再试，或者点“{BTN_END}”。"
+        )
     };
     let mut record = waiting("conflict", format!("{AS_BEFORE}成员要改的这些文件，现在不能直接写：\n{}\n{next}", lines.join("\n")));
     record["id"] = json!(id);
