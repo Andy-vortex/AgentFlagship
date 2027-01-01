@@ -265,7 +265,9 @@ async fn after_the_first_member_what_is_left_goes_on_from_the_recovery_list() {
     .await;
     click(&mut w, 1).await.unwrap();
     let began = Instant::now();
-    while w.run(1).await["phase"] != "INTERRUPTED" {
+    // Given back too, not only stored as ended: until then the recovery list does not show it.
+    let at_work = |w: &World| w.registry().run("run_p1").is_some_and(|(_, c)| !c.feedback.load(Ordering::SeqCst));
+    while w.run(1).await["phase"] != "INTERRUPTED" || at_work(&w) {
         assert!(began.elapsed() < LIMIT, "{}", w.run(1).await);
         tokio::time::sleep(Duration::from_millis(30)).await;
     }

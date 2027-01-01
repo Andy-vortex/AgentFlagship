@@ -1066,13 +1066,13 @@ const ProvidersTab: React.FC = () => {
 
               <div>
                 <label className="block text-ao-body text-ao-secondary mb-1">
-                  角色提示词（可选 System Prompt）
+                  角色指令（可选）
                 </label>
                 <textarea
                   rows={2}
                   value={agentPrompt}
                   onChange={(e) => setAgentPrompt(e.target.value)}
-                  placeholder="定义该虚拟成员的专长领域、代码审查标准或输出偏好..."
+                  placeholder="定义该虚拟成员的专长领域、代码审查标准或输出偏好…"
                   className="w-full p-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary resize-none"
                 />
               </div>
@@ -1283,7 +1283,7 @@ const SkillLibrary: React.FC = () => {
               type="text"
               value={skillQuery}
               onChange={(e) => setSkillQuery(e.target.value)}
-              placeholder="筛选技能名称或关键词..."
+              placeholder="筛选技能名称或关键词…"
               className="w-full h-6 pl-6 pr-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted"
             />
           </div>
@@ -1389,7 +1389,7 @@ const SkillLibrary: React.FC = () => {
             type="text"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="简述什么时候自动触发或使用该技能..."
+            placeholder="简述什么时候自动触发或使用该技能…"
             className={inputClass}
           />
         </div>
@@ -1705,7 +1705,7 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   },
   skills: {
     title: '技能与扩展插件',
-    subtitle: '按项目启用 Skill / MCP 插件、检查权限与回执；规范库中的文件开关不等于授权',
+    subtitle: '按项目启用技能与扩展插件、检查权限与回执；规范库中的文件开关不等于授权',
   },
   relays: {
     title: '本地中转网关',
@@ -1713,7 +1713,7 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
   },
   insights: {
     title: '项目实绩',
-    subtitle: '当前工作区 · 自动汇总各会话的执行记录，不调用模型，不改变派工',
+    subtitle: '当前工作区 · 自动汇总各对话的执行记录，不调用模型，不改变派工',
   },
   bench: {
     title: '评测工作台',

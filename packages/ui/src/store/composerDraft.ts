@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore, type SetStateAction } from 'react';
 import { apiClient } from '../api/client';
-import { describeFailure } from '../api/errors';
+import { describeFailure, unansweredHeadline } from '../api/errors';
 import type { PendingAttachmentItem } from '../components/ChatStreaming';
 
 interface State {
@@ -48,7 +48,7 @@ class Slot {
   private fail(action: 'loadDraft' | 'saveDraft', err: unknown) {
     const f = describeFailure(action, err);
     const error = f.unsure
-      ? `${f.headline.replace('失败：', '没有等到结果：')}${action === 'saveDraft' ? '（不确定有没有存好）' : ''}`
+      ? `${unansweredHeadline(f)}${action === 'saveDraft' ? '（不确定有没有存好）' : ''}`
       : f.headline;
     this.patch({ status: 'failed', error });
   }

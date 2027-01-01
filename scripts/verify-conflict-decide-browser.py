@@ -33,7 +33,7 @@ import tempfile
 import time
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
-from browser_session import STOP_ON_STDIN, connect, press_agrees, press_agrees_key, still, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, press_agrees, press_agrees_key, still, stop_fixture, wait_press_ready
 
 root = Path(__file__).resolve().parents[1]
 out = Path(sys.argv[1]).resolve()
@@ -807,6 +807,186 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         else:
             print('PASS F: skipped on non-Windows platform (read-only attribute check is Windows-specific)', flush=True)
 
+        # ---------------- Route N (CDSIG): PositionNotice + ConflictDecide overlay ----------------
+        # Note: on this base (b3ac3d04), crates/kernel/src/org/routes.rs has ENFORCEABLE = false
+        # (and effective.rs has APPLIED = routes::ENFORCEABLE || cfg!(test)), so PUT /api/org refuses
+        # enforced=true with 409 ORG_NOT_READY and the release kernel cannot emit positionNotice itself.
+        # Closest real combination: real local-folder conflict round in the real Rust kernel + real
+        # conflict-content + real overwrite write-back to disk, with page.route overlaying positionNotice
+        # and shown version on GET /recoveries and restoring the kernel's real shown on final POST.
+        setup_conflict_round(
+            page, url, auth, db_path, work_dir, project_id, mirror_path, session_id, 'run_k',
+            base_files={'A.txt': 'base-AK\n', 'B.txt': 'base-BK\n', 'C.txt': 'base-CK\n'},
+            member_files={'A.txt': 'member-AK\n', 'B.txt': 'member-BK\n', 'C.txt': 'member-CK\n'},
+            user_edits={'A.txt': 'user-AK\n', 'B.txt': 'user-BK\n'},
+        )
+        pos_state = {'version': 1, 'real_shown': None}
+        notice_v1 = [{
+            'taskId': 't1',
+            'files': ['A.txt', 'C.txt'],
+            'reason': '成员「Codex」现在的职位只允许修改 docs/**，不能改这些文件',
+        }]
+        notice_v2 = [{
+            'taskId': 't1',
+            'files': ['A.txt', 'B.txt', 'C.txt'],
+            'reason': '成员「Codex」现在的职位已收窄为只读，不能改任何文件',
+        }]
+        k_overwrite_reqs = []
+
+        def handle_k_recoveries(route):
+            resp = route.fetch()
+            data = resp.json()
+            for rec in data.get('recoveries', []):
+                if rec.get('runId') == 'run_k':
+                    pos_state['real_shown'] = rec.get('shown')
+                    rec['positionNotice'] = notice_v1 if pos_state['version'] == 1 else notice_v2
+                    rec['shown'] = f"{pos_state['real_shown']}-pos{pos_state['version']}"
+            route.fulfill(response=resp, json=data)
+
+        def handle_k_confirm(route):
+            if route.request.method == 'POST':
+                body = json.loads(route.request.post_data or '{}')
+                if body.get('action') == 'overwrite':
+                    k_overwrite_reqs.append(body)
+                    if body.get('shown') == f"{pos_state['real_shown']}-pos2":
+                        body['shown'] = pos_state['real_shown']
+                        route.continue_(post_data=json.dumps(body))
+                        return
+            route.continue_()
+
+        rec_pattern = re.compile(f'/api/sessions/{re.escape(session_id)}/recoveries$')
+        confirm_pattern = re.compile(f'/api/sessions/{re.escape(session_id)}/recoveries/run_k$')
+        page.route(rec_pattern, handle_k_recoveries)
+        page.route(confirm_pattern, handle_k_confirm)
+
+        reload_and_open_session(page, url, tmp)
+        page.get_by_text('写回冲突测试').first.click()
+        open_btn = page.get_by_role('button', name='处理冲突的文件', exact=True)
+        open_btn.wait_for(state='visible')
+        open_btn.click()
+
+        decide = page.get_by_test_id('conflict-decide')
+        expect(decide).to_be_visible()
+        pos_notice = decide.get_by_test_id('position-notice')
+        expect(pos_notice).to_be_visible()
+        expect(pos_notice).to_contain_text('职位限制提醒')
+        expect(pos_notice).to_contain_text('A.txt')
+        expect(pos_notice).to_contain_text('C.txt')
+        expect(decide.get_by_test_id('conflict-row')).to_have_count(2)
+        # Non-color distinction: PositionNotice has its own icon + heading; conflict rows have badge icons + text.
+        assert pos_notice.locator('svg').count() >= 1, 'position-notice must render a shape icon'
+        assert decide.get_by_test_id('conflict-row').first.get_by_test_id('conflict-row-status').locator('svg').count() >= 1
+
+        take_trio(page, decide, 'position-notice-conflict')
+        for theme in ('light', 'dark'):
+            set_theme(page, theme)
+            cr = decide.evaluate(CONTRAST_JS)
+            contrast_results[f'position-notice-conflict-{theme}'] = cr
+            assert not cr['badText'] and not cr['badIcon'], f'position-notice-conflict contrast fail {theme}: {cr}'
+
+        row_a = decide.locator('[data-testid="conflict-row"][data-conflict-path="A.txt"]')
+        row_b = decide.locator('[data-testid="conflict-row"][data-conflict-path="B.txt"]')
+        row_a.get_by_test_id('conflict-view-btn').click()
+        expect(row_a.get_by_test_id('conflict-sides')).to_be_visible()
+        row_a.get_by_test_id('conflict-use-member-btn').click()
+        row_b.get_by_test_id('conflict-keep-mine-btn').click()
+
+        submit_btn = decide.get_by_test_id('conflict-confirm-submit')
+        guard_before = submit_btn.get_attribute('data-agrees-to')
+        assert guard_before and 'pos1' in guard_before, f'unexpected guard_before: {guard_before}'
+
+        # ACCCDSIG Q9: user's own row edit must NOT shout "内容变了", but MUST restart cooldown because summary changed.
+        wait_press_ready(page, submit_btn)
+        expect(submit_btn).not_to_have_attribute('aria-disabled', 'true')
+        row_a.get_by_test_id('conflict-keep-mine-btn').click()
+        expect(decide.get_by_test_id('conflict-not-meant')).to_have_count(0)
+        guard_self_edit = submit_btn.get_attribute('data-agrees-to')
+        assert guard_self_edit and guard_self_edit != guard_before, 'user row edit must update guardName'
+        expect(submit_btn).to_have_attribute('aria-disabled', 'true')
+        row_a.get_by_test_id('conflict-use-member-btn').click()
+        expect(decide.get_by_test_id('conflict-not-meant')).to_have_count(0)
+        wait_press_ready(page, submit_btn)
+
+        # ACCCDSIG Q5: measure button bboxes before/after conflict-not-meant appears at 1280px.
+        cancel_btn_k = decide.get_by_test_id('conflict-cancel-btn')
+        c_box_k_before = cancel_btn_k.bounding_box()
+        s_box_k_before = submit_btn.bounding_box()
+
+        # Position changes while panel is open -> refresh recoveries to deliver v2 notice + shown.
+        # Guard must restart cooldown, tell user "内容变了" with an icon, and send 0 overwrite requests.
+        pos_state['version'] = 2
+        page.get_by_role('button', name='重新核对').first.click()
+        expect(pos_notice).to_contain_text('只读')
+        expect(pos_notice).to_contain_text('B.txt')
+        not_meant = decide.get_by_test_id('conflict-not-meant')
+        expect(not_meant).to_be_visible()
+        expect(not_meant).to_contain_text('内容变了')
+        expect(not_meant).to_contain_text('作废')
+        assert not_meant.locator('svg').count() >= 1, 'conflict-not-meant must render a shape icon'
+        c_box_k_after = cancel_btn_k.bounding_box()
+        s_box_k_after = submit_btn.bounding_box()
+        assert c_box_k_before and c_box_k_after and s_box_k_before and s_box_k_after
+        k_cancel_dx = abs(c_box_k_after['x'] - c_box_k_before['x'])
+        k_cancel_dy = abs(c_box_k_after['y'] - c_box_k_before['y'])
+        k_submit_dx = abs(s_box_k_after['x'] - s_box_k_before['x'])
+        k_submit_dy = abs(s_box_k_after['y'] - s_box_k_before['y'])
+        print(f'ACCCDSIG CD-SHIFT-1280: cancel=({k_cancel_dx:.2f},{k_cancel_dy:.2f}) submit=({k_submit_dx:.2f},{k_submit_dy:.2f})', flush=True)
+        assert max(k_cancel_dx, k_cancel_dy, k_submit_dx, k_submit_dy) <= 0.5, (
+            f'ConflictDecide buttons shifted on not-meant: cancel={c_box_k_before}->{c_box_k_after}, submit={s_box_k_before}->{s_box_k_after}'
+        )
+        # Capture ACCCDSIG shots of ConflictDecide with positionNotice + not-meant visible
+        take_trio(page, decide, 'acccdsig-conflict-not-meant')
+
+        guard_after = submit_btn.get_attribute('data-agrees-to')
+        assert guard_after and guard_after != guard_before and 'pos2' in guard_after, (
+            f'guardName must change on positionNotice/shown update: before={guard_before}, after={guard_after}'
+        )
+        assert len(k_overwrite_reqs) == 0, f'position change must not trigger overwrite: {k_overwrite_reqs}'
+
+        # ACCCDSIG Q5: observe confirm/cancel button widths & positions during 「正在提交…」 frame.
+        page.evaluate("""() => {
+          window.__cdSubmitMeasure = null;
+          const sub = document.querySelector('[data-testid="conflict-confirm-submit"]');
+          const can = document.querySelector('[data-testid="conflict-cancel-btn"]');
+          if (!sub || !can) return;
+          const beforeSub = sub.getBoundingClientRect();
+          const beforeSubOw = sub.offsetWidth;
+          const beforeCan = can.getBoundingClientRect();
+          const obs = new MutationObserver(() => {
+            if ((sub.textContent || '').includes('正在提交')) {
+              const duringSub = sub.getBoundingClientRect();
+              const duringSubOw = sub.offsetWidth;
+              const duringCan = can.getBoundingClientRect();
+              window.__cdSubmitMeasure = {
+                beforeSub: { x: beforeSub.x, y: beforeSub.y, w: beforeSub.width, ow: beforeSubOw, h: beforeSub.height },
+                duringSub: { x: duringSub.x, y: duringSub.y, w: duringSub.width, ow: duringSubOw, h: duringSub.height },
+                beforeCan: { x: beforeCan.x, y: beforeCan.y, w: beforeCan.width, h: beforeCan.height },
+                duringCan: { x: duringCan.x, y: duringCan.y, w: duringCan.width, h: duringCan.height },
+              };
+              obs.disconnect();
+            }
+          });
+          obs.observe(sub, { childList: true, subtree: true, characterData: true });
+        }""")
+
+        # First press after cooldown expires with unchanged v2 content -> succeeds directly in 1 press
+        # (no false "还有没看过的…第一下不算" prompt when everything is visible).
+        press_agrees(page, submit_btn)
+        decide.wait_for(state='detached')
+        cd_sub_measure = page.evaluate('() => window.__cdSubmitMeasure')
+        print('ACCCDSIG CD-SUBMIT-WIDTH: ' + json.dumps(cd_sub_measure, ensure_ascii=False), flush=True)
+        assert cd_sub_measure, 'expected to observe ConflictDecide submitting state width'
+        cd_sub_dw = abs(cd_sub_measure['duringSub']['ow'] - cd_sub_measure['beforeSub']['ow'])
+        cd_can_dx = abs(cd_sub_measure['duringCan']['x'] - cd_sub_measure['beforeCan']['x'])
+        assert cd_sub_dw <= 0.5 and cd_can_dx <= 0.5, f'ConflictDecide submit shifted buttons: {cd_sub_measure}'
+        assert len(k_overwrite_reqs) == 1, f'expected exactly 1 overwrite request, got {len(k_overwrite_reqs)}'
+        assert (work_dir / 'A.txt').read_bytes() == b'member-AK\n'
+        assert (work_dir / 'B.txt').read_bytes() == b'user-BK\n'
+        assert (work_dir / 'C.txt').read_bytes() == b'member-CK\n'
+        page.unroute(rec_pattern, handle_k_recoveries)
+        page.unroute(confirm_pattern, handle_k_confirm)
+        print('PASS N: PositionNotice + conflict overlay restarted guard and announced change on v1->v2; 1st press after cooldown succeeded directly, disk A/C=member B=user', flush=True)
+
         # ---------------- Route H (60 conflicts) + Route J (960x640 narrow + >240-char paths + loading row) ----------------
         long_prefix = 'very-long-directory-segment/' * 5  # 140 chars
         long_suffix = '/conflict-file-with-an-extremely-long-name-for-layout-check-padding-to-exceed-240-chars-end.txt'
@@ -888,6 +1068,12 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         decide.get_by_test_id('conflict-keep-all-mine').click()
         expect(decide.get_by_test_id('conflict-progress-count')).to_contain_text('共 60 个，已决定 60 个')
         expect(decide.get_by_test_id('conflict-confirm-submit')).to_be_enabled()
+        # ACCCDSIG Q9: 60-row scroll to bottom and back to top -> "还有没看过的" never appears.
+        list_el.evaluate('e => { e.scrollTop = e.scrollHeight; }')
+        still(page, '[data-testid="conflict-decide"]')
+        list_el.evaluate('e => { e.scrollTop = 0; }')
+        still(page, '[data-testid="conflict-decide"]')
+        assert '还有没看过' not in decide.inner_text(), 'ConflictDecide must not falsely say 还有没看过'
 
         # Trigger loading on row 2 while all decided -> confirm must disable and explain why; capture trio shots
         row_2 = decide.get_by_test_id('conflict-row').nth(1)

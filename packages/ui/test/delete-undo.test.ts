@@ -454,7 +454,7 @@ test('errors: a failed action names itself in the error bar; write failures stil
   await state().switchSession('zzz');
   assert.equal(state().errorBanner, '打开对话失败：这段对话已经不存在（可能在别处删掉了）');
   // Something else setting a plain string: the old detail is not shown under it.
-  state().setError('重连后找不到原会话，请切换会话。');
+  state().setError('重连后找不到原对话，请切换对话。');
   assert.equal(state().errorDetail, null);
 });
 

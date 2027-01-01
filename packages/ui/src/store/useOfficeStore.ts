@@ -760,7 +760,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         const detail = event.detail;
         if (detail) detail.session = state.absorbSessionUpdate(detail.session);
         if (!detail || detail.session.id !== event.sessionId) {
-          set({errorBanner:'重连后找不到原会话，请切换会话。'});
+          set({errorBanner:'重连后找不到原对话，请切换对话。'});
           break;
         }
         if (event.order && detail.history) {
@@ -1380,7 +1380,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   uploadAttachment: async (file) => {
     const active = get().activeSession;
-    if (!active) throw new Error('当前无激活会话');
+    if (!active) throw new Error('当前没有打开的对话');
     const res = await apiClient.uploadAttachment(active.id, file);
     return res.attachment;
   },
@@ -1513,7 +1513,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       ),
       cliInstallLogs: {
         ...s.cliInstallLogs,
-        [cliId]: '正在初始化安装终端...',
+        [cliId]: '正在初始化安装终端…',
       },
     }));
     try {

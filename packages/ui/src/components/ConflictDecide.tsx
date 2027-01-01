@@ -29,10 +29,12 @@ import {
   canSelectUseMember,
   chooseAllKeepMine,
   chooseForRow,
+  conflictConfirmSignature,
   confirmBlocker,
   confirmSummaryText,
   createConflictDecideState,
   hasIncompleteDisplay,
+  positionNoticeSignature,
   startContentLoad,
   summarizeDecisions,
   syncConflictScope,
@@ -389,7 +391,10 @@ export async function runConflictSubmit(args: {
     args.onClose();
     return 'closed';
   }
-  const displayMsg = outcome.serverMessage || outcome.message;
+  const displayMsg =
+    outcome.code === 'SHOWN_CHANGED' || outcome.code === 'SHOWN_MISSING'
+      ? outcome.message
+      : outcome.serverMessage || outcome.message;
   args.onRejected(applySubmitRejection(args.state, outcome.code, displayMsg, outcome.unsure));
   return 'rejected';
 }
@@ -398,7 +403,7 @@ export function ConflictDecide({
   preview,
   disabled,
   onClose,
-  unfinishedNote,
+  unfinishedNote: rawUnfinishedNote,
 }: {
   preview: RecoveryPreview;
   disabled: boolean;
@@ -406,6 +411,8 @@ export function ConflictDecide({
   unfinishedNote?: string;
 }) {
   const confirmRecovery = useOfficeStore((s) => s.confirmRecovery);
+  // Drawn, signed and compared without the blanks around it: they are nothing the user can see change.
+  const unfinishedNote = rawUnfinishedNote?.trim();
   const conflicts = useMemo(() => preview.writeBack?.conflicts ?? [], [preview.writeBack?.conflicts]);
 
   const [state, setState] = useState<ConflictDecideState>(() =>
@@ -464,10 +471,32 @@ export function ConflictDecide({
       ),
     [state.rows],
   );
-  const shows = useMemo(
-    () => JSON.stringify([preview.runId, preview.revision, summaryLine, decisionsKey]),
-    [preview.runId, preview.revision, summaryLine, decisionsKey],
+  const { shows, guardName } = useMemo(
+    () =>
+      conflictConfirmSignature({
+        runId: preview.runId,
+        revision: preview.revision,
+        summaryLine,
+        decisionsKey,
+        shown: preview.shown,
+        positionNotice: preview.positionNotice,
+        unfinishedNote,
+      }),
+    [preview.runId, preview.revision, summaryLine, decisionsKey, preview.shown, preview.positionNotice, unfinishedNote],
   );
+  const externalSig = useMemo(
+    () => JSON.stringify([preview.shown ?? '', positionNoticeSignature(preview.positionNotice), unfinishedNote ?? '']),
+    [preview.shown, preview.positionNotice, unfinishedNote],
+  );
+  const currentScope = `${preview.runId}:${preview.revision}`;
+  const [seenExternal, setSeenExternal] = useState({ scope: currentScope, sig: externalSig });
+  if (seenExternal.scope !== currentScope) {
+    setSeenExternal({ scope: currentScope, sig: externalSig });
+  } else if (seenExternal.sig !== externalSig) {
+    setSeenExternal({ scope: currentScope, sig: externalSig });
+    setNotSubmitted(null);
+    setNotTaken('changed');
+  }
 
   const onSecondChanged = useCallback(() => {
     setNotSubmitted(null);
@@ -558,7 +587,6 @@ export function ConflictDecide({
   };
 
   const busy = disabled || submitting;
-  const guardName = `conflict-overwrite ${preview.runId} ${preview.revision} ${decisionsKey}`;
   const cooling = useGuardCooling(!busy && canConfirm ? guardName : '');
   const showCooling = cooling && !busy && canConfirm;
 
@@ -675,16 +703,25 @@ export function ConflictDecide({
             )}
             className={`${PRIMARY}${showCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
           >
-            {submitting ? '正在提交…' : <GuardLabel label={CONFIRM_LABEL} cooling={showCooling} />}
+            <span
+              data-submitting-room="正在提交…"
+              className="inline-grid items-center justify-items-center whitespace-nowrap [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-submitting-room)]"
+            >
+              <span className={submitting ? 'invisible' : undefined} aria-hidden={submitting || undefined}>
+                <GuardLabel label={CONFIRM_LABEL} cooling={showCooling} />
+              </span>
+              {submitting && <span>正在提交…</span>}
+            </span>
           </button>
         </div>
         <div
           data-room={longestWhyNot('没有写回', '处理摘要', CONFIRM_LABEL, 'overwrite')}
-          className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
+          className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:pl-5 before:content-[attr(data-room)]"
         >
           {notTaken ? (
-            <p role="alert" data-testid="conflict-not-meant" className="text-red-700 dark:text-red-300">
-              {whyNot(notTaken, '没有写回', '处理摘要', CONFIRM_LABEL, 'overwrite')}
+            <p role="alert" data-testid="conflict-not-meant" className="flex items-start gap-1.5 text-red-700 dark:text-red-300">
+              <TriangleAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span className="min-w-0 flex-1">{whyNot(notTaken, '没有写回', '处理摘要', CONFIRM_LABEL, 'overwrite')}</span>
             </p>
           ) : notSubmitted ? (
             <p

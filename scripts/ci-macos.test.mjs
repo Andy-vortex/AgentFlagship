@@ -54,8 +54,17 @@ const ON_HOSTED = "runner.environment == 'github-hosted'";
 const WINDOWS_SHARDS = matrixRows(workflow).filter(r => r.os === 'windows-2025').map(r => r.shard);
 const shardOf = s => /^kernel-test-(.+?)(?:-time)?$/.exec(s.id ?? '')?.[1];
 // What one step runs. core-runs and these are one: they take a few minutes there together, and the job
-// gets no longer because Windows has four jobs more.
-const WITH_CORE_RUNS = ['core-carry', 'core-positions', 'core-git', 'local-undo'];
+// gets no longer because Windows has a job more for each.
+const WITH_CORE_RUNS = [
+  'core-carry',
+  'core-positions',
+  'core-git',
+  'local-undo',
+  'core-modules',
+  'core-worktree',
+  'local-kept',
+  'local-lost',
+];
 const TURNS = WINDOWS_SHARDS.filter(n => !WITH_CORE_RUNS.includes(n)).map(n => (n === 'core-runs' ? [n, ...WITH_CORE_RUNS].join(' ') : n));
 const isDynamic = s => s['timeout-minutes'].startsWith('$');
 const action = s => s.uses?.split('@')[0];
@@ -386,7 +395,7 @@ test('no other job looks at the branch or the event, and what the job macos does
   // The whole job, byte for byte, without its condition and the comment above it. Its result is the
   // acceptance record for macOS: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), 'a34cef6b8c3cebeb474b4c41039c270ae6ac69e060808807e8d842bba1d227db');
+  assert.equal(createHash('sha256').update(text).digest('hex'), '0ca03de79cb406e392f79c35b4213b5d41a18fdac101c78619c24a17865ce49a');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {

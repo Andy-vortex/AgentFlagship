@@ -294,8 +294,10 @@ test('the kernel\'s hint about a missing CLI names the settings tab as the inter
   assert.ok(hint.includes(`设置 -> ${UI_TERMS.settingsCli}」`), hint);
 });
 
+// System Prompt, Supervisor Prompt and Dispatch Preface count only where no Latin letter stands right before them: the fields
+// supervisorSystemPrompt and workerDispatchPreface of the API are names in the code, not words the user reads.
 const S5B_BANNED =
-  /监视栏|群聊|子\s*Agent|查看\s*Diff|变更\s*Diff|Unified\s*Diff|>Diff<|System\s*Prompt|Supervisor\s*Prompt|Dispatch\s*Preface|完整\s*Prompt|复制\s*Prompt|Prompt\s*内容|(?<![A-Za-z0-9_])Checkpoint(?![A-Za-z0-9_])|(?:历史|删除|全部|当前|跨)会话|[\u4e00-\u9fff]\.\.\./;
+  /监视栏|群聊|子\s*Agent|查看\s*Diff|变更\s*Diff|Unified\s*Diff|>Diff<|(?<![A-Za-z])System\s*Prompt|(?<![A-Za-z])Supervisor\s*Prompt|(?<![A-Za-z])Dispatch\s*Preface|完整\s*Prompt|复制\s*Prompt|Prompt\s*内容|(?<![A-Za-z0-9_])Checkpoint(?![A-Za-z0-9_])|(?:历史|删除|全部|当前|跨)会话|[\u4e00-\u9fff]\.\.\./;
 
 const S5B_CLEANED_FILES = [
   'App.tsx',
@@ -306,15 +308,14 @@ const S5B_CLEANED_FILES = [
   'components/LocalRelaysTab.tsx',
   'components/HistoryDrawer.tsx',
   'components/OfficeDirectoryView.tsx',
+  'components/RoutingPolicyTab.tsx',
+  'components/SettingsModal.tsx',
+  'components/LeftRail.tsx',
+  'store/useOfficeStore.ts',
 ] as const;
 
-// 还没清的文件（由其他在跑或排期块负责；CommandPaletteModal.tsx、FloatingWorkspaceWindow.tsx、office3d/ 属 S5-A 的对比度与空状态，不含上述旧词）
-const S5B_PENDING_CLEANUP: ReadonlyArray<{ file: string; waitingFor: string }> = [
-  { file: 'components/RoutingPolicyTab.tsx', waitingFor: 'S5-C' },
-  { file: 'components/SettingsModal.tsx', waitingFor: 'S5-C' },
-  { file: 'components/LeftRail.tsx', waitingFor: 'S5-C' },
-  { file: 'store/useOfficeStore.ts', waitingFor: 'S5-C' },
-];
+// 还没清的文件（现在没有）。
+const S5B_PENDING_CLEANUP: ReadonlyArray<{ file: string; waitingFor: string }> = [];
 
 test('copy (S5-B #9/#10/#21): cleaned files drop legacy terms and Chinese ASCII ellipses, and pending list shrinks when cleaned', () => {
   const cleanedSet = new Set<string>(S5B_CLEANED_FILES);
@@ -350,5 +351,20 @@ test('copy (S5-B #2): local panels and stores format failures through describeFa
       /\b(?:err|e)\s+instanceof\s+Error\s*\?\s*(?:err|e)\.message\b/,
       `${file} 不能直接向用户显示原始 err.message`,
     );
+  }
+});
+
+test('copy (S5-C): the settings, the left rail and the store say 对话, 指令, 代码改动 and 技能, also where the S5-B words do not reach', () => {
+  for (const file of ['components/RoutingPolicyTab.tsx', 'components/SettingsModal.tsx', 'components/LeftRail.tsx', 'store/useOfficeStore.ts']) {
+    assert.doesNotMatch(stripComments(read(file)), /会话|提示词|监视栏|群聊|子\s*Agent|候选\s*Diff|>Diff<|(?<![A-Za-z])(?:System|Supervisor)\s*Prompt|(?<![A-Za-z])Dispatch\s*Preface|Skill\s*技能|Skill \/ MCP|[\u4e00-\u9fff]\.\.\./, file);
+  }
+});
+
+test('copy (S5-C): 「没有等到结果」 in place of 「失败」 is written once, in unansweredHeadline', () => {
+  const own = sources(src).filter((f) => /replace\(\s*['"`/]失败/.test(stripComments(readFileSync(f, 'utf8'))));
+  assert.deepEqual(own.map((f) => path.relative(src, f).replaceAll('\\', '/')), ['api/errors.ts']);
+  for (const file of ['components/BenchmarkTab.tsx', 'components/PluginPanel.tsx', 'components/TeamTemplates.tsx', 'components/useRefusal.tsx', 'components/schedule/ScheduleForm.tsx', 'store/composerDraft.ts', 'store/workbench.ts']) {
+    const calls = stripComments(read(file)).match(/unansweredHeadline\(/g) ?? [];
+    assert.equal(calls.length, file === 'components/PluginPanel.tsx' ? 2 : 1, file);
   }
 });

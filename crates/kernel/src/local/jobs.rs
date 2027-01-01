@@ -459,11 +459,7 @@ pub async fn operate(
     settle::before_sync(state, project).await.map_err(MirrorError::HalfWritten)?;
     let approval = match approval {
         Some(given) => Some(given),
-        None => {
-            let row = project.clone();
-            let stored = state.db.call(move |conn| Ok(registry::size_consent(conn, &row)?)).await;
-            stored.map_err(|e| MirrorError::Io(e.message))?
-        }
+        None => agreed_size(state, project).await?,
     };
     let area = Area::new(&base, &project.root_path)?;
     let rules = Rules::of(project);
@@ -474,6 +470,23 @@ pub async fn operate(
     } else {
         mirror::import(&area, &options, source, approval.as_ref(), cancel, progress).await
     }
+}
+
+async fn agreed_size(state: &Shared, project: &LocalProject) -> Result<Option<UserApproval>, MirrorError> {
+    let row = project.clone();
+    state.db.call(move |conn| Ok(registry::size_consent(conn, &row)?)).await.map_err(|e| MirrorError::Io(e.message))
+}
+
+/// Whether [`operate`] would refuse the user's folder or the copy as they are now, before it copies anything
+/// (`mirror::may_sync`). Only reads.
+pub async fn may_operate(state: &Shared, project: &LocalProject, cancel: &AtomicBool) -> Result<(), MirrorError> {
+    let base = files::base(&state.data_dir, &project.id).ok_or_else(|| MirrorError::Io("not a project id".into()))?;
+    let approval = agreed_size(state, project).await?;
+    let area = Area::new(&base, &project.root_path)?;
+    let rules = Rules::of(project);
+    let user_rules = rules.scan_rules();
+    let options = scan_options(&state.data_dir, project, &rules, &user_rules);
+    mirror::may_sync(&area, &options, &scan::Native, approval.as_ref(), cancel)
 }
 
 fn note(id: &str, phase: Phase, files: u64, bytes: u64) {
@@ -539,6 +552,12 @@ pub fn in_use() -> ApiError {
         "这个文件夹正在派工或规划，或者还有一轮任务没结束，或者程序正在整理保存的那一份。请等它结束或取消后再试，你的文件夹没有动过",
         Some("LOCAL_PROJECT_IN_USE"),
     )
+}
+
+/// Someone is actively reading the internal copy (planning, compacting, indexing, or another process).
+pub fn reading_in_use(readers: &work::ReadersBusy, deleting: bool) -> ApiError {
+    let action = if deleting { "移除" } else { "刷新或导入" };
+    ApiError::conflict(format!("{}，现在不能{}。请等它结束后再试，你的文件夹没有动过", readers.who(), action), Some("LOCAL_PROJECT_IN_USE"))
 }
 
 /// A run waits for the user's decision (`work::undecided`): a refresh would make it impossible to merge.

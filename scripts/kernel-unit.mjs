@@ -1,7 +1,7 @@
 // The Rust tests of agentflagship-kernel in shards. CI runs them on ubuntu-24.04 and windows-2025 as one
 // rust-kernel job per shard, because in one job they no longer fit its 30-minute limit, and on macOS as one
-// step per shard of the job macos; there core-runs, core-carry,
-// core-positions, core-git and local-undo are one step.
+// step per shard of the job macos; there core-runs and those
+// that came after it in SHARDS are one step.
 //
 //   node scripts/kernel-unit.mjs --shard <name>    checks the shards, then runs one of them, or several (not the
 //                                                  rest) at once where they do not need a job each
@@ -29,10 +29,30 @@ const ORCHESTRATOR_CARRY = ['accdlv2c2_tests::', 'carry_on::', 'dlv2e_tests::', 
 // Those held to what a position allows, with the review of a batch and with work that comes late.
 const ORCHESTRATOR_POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::'].map(m => 'orchestrator::' + m);
 // What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
-const ORCHESTRATOR_GIT = ['git_', 'take_back'].map(m => 'orchestrator::' + m);
-// Whole runs on a local folder whose write-back or undo stopped, or is taken back.
-const LOCAL_UNDO = ['early_undo_tests::', 'lost_tests::', 'reasons_tests::', 'settle_tests::'].map(m => 'orchestrator::local_' + m);
-// The others, which take little time; core has every other step of its job to do as well.
+const ORCHESTRATOR_GIT = ['git_'].map(m => 'orchestrator::' + m);
+// The work trees, and a run whose work is taken back.
+const WORKTREES = [
+  'orchestrator::take_back',
+  'worktree::',
+  'worktree_quarantine::',
+];
+// Whole runs on a local folder: what is in the way of the write-back there, or left over.
+const LOCAL_KEPT = [
+  'away_tests::',
+  'in_use_tests::',
+  'kept_tests::',
+  'left_tests::',
+].map(m => 'orchestrator::local_' + m);
+// Those in which the record of an undo is lost or damaged.
+const LOCAL_LOST = ['lost_tests::'].map(m => 'orchestrator::local_' + m);
+// Those whose write-back or undo stopped, or is taken back, and those whose folder is gone.
+const LOCAL_UNDO = [
+  'early_undo_tests::',
+  'gone_tests::',
+  'reasons_tests::',
+  'settle_tests::',
+].map(m => 'orchestrator::local_' + m);
+// The others, each of which takes little time. All are in core-modules: core has every other step of its job to do.
 const ORCHESTRATOR_CORE = [
   'abort_tests::', 'accdlv2b_tests::', 'adjustment::', 'api_model::', 'api_worker::', 'approve::', 'budget::', 'chat::',
   'claude_quota::', 'claude_stream::', 'cleaner::', 'compact::', 'complexity::', 'control::', 'coverage::', 'degraded::', 'delivery::',
@@ -61,6 +81,12 @@ const ORCHESTRATOR_CORE = [
  * ubuntu-24.04 on a slow machine (91b88174, in one job, so by the times of the tests): core 162, local 105,
  * local-crash 36, local-states 195, local-runs 158, core-runs 339, core-git 128, local-undo 142.
  * The core-runs of these two had what is core-carry and core-positions now.
+ *
+ * windows-2025 in run 53075168024, by the times of the tests for the shards that were cut after it: local 503,
+ * local-crash 275, local-states 532, core-runs 358, core-carry 463, core-positions 336, core 39 (and 60 for the
+ * integration tests), core-modules 279, core-git 327, core-worktree 366, local-runs 403, local-kept 411,
+ * local-undo 378, local-lost 450.
+ * Before its tests a job took 7.5 to 9.5 minutes there, and core 18 with clippy and the rest.
  */
 export const SHARDS = [
   {
@@ -69,12 +95,12 @@ export const SHARDS = [
     integration: true,
     owns: [
       'access::', 'accounting::', 'cli::', 'cli_configs::', 'code_index::', 'consent::',
-      'containment::', 'db::', 'error::', 'external_read::', 'fsutil::', 'git_version::', 'history::', 'install::', 'instance_lock::',
-      'logging::', 'mcp::', 'net::', 'numbers::', 'open_files::', ...ORCHESTRATOR_CORE, 'org::', 'plan_routes::', 'process::',
-      'provider_retry::', 'provider_routes::', 'providers::', 'pty::', 'quota::', 'relays::',
+      'containment::', 'error::', 'external_read::', 'fsutil::', 'git_version::', 'install::', 'instance_lock::',
+      'logging::', 'mcp::', 'net::', 'numbers::', 'open_files::', 'plan_routes::', 'process::',
+      'provider_retry::', 'provider_routes::', 'providers::', 'quota::', 'relays::',
       'repo::', 'routes::', 'run_routes::', 'schedule::', 'secret::', 'server::',
       'settings_routes::', 'shutdown::', 'skills::', 'sources::', 'tests::', 'ui::', 'uploads::',
-      'util::', 'workbench::', 'workspace_files::', 'world::',
+      'util::', 'workbench::', 'workspace_files::',
     ],
   },
   // Projects on a local folder: the mirror and the write-back.
@@ -86,21 +112,36 @@ export const SHARDS = [
   // would have come too near the limit with it.
   { name: 'local-states', owns: ['local::small_model_tests::'] },
   // Whole runs of the orchestrator on such a project.
-  { name: 'local-runs', owns: ['orchestrator::local_'], except: LOCAL_UNDO },
+  { name: 'local-runs', owns: ['orchestrator::local_'], except: [...LOCAL_KEPT, ...LOCAL_LOST, ...LOCAL_UNDO] },
   // Whole runs of the orchestrator on a repository, and what the user does in the middle of one. The job
   // of core, which has every other step as well, came to the 30 minutes with them (run 51959596912).
   // Three shards since 2026-12-31: as one they took 19 minutes on a fast machine of windows-2025 and were cancelled
   // at 30 on a slow one. By the times of their tests there each of the three has 480 to 520 seconds on the slow one.
   { name: 'core-runs', owns: ORCHESTRATOR_RUNS },
-  // The tests that are about git: work trees, and runs in which git fails. Little yet, but they come to 510
-  // seconds with the branch that asks git again before it believes a "no" (run 52062645439), whose jobs core
-  // and core-runs took 22 minutes each.
-  { name: 'core-git', owns: ['worktree::', 'worktree_quarantine::', ...ORCHESTRATOR_GIT] },
-  // Of the whole runs on a local folder those about an undo, and about one that was cut off: with them the job of
+  // The runs in which git fails. With the work trees, core-worktree now, they come to 510 seconds since the
+  // branch that asks git again before it believes a "no" (run 52062645439).
+  { name: 'core-git', owns: ORCHESTRATOR_GIT },
+  // Of the whole runs on a local folder those about an undo, and about one that was cut off: with these the job of
   // local-runs took 28 of its 30 minutes in run 52318613342, and did not get to the end in run 52427810967.
   { name: 'local-undo', owns: LOCAL_UNDO },
   { name: 'core-carry', owns: ORCHESTRATOR_CARRY },
   { name: 'core-positions', owns: ORCHESTRATOR_POSITIONS },
+  // Cut out of core, core-git, local-runs and local-undo, whose jobs took 25.5, 20.5, 24 and 22.3 minutes on
+  // windows-2025 in run 53075168024: a shard whose job takes more than 22 is cut. Core keeps what is not named.
+  {
+    name: 'core-modules',
+    owns: [
+      ...ORCHESTRATOR_CORE,
+      'db::',
+      'history::',
+      'org::',
+      'pty::',
+      'world::',
+    ],
+  },
+  { name: 'core-worktree', owns: WORKTREES },
+  { name: 'local-kept', owns: LOCAL_KEPT },
+  { name: 'local-lost', owns: LOCAL_LOST },
 ];
 
 const CARGO_TEST = ['test', '--locked', '-p', 'agentflagship-kernel'];
