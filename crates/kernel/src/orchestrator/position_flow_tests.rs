@@ -8,7 +8,7 @@ fn write(w: &World, files: &[(&str, &[&str], i64)], verdict: &str) {
     let rule = |(task, files, exit): &(&str, &[&str], i64)| {
         let write: serde_json::Map<String, Value> =
             files.iter().map(|f| (f.to_string(), json!(format!("{task} {verdict} {exit}\n")))).collect();
-        json!({"match": format!("[执行单] {task} "), "exit": exit, "lines": ["已写入，完成。"], "lineDelayMs": 1, "write": write})
+        json!({"match": format!("[执行单] {task} "), "exit": exit, "lines": ["已经按要求全部处理完了，没有别的需要说明。"], "lineDelayMs": 1, "write": write})
     };
     let script = json!({"review": {"verdict": verdict}, "workers": files.iter().map(rule).collect::<Vec<_>>()});
     std::fs::write(w.f.root.join("script.json"), script.to_string()).unwrap();
