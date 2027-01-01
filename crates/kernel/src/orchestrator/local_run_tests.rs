@@ -426,7 +426,8 @@ async fn a_waiting_receipt_names_the_files_the_user_changed_since() {
     let lost = delivery::live(&run).await;
     assert_eq!(lost["reason"], "TARGET_CHANGED");
     assert!(lost.get("userChanged").is_none());
-    // The candidate goes back to what the run knows, so it can be closed.
+    // The candidate goes back to what the run knows, and a branch has the commit made by hand, so it can be closed.
+    git(&candidate, &["branch", "by-hand", &sha]).await;
     git(&candidate, &["reset", "-q", "--hard", run["originalSha"].as_str().unwrap()]).await;
     f.end().await;
 }

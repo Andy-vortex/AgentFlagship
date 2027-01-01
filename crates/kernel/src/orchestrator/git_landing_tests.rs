@@ -111,7 +111,13 @@ impl Project {
         found
     }
 
+    /// From now on no file goes through the filter: of what one made, nobody can tell whether it is the only copy.
+    fn without_filter(&self) {
+        std::fs::write(self.dir.join(".git").join("info").join("attributes"), "*.slow -filter\n").unwrap();
+    }
+
     async fn end(self) {
+        self.without_filter();
         let _ = self.run.close(false).await;
         self.db.close();
     }
@@ -340,7 +346,14 @@ async fn a_git_that_always_warns_is_worked_with_as_ever() {
     assert_eq!(run.publish(&sha).await, (true, None));
     assert_eq!(verify_landing(&base, &sha).await.unwrap().told(), "");
     assert_eq!(p.judged("another one is in").await, "not in");
+    // But for the end: git leaves out what it warns about, so nobody can tell whether the candidate has something that
+    // nothing else has. It stays until git answers without a warning.
+    let kept = run.close(false).await.unwrap_err().to_string();
+    assert!(kept.contains("fsyncMethod") && run.execution_path.join("a.txt").is_file(), "{kept}");
+    p.git(&["config", "--unset", "core.fsyncMethod"]).await;
+    p.without_filter();
     run.close(false).await.unwrap();
+    assert!(!run.execution_path.exists());
     p.end().await;
 }
 

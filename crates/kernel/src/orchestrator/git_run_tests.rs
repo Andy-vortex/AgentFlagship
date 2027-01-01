@@ -1226,3 +1226,130 @@ async fn every_file_outside_of_the_scope_is_told() {
     assert_eq!(merging.to_string(), "mine 的成果没能收进来：改动超出了写入范围：\"a\"");
     run.close(false).await.unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// WP3-A: a candidate with something in it that nothing else has is not removed.
+
+/// Everything in `dir` but git's own, byte for byte.
+fn files_in(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let (mut all, mut open) = (std::collections::BTreeMap::new(), vec![dir.to_path_buf()]);
+    while let Some(next) = open.pop() {
+        for entry in std::fs::read_dir(&next).unwrap().map(Result::unwrap) {
+            if entry.file_type().unwrap().is_dir() {
+                open.push(entry.path());
+            } else if entry.file_name() != ".git" {
+                all.insert(entry.path(), std::fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    all
+}
+
+/// What the list of leftovers of a data folder says of `dir` after a start.
+async fn leftover_after_a_start(dir: &Path) -> Option<worktree::list::Leftover> {
+    use crate::worktree_quarantine::{Quarantine, path_key, tests::test_state};
+    let data = util::test_dir("git-run-close-data");
+    let state = test_state(&data);
+    let trees = worktree::Worktrees::with_quarantine(&data, Quarantine::global());
+    worktree::unused::list_on_start(&state, trees, tokio::spawn(async { Ok(vec![]) })).await.unwrap();
+    state.db.close();
+    let all = worktree::list::List::of(&data).entries().unwrap();
+    all.into_iter().find(|one| path_key(&one.path) == path_key(dir))
+}
+
+/// Closes `run`, which must leave everything as it is, say so and put the folder on the list. Returns why it is on it.
+/// Once `clear` has taken away what was in the way, it goes, and off the list.
+async fn stays_on_close(f: &GitFixture, run: &RunIntegration, sha: &str, clear: impl AsyncFnOnce()) -> String {
+    let before = files_in(&run.execution_path);
+    let err = run.close(false).await.unwrap_err().to_string();
+    assert!(err.contains(&run.execution_path.display().to_string()) && err.contains("残留清单里"), "{err}");
+    assert_eq!(files_in(&run.execution_path), before);
+    assert_eq!(git(&f.workspace, &["rev-parse", &run.candidate_branch]).await.unwrap().trim(), sha);
+    let one = leftover_after_a_start(&run.execution_path).await.expect("on the list of leftovers");
+    assert_eq!(one.state, worktree::list::State::Left);
+    assert_eq!(one.repository.map(|at| realpath(&at).unwrap()), Some(realpath(&f.workspace).unwrap()));
+    // Nor is it removed when it is asked for again.
+    assert!(run.close(false).await.is_err());
+    assert_eq!(files_in(&run.execution_path), before);
+    clear().await;
+    run.close(false).await.unwrap();
+    assert!(!run.scratch.exists());
+    assert!(!crate::worktree_quarantine::Quarantine::global().contains(&run.execution_path).await);
+    one.why
+}
+
+#[tokio::test]
+async fn a_candidate_with_an_uncommitted_change_stays_on_close() {
+    let f = GitFixture::new("wp3a-changed").await;
+    let (run, _guard, sha) = f.candidate_with_change("wp3a-changed").await;
+    std::fs::write(run.execution_path.join("new.txt"), b"changed\r\nhere\n").unwrap();
+    stays_on_close(&f, &run, &sha, async || {
+        git(&run.execution_path, &["checkout", "--", "new.txt"]).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_candidate_with_an_untracked_file_stays_on_close() {
+    let f = GitFixture::new("wp3a-untracked").await;
+    let (run, _guard, sha) = f.candidate_with_change("wp3a-untracked").await;
+    std::fs::create_dir(run.execution_path.join("notes")).unwrap();
+    std::fs::write(run.execution_path.join("notes").join("a.txt"), b"only\r\nhere\n").unwrap();
+    stays_on_close(&f, &run, &sha, async || std::fs::remove_dir_all(run.execution_path.join("notes")).unwrap()).await;
+}
+
+/// Git itself removes such a work tree without a word.
+#[tokio::test]
+async fn a_candidate_with_only_an_ignored_file_stays_on_close() {
+    let f = GitFixture::new("wp3a-ignored").await;
+    std::fs::write(f.workspace.join(".git").join("info").join("exclude"), "/kept/\n").unwrap();
+    let (run, _guard, sha) = f.candidate_with_change("wp3a-ignored").await;
+    std::fs::create_dir(run.execution_path.join("kept")).unwrap();
+    std::fs::write(run.execution_path.join("kept").join("a.bin"), b"only\0here\r\n").unwrap();
+    assert!(is_clean(&run.execution_path).await.unwrap(), "git status says nothing of it");
+    let why = stays_on_close(&f, &run, &sha, async || std::fs::remove_dir_all(run.execution_path.join("kept")).unwrap()).await;
+    assert!(why.contains("kept/"), "{why}");
+}
+
+/// What cannot be told is not taken for nothing: here the project is on no branch.
+#[tokio::test]
+async fn a_candidate_that_cannot_be_looked_through_stays_on_close() {
+    let f = GitFixture::new("wp3a-unclear").await;
+    let (run, _guard, sha) = f.candidate_with_change("wp3a-unclear").await;
+    git(&f.workspace, &["checkout", "-q", "--detach"]).await.unwrap();
+    let why = stays_on_close(&f, &run, &sha, async || {
+        git(&f.workspace, &["checkout", "-q", "main"]).await.unwrap();
+    })
+    .await;
+    assert!(why.contains("没有停在分支上"), "{why}");
+}
+
+/// That something is in it, too, does not take the place of the word that a program is.
+#[tokio::test]
+async fn a_candidate_quarantined_for_another_reason_stays_so_on_close() {
+    use crate::worktree_quarantine::{Kind, Quarantine, Target};
+    let f = GitFixture::new("wp3a-outsider").await;
+    let (run, _guard, _) = f.candidate_with_change("wp3a-outsider").await;
+    let (list, data) = (Quarantine::global(), util::test_dir("wp3a-outsider-data"));
+    let trees = worktree::Worktrees::with_quarantine(&data, list.clone());
+    let target = Target { path: run.execution_path.clone(), workspace_path: f.workspace.clone(), ..Target::default() };
+    assert!(trees.quarantine(&target, Kind::Outsider, "有程序在里面", &[]).await);
+    let extra = run.execution_path.join("extra.txt");
+    std::fs::write(&extra, "x").unwrap();
+    assert!(run.close(false).await.is_err());
+    std::fs::remove_file(&extra).unwrap();
+    assert!(run.close(false).await.unwrap_err().to_string().contains("还有程序在运行"));
+    assert!(run.execution_path.exists() && list.contains(&run.execution_path).await);
+    list.remove(&run.execution_path).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_candidate_with_nothing_of_its_own_goes_on_close() {
+    let f = GitFixture::new("wp3a-nothing").await;
+    let (run, _guard, _) = f.candidate_with_change("wp3a-nothing").await;
+    run.close(false).await.unwrap();
+    assert!(!run.scratch.exists());
+    assert!(git(&f.workspace, &["branch", "--list", &run.candidate_branch]).await.unwrap().trim().is_empty());
+    assert!(!crate::worktree_quarantine::Quarantine::global().contains(&run.execution_path).await);
+    assert!(leftover_after_a_start(&run.execution_path).await.is_none());
+}

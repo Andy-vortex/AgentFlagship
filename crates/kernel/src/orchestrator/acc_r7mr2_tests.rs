@@ -1366,6 +1366,8 @@ async fn r7mr4_unverified_candidate_head_refuses_resume_and_end_preserves_state(
         assert_eq!(integ.source_ref().await, base_sha);
 
         crate::worktree::Worktrees::new(&data).cleanup(&child).await;
+        // Nothing else has the commit made here by hand, and the candidate would stay for it.
+        git(&ws, &["branch", "tampered", &tampered_head]);
         integ.close(false).await.unwrap();
         db.close();
     }
