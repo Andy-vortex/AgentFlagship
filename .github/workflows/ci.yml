@@ -170,6 +170,10 @@ jobs:
             shard: core-git
           - os: ubuntu-24.04
             shard: local-undo
+          - os: ubuntu-24.04
+            shard: core-carry
+          - os: ubuntu-24.04
+            shard: core-positions
           - os: windows-2025
             shard: core
           - os: windows-2025
@@ -186,6 +190,10 @@ jobs:
             shard: core-git
           - os: windows-2025
             shard: local-undo
+          - os: windows-2025
+            shard: core-carry
+          - os: windows-2025
+            shard: core-positions
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -647,7 +655,7 @@ jobs:
     # workflow runs in the settings of the repository; see docs/CI-GATES.md.)
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && fromJSON('["self-hosted", "macOS", "ARM64", "af-ci"]') || github.event_name == 'workflow_dispatch' && inputs.macos == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
     # 40 + 6 * 30 + 45 + 30: the limits of the four jobs. rust-kernel counts once for each shard of the kernel
-    # tests, as on Windows, where each shard is a job with 30 minutes; core-runs, core-git and local-undo are one here.
+    # tests, as on Windows, where each shard is a job with 30 minutes; the three of whole runs, core-git and local-undo are one here.
     timeout-minutes: 295
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
@@ -1006,9 +1014,9 @@ jobs:
       # One step for each shard of rust-kernel on Windows (scripts/kernel-unit.mjs), whatever became of the others.
       # The first gets the minutes that are left, as every step after "Time left", and the clock then goes back
       # for each of the others: it has the time that the first one had, no more. "core" is the last, as on Windows
-      # the job of that shard is the one that goes on with the steps after it. Only "core-git" and
-      # "local-undo" have no step of their own: with "core-runs" they take a few minutes here, and the job as a whole
-      # gets no longer.
+      # the job of that shard is the one that goes on with the steps after it. Only "core-carry",
+      # "core-positions", "core-git" and "local-undo" have no step of their own: with "core-runs" they take a few
+      # minutes here, and the job as a whole gets no longer.
       - name: '[2/4 rust-kernel] Time left'
         id: kernel-test-local-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
@@ -1075,11 +1083,11 @@ jobs:
         env:
           RESERVE: 6
         run: *shard-minutes
-      - name: '[2/4 rust-kernel] Kernel tests (core-runs, core-git, local-undo)'
+      - name: '[2/4 rust-kernel] Kernel tests (core-runs, core-carry, core-positions, core-git, local-undo)'
         id: kernel-test-core-runs
         if: ${{ !cancelled() && steps.kernel-test-core-runs-time.outcome == 'success' }}
         timeout-minutes: ${{ fromJSON(steps.kernel-test-core-runs-time.outputs.minutes || '1') }}
-        run: node scripts/kernel-unit.mjs --shard core-runs core-git local-undo
+        run: node scripts/kernel-unit.mjs --shard core-runs core-carry core-positions core-git local-undo
       - name: '[2/4 rust-kernel] Time left'
         id: kernel-test-core-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}

@@ -1,6 +1,7 @@
 // The Rust tests of agentflagship-kernel in shards. CI runs them on ubuntu-24.04 and windows-2025 as one
 // rust-kernel job per shard, because in one job they no longer fit its 30-minute limit, and on macOS as one
-// step per shard of the job macos; there core-runs, core-git and local-undo are one step.
+// step per shard of the job macos; there core-runs, core-carry,
+// core-positions, core-git and local-undo are one step.
 //
 //   node scripts/kernel-unit.mjs --shard <name>    checks the shards, then runs one of them, or several (not the
 //                                                  rest) at once where they do not need a job each
@@ -19,12 +20,14 @@ const CRASH_MATRICES = [
   'local::writeback::tests::accept_matrix::', 'local::writeback::tests::r3_io_matrix::', 'local::writeback::tests::undo_and_matrix::',
 ];
 
-// The modules of the orchestrator are named one by one, in one of the three lists below or by `local_`: a new one
+// The modules of the orchestrator are named one by one, in one of the lists below or by `local_`: a new one
 // is in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one.
-// Each is known by the start of its name. The slowest, whole runs, are the first list.
-const ORCHESTRATOR_RUNS = [
-  'batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'position_accept_tests::', 'position_planless_tests::', 'recovery_', 'worker',
-].map(m => 'orchestrator::' + m);
+// Each is known by the start of its name. The slowest, whole runs, are the first three lists.
+const ORCHESTRATOR_RUNS = ['lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
+// Those that go on after a stop or a restart.
+const ORCHESTRATOR_CARRY = ['carry_on::'].map(m => 'orchestrator::' + m);
+// Those held to what a position allows, with the review of a batch and with work that comes late.
+const ORCHESTRATOR_POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::'].map(m => 'orchestrator::' + m);
 // What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
 const ORCHESTRATOR_GIT = ['git_', 'take_back'].map(m => 'orchestrator::' + m);
 // Whole runs on a local folder whose write-back or undo stopped, or is taken back.
@@ -57,6 +60,7 @@ const ORCHESTRATOR_CORE = [
  * (dc800dc3): local 169, local-crash 651, local-states 253, local-runs 84, and 77 for the three cores.
  * ubuntu-24.04 on a slow machine (91b88174, in one job, so by the times of the tests): core 162, local 105,
  * local-crash 36, local-states 195, local-runs 158, core-runs 339, core-git 128, local-undo 142.
+ * The core-runs of these two had what is core-carry and core-positions now.
  */
 export const SHARDS = [
   {
@@ -85,6 +89,8 @@ export const SHARDS = [
   { name: 'local-runs', owns: ['orchestrator::local_'], except: LOCAL_UNDO },
   // Whole runs of the orchestrator on a repository, and what the user does in the middle of one. The job
   // of core, which has every other step as well, came to the 30 minutes with them (run 51959596912).
+  // Three shards since 2026-12-31: as one they took 19 minutes on a fast machine of windows-2025 and were cancelled
+  // at 30 on a slow one. By the times of their tests there each of the three has 480 to 520 seconds on the slow one.
   { name: 'core-runs', owns: ORCHESTRATOR_RUNS },
   // The tests that are about git: work trees, and runs in which git fails. Little yet, but they come to 510
   // seconds with the branch that asks git again before it believes a "no" (run 52062645439), whose jobs core
@@ -93,6 +99,8 @@ export const SHARDS = [
   // Of the whole runs on a local folder those about an undo, and about one that was cut off: with them the job of
   // local-runs took 28 of its 30 minutes in run 52318613342, and did not get to the end in run 52427810967.
   { name: 'local-undo', owns: LOCAL_UNDO },
+  { name: 'core-carry', owns: ORCHESTRATOR_CARRY },
+  { name: 'core-positions', owns: ORCHESTRATOR_POSITIONS },
 ];
 
 const CARGO_TEST = ['test', '--locked', '-p', 'agentflagship-kernel'];
