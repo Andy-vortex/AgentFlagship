@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 use super::readback::Blobs;
 use crate::util;
 pub use crate::worktree::Answers;
+use crate::worktree::leftovers::{Item, look};
 use crate::worktree::{self, Context, Ended, NoAnswer, NoStart, Place, WorkTree};
 
 pub(super) const GIT_TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -847,10 +848,23 @@ impl RunIntegration {
         Box::new(self.state.lock().await)
     }
 
+    /// Puts the candidate's folder, which stays, on the list that the next start makes the list of leftovers from.
+    /// Returns what is to be said of that; nothing when there is no folder.
+    async fn leave(&self, why: &str) -> &'static str {
+        if std::fs::symlink_metadata(&self.execution_path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return "";
+        }
+        match crate::worktree_quarantine::keep_candidate(&self.execution_path, &self.workspace, why).await {
+            true => "；已经记下，下次启动后列在残留清单里",
+            false => "；没能记进残留清单",
+        }
+    }
+
     /// `close`: remove the candidate work tree and, unless kept, its branch. A candidate that is
     /// quarantined, or that processes still use (they are only reported), is quarantined and kept
     /// with its branch; the call then fails so the caller reports where it stays (TS
-    /// `close(keepCandidate, guard)`).
+    /// `close(keepCandidate, guard)`). So is one with something in it that nothing else has, also what git ignores,
+    /// which `git worktree remove` deletes without a word; and one of which that cannot be told.
     pub async fn close(&self, keep_candidate: bool) -> R<()> {
         let mut state = self.state.lock().await;
         if state.closed {
@@ -858,7 +872,8 @@ impl RunIntegration {
         }
         if !state.removed {
             if let Err(e) = self.assert_candidate(&state).await {
-                return fail(format!("存放成果的工作目录没有收掉（{}）：{e}", self.execution_path.display()));
+                let listed = self.leave(&format!("收掉它之前没能确认它还是原样：{e}")).await;
+                return fail(format!("存放成果的工作目录没有收掉（{}）：{e}{listed}", self.execution_path.display()));
             }
             if crate::worktree_quarantine::guard_candidate(&self.execution_path, &self.workspace).await {
                 state.closed = true;
@@ -868,10 +883,24 @@ impl RunIntegration {
                     self.candidate_branch
                 ));
             }
+            // Last, so that little can come in between this look and the removal.
+            let item = Item { path: self.execution_path.clone(), repository: Some(self.workspace.clone()), registration: None };
+            let report = look(&item).await;
+            if !report.nothing() {
+                let found = report.lost.into_iter().chain(report.unclear).collect::<Vec<_>>().join("；");
+                let listed = self.leave(&format!("里面有别处没有的东西，或者没法确认有没有：{found}")).await;
+                return fail(format!(
+                    "存放成果的工作目录先留着没有收掉（{}），分支 {} 也保留：{found}{listed}",
+                    self.execution_path.display(),
+                    self.candidate_branch
+                ));
+            }
             if let Err(e) = act(&self.workspace, &["worktree", "remove", &text(&self.execution_path)]).await {
-                return fail(format!("存放成果的工作目录没有收掉（{}）：{e}", self.execution_path.display()));
+                let listed = self.leave(&format!("git 没有收掉它：{e}")).await;
+                return fail(format!("存放成果的工作目录没有收掉（{}）：{e}{listed}", self.execution_path.display()));
             }
             state.removed = true;
+            crate::worktree_quarantine::candidate_removed(&self.execution_path).await;
             let _ = std::fs::remove_dir(&self.scratch);
         }
         if !keep_candidate {
