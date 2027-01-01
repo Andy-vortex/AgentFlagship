@@ -565,9 +565,12 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
         // The new threads of a go have the limits of those before.
         let limit = |id: &str| threads.iter().find(|t| task_of(run, &attempts, t).as_deref() == Some(id))?["maxAttempts"].as_i64();
         let tries = carry_on::tries_left(&attempts, &again, limit);
-        let told = if waits && tries == super::recovery::Tries::NONE { QuotaStop::without_going_on(told) } else { told.clone() };
+        // The recovery list offers no going on then either.
+        let refused = !super::recovery_state::refused_in(&attempts).is_empty();
+        let told =
+            if waits && (refused || tries == super::recovery::Tries::NONE) { QuotaStop::without_going_on(told) } else { told.clone() };
         result.push_str(&format!("\n\n{told}"));
-        if waits && !placed {
+        if waits && !placed && !refused {
             result.push_str(&format!("\n{}", carry_on::what_now(&run.snapshot(phase, None), tries)));
         }
     }

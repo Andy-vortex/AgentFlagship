@@ -54,6 +54,7 @@ pub mod readback;
 pub mod receipt;
 pub mod recovery;
 pub mod recovery_ops;
+pub mod recovery_state;
 pub mod repair;
 pub mod review;
 pub mod route_sim;
@@ -84,6 +85,10 @@ mod accdlv2b_tests;
 mod accdlv2c2_tests;
 #[cfg(test)]
 mod dlv2c_tests;
+#[cfg(test)]
+mod dlv2d_rounds_tests;
+#[cfg(test)]
+mod dlv2d_tests;
 #[cfg(test)]
 mod dlv2e_tests;
 #[cfg(test)]

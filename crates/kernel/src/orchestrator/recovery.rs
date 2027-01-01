@@ -18,6 +18,8 @@ use super::graph::{self, GraphOptions};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
 use super::position_limits::{self, Held as ByPosition};
+pub(super) use super::recovery_state::has_stage_refused;
+use super::recovery_state::{self, RunDecision, sent_back, stage_refused_tasks};
 use super::runs;
 use super::stopping::has_ended_task;
 use super::take_back;
@@ -110,49 +112,10 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
     }
 }
 
-/// Whether a run that ended without a merge still has something for its user to decide.
-fn sent_back(run: &Value) -> bool {
-    let reviewed = run["review"].is_object() && run["review"]["passed"] != true;
-    carry_on::open(run) || run["dismissed"] != true && reviewed && !has_ended_task(run)
-}
-
-/// Whether an ordinary (non-position-refused) run has a completed delivery that failed to stage into the candidate.
-fn stage_refused_tasks(run: &Value) -> Vec<String> {
-    if s(run, "phase") != "BLOCKED" || run["settled"] != true || run["cancelled"] == true || run["dismissed"] == true || has_ended_task(run)
-    {
-        return vec![];
-    }
-    let mut ids: Vec<String> = Vec::new();
-    for a in arr(&run["attempts"]) {
-        let task_id = s(&a, "taskId").to_string();
-        if task_id.is_empty() || ids.contains(&task_id) {
-            continue;
-        }
-        if let Some(last) = last_attempt(run, &task_id)
-            && last["invalidated"] != true
-            && carry_on::stage_refused_note(&last).is_some()
-        {
-            ids.push(task_id);
-        }
-    }
-    ids
-}
-
-pub(super) fn has_stage_refused(run: &Value) -> bool {
-    !stage_refused_tasks(run).is_empty()
-}
-
-/// Whether a stored run on a local folder still waits for its user: its result can be merged, or the
-/// rest of it continued, only while the target stays where the run began.
+/// Whether a stored run still waits for a decision that can land on the user's folder or branch.
+/// Single source of truth with `recovery::inspect` via `recovery_state::decision_of`.
 pub fn undecided(run: &Value) -> bool {
-    if run["cancelled"] == true || run[take_back::NOT_BEGUN] == true {
-        return false;
-    }
-    match s(run, "phase") {
-        "INTERRUPTED" | "REVIEWED" => true,
-        "BLOCKED" | "NEEDS_REWORK" => sent_back(run) || has_stage_refused(run),
-        _ => false,
-    }
+    recovery_state::decision_of(run) == RunDecision::CanLand
 }
 
 /// `assertApproved`: the approved tasks and attachments, refused when the stored card, supervisor
@@ -311,7 +274,8 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
     if active {
         return Ok(found);
     }
-    let spent = carry_on::open(run) && offer_to_go_on(state, run, agents, &answers, &mut found).await?;
+    // With a delivery that the candidate did not take there is nothing to go on with, whatever else was cut short.
+    let spent = carry_on::open(run) && (has_stage_refused(run) || offer_to_go_on(state, run, agents, &answers, &mut found).await?);
     let mut actions = arr(&found.preview["actions"]).to_vec();
     actions.retain(|a| a == "end" || a == "dismiss");
     // The buttons by the names they have on the card.
@@ -500,10 +464,10 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![], None);
     }
     let has_stage_refusal = !has_refused && !active && has_stage_refused(run);
+    if has_stage_refusal {
+        return inspect_stage_refused(run, &facts, answers, preview, rows, unread).await;
+    }
     if !present(run, "planId") {
-        if has_stage_refusal {
-            return inspect_planless_stage_refused(run, &facts, answers, preview, rows, unread).await;
-        }
         if !has_refused || active {
             for row in &mut rows {
                 set(row, "blocked", "仅有历史记录");
@@ -522,7 +486,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
     // A run on a local folder can always be ended: until then it keeps the copy where it is.
-    if !active && (!reviewing || local || has_stage_refusal) {
+    if !active && (!reviewing || local) {
         actions.push("end");
     }
     // The user ended one of its tasks: that is not offered again, and without it nothing is merged.
@@ -557,7 +521,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     let checked: Result<Option<&str>, String> = async {
         let approved = facts.approved.clone()?;
         let base = git_base(run)?;
-        if !active && (prepare || !reviewing || has_stage_refusal) {
+        if !active && (prepare || !reviewing) {
             crate::git_version::need(&state.data_dir).await?;
             let (head, unclean) = match git_run::check_target_in(answers, &base).await {
                 Ok(head) => (head, None),
@@ -1124,6 +1088,10 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             return finish(preview, rows, vec![], integration, None, HashMap::new(), None, vec![], None);
         }
         Ok(None) => {}
+        // Only there to be looked at: what the next run did to the target takes nothing from it.
+        Err(_) if !active && has_refused && recovery_state::decision_of(run) == RunDecision::ViewOrEndOnly => {
+            return inspect_planless_refused(run, &facts, answers, preview, rows, unread).await;
+        }
         Err(message) => {
             preview["reason"] = json!(format!("现场需核对，已暂停操作。{message}"));
             actions.retain(|a| *a == "end");
@@ -1135,9 +1103,19 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     finish(preview, rows, actions, integration, halted.map(|(_, why)| why), halted_by_task, unread, delivered, unrecorded_head)
 }
 
-/// Inspects a planless ordinary run whose completed delivery failed to stage into the candidate:
-/// shows the retained worktree folder, branch, refusal reason, and offers `end` only.
-async fn inspect_planless_stage_refused(
+/// The candidate of a run that is only looked at, when it is still as the run left it; otherwise why it cannot be read.
+async fn view_candidate(run: &Value, base: Option<&Base>, answers: &Answers) -> Result<RunIntegration, String> {
+    let (path, branch, sha) = (s(run, "candidatePath"), s(run, "candidateBranch"), s(run, "candidateSha"));
+    let Some(base) = base.filter(|_| !path.is_empty() && !branch.is_empty() && !sha.is_empty()) else {
+        return Err("没有候选工作树的完整记录".into());
+    };
+    RunIntegration::reconnect_in(answers, base, Path::new(path), branch, sha).await.map_err(|error| error.to_string())
+}
+
+/// Inspects an ordinary run (planned or planless) whose completed delivery failed to stage into the
+/// candidate: shows the retained worktree folder, branch, refusal reason, and offers `end` only.
+/// Does not require the target branch head to stay unmoved so subsequent runs do not break this card.
+async fn inspect_stage_refused(
     run: &Value,
     facts: &Facts,
     answers: &Answers,
@@ -1185,37 +1163,12 @@ async fn inspect_planless_stage_refused(
         }
     }
     let base = git_base(run).ok();
+    let candidate = view_candidate(run, base.as_ref(), answers).await;
     let mut notes: Vec<String> = Vec::new();
     for row in rows.iter_mut() {
-        let id = s(row, "id").to_string();
-        if refused_ids.contains(&id)
-            && let Some(attempt) = last_attempt(run, &id)
-            && let Some(note) = carry_on::stage_refused_note(&attempt)
-        {
-            row["worktree"] = attempt["path"].clone();
-            let inspect_note = if let Some(ref base) = base {
-                match git_run::inspect_attempt(answers, base, Path::new(s(&attempt, "path")), s(&attempt, "branch"), s(&attempt, "input"))
-                    .await
-                {
-                    Ok((files, diff)) => {
-                        row["files"] = json!(files);
-                        row["diff"] = json!(diff);
-                        None
-                    }
-                    Err(error) => Some(format!("（工作树核对未完成：{error}）")),
-                }
-            } else {
-                Some("（未核对工作树：缺少 Git 基线信息）".to_string())
-            };
-            let row_reason = match inspect_note {
-                Some(extra) => format!("{note}{extra}"),
-                None => note.clone(),
-            };
-            set(row, "blocked", &row_reason);
-            let title = tasks.iter().find(|t| t["id"] == id.as_str()).map_or(id.as_str(), |t| s(t, "title"));
+        if let Some(note) = recovery_state::view_row(run, &facts.crew, answers, base.as_ref(), &candidate, row).await {
+            let title = tasks.iter().find(|t| t["id"] == row["id"]).map_or(s(row, "id"), |t| s(t, "title"));
             notes.push(format!("“{title}”：{note}"));
-        } else {
-            set(row, "blocked", "未交付，不会继续");
         }
     }
     preview["reason"] = json!(format!("{}。确认处理或取用后，可以在恢复区点“保留现场并结束”收掉这一轮。", notes.join("；")));
@@ -1232,9 +1185,9 @@ async fn inspect_planless_stage_refused(
     })
 }
 
-/// Inspects a run without a `planId` (e.g. `@member` direct dispatch or MCP `dispatch_worker`) that has
-/// unhandled position-refused deliveries: shows real refusal reasons/files/worktree and offers `end` only
-/// (no `reassign`, no `resume`, and no mention of "改派").
+/// Inspects a run without a `planId` (e.g. `@member` direct dispatch or MCP `dispatch_worker`), or one that is over for
+/// good and whose target has moved on, that has unhandled position-refused deliveries: shows real refusal
+/// reasons/files/worktree and offers `end` only (no `reassign`, no `resume`, and no mention of "改派").
 async fn inspect_planless_refused(
     run: &Value,
     facts: &Facts,
@@ -1289,7 +1242,9 @@ async fn inspect_planless_refused(
         }
     }
     let base = git_base(run).ok();
+    let candidate = view_candidate(run, base.as_ref(), answers).await;
     let mut held: Vec<ByPosition> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     for row in rows.iter_mut() {
         let id = s(row, "id").to_string();
         if has_ended_task(run) && arr(&run["endedTasks"]).contains(&row["id"]) {
@@ -1327,8 +1282,9 @@ async fn inspect_planless_refused(
             };
             set(row, "blocked", &row_reason);
             held.push(by_pos);
-        } else {
-            set(row, "blocked", "未交付，不会继续");
+        } else if let Some(note) = recovery_state::view_row(run, &facts.crew, answers, base.as_ref(), &candidate, row).await {
+            let title = tasks.iter().find(|t| t["id"] == row["id"]).map_or(s(row, "id"), |t| s(t, "title"));
+            notes.push(format!("“{title}”：{note}。"));
         }
     }
     let reasons: Vec<String> = held
@@ -1340,7 +1296,7 @@ async fn inspect_planless_refused(
         .collect();
     let way = position_limits::way_out_text(position_limits::Reassign::Disallowed, false, false, !held.is_empty(), false);
     let lead = if run["cancelled"] == true { "你中止了这一轮，但有交付被职位限制拦下，未合入。" } else { "" };
-    preview["reason"] = json!(format!("{lead}{}{way}", reasons.join("；")));
+    preview["reason"] = json!(format!("{lead}{}{}{way}", notes.concat(), reasons.join("；")));
     preview["tasks"] = json!(rows);
     preview["actions"] = json!(["end"]);
     Ok(Inspection {
@@ -1399,9 +1355,11 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
             }
         }
         let has_prepare = preview["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "prepare")) || carry_on::open(run);
-        // A run on a local folder keeps the copy from being updated until the user decided: always shown.
-        let kept = run["targetKind"] == LOCAL_FOLDER && undecided(run);
+        let stage_refused = has_stage_refused(run);
+        // A run on a local folder that waits for its user, or can only be looked at and ended: always shown.
+        let kept = run["targetKind"] == LOCAL_FOLDER && recovery_state::decision_of(run) != RunDecision::None;
         if !kept
+            && !stage_refused
             && !preview["suggestion"].is_object()
             && !has_prepare
             && (active || run["phase"] == "BLOCKED" || run["phase"] == "NEEDS_REWORK")
