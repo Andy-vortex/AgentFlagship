@@ -1756,7 +1756,9 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         assert len(pub_reqs) == 0, f'Q3 none->has & initial cooling click must send 0 reqs: {pub_reqs}'
         print('ACCCDSIG Q3 NONE->HAS: stayed open, switched to guarded, announced change, 0 reqs', flush=True)
 
-        # Disjoint check: cancel and confirm buttons must not overlap.
+        # Disjoint check: cancel and confirm buttons must not overlap. What the notice made taller, the chat follows to its end a
+        # moment later (followTail.ts); the presses below go to a place on the screen, so it is read once the page rests.
+        still()
         c_box = cancel_btn.bounding_box()
         y_box_before = confirm_btn.bounding_box()
         assert c_box and y_box_before
@@ -1810,6 +1812,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         confirm_btn = confirm_sec.get_by_test_id('recovery-confirm-submit')
         cancel_btn = confirm_sec.get_by_role('button', name='取消', exact=True)
         expect(confirm_sec.get_by_test_id('recovery-not-meant')).to_have_count(0)
+        # The confirmation made the chat taller, and it follows to its end a moment later: nearly 500 px here.
+        still()
         c375_0 = cancel_btn.bounding_box()
         y375_0 = confirm_btn.bounding_box()
         # Trigger short/cooling explanation at 375px
@@ -1823,6 +1827,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         pub_state['mode'] = 'v2'
         page.get_by_role('button', name='重新核对').first.click()
         expect(confirm_sec.get_by_test_id('recovery-not-meant')).to_contain_text('内容变了')
+        still()
         c375_2 = cancel_btn.bounding_box()
         y375_2 = confirm_btn.bounding_box()
         d375_c1 = max(abs(c375_1['x'] - c375_0['x']), abs(c375_1['y'] - c375_0['y']))
