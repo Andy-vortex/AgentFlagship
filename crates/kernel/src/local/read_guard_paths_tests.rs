@@ -658,15 +658,15 @@ async fn lock_ordering_all_four_interleavings_no_deadlock() {
 }
 
 /// 10. 第三条第 3 点：实测写方持 `work::Turn`（带 `NoReadersGuard` 独占 `.cli.lock`）时，`killed_locks` 探针的行为。
-/// `killed_locks.rs` 在不许动边界内，此测试如实钉住现状：写方独占 `.cli.lock` 时，`try_no_cli` 撞上写方自己返回 `None`，
-/// 因此清锁线不会误清，反而会在写方持锁期间保守跳过清锁（报告中给出最小改法交清锁线）。
+/// 写方独占 `.cli.lock` 时，再问一次系统（`try_no_cli`）撞上的是写方自己，返回 `None`。清锁线因此先看本进程自己是不是
+/// 正独占着它（`keeps_clis_out`），是就不再问；那一半由 `lkr1m_tests.rs` 钉住。
 #[tokio::test(flavor = "multi_thread")]
 async fn killed_locks_probe_is_conservative_while_writer_holds_no_readers_guard() {
     let f = Fixture::new("lkr1r-killed-probe").await;
     let id = project_id_of(&f.mirror);
     let user_str = f.user.to_string_lossy().into_owned();
     let hold = hold(&f.state, &user_str).await.unwrap().expect("local hold");
-    // 写方已通过 NoReadersGuard 独占持有 .cli.lock，外部/清锁的 try_no_cli 会返回 None（保守不乱清）。
+    // 写方已通过 NoReadersGuard 独占持有 .cli.lock，谁再用 try_no_cli 问都是 None。
     assert!(holds_no_readers(&f.data, &id));
     assert!(lock::try_no_cli(&f.data, &id).unwrap().is_none(), "try_no_cli sees writer's own exclusive .cli.lock");
     drop(hold);
@@ -781,3 +781,6 @@ mod acc_lkr1r_tests;
 
 #[path = "lkr1s_tests.rs"]
 mod lkr1s_tests;
+
+#[path = "acclkr1s_tests.rs"]
+mod acclkr1s_tests;

@@ -524,12 +524,11 @@ async fn acc_r7_q6_compact_lock_failure_and_no_repeated_retry() {
         .unwrap();
     let sid = session["id"].as_str().unwrap().to_string();
 
-    // Block `<data>/local-locks` so `hold_direct_cli` fails.
-    let locks_dir = w.data.join("local-locks");
-    if locks_dir.is_dir() {
-        fs::remove_dir_all(&locks_dir).unwrap();
-    }
-    fs::write(&locks_dir, b"block-locks-dir").unwrap();
+    // Block `<project>.cli.lock` alone so `hold_direct_cli` fails: the compaction takes `<project>.reading.lock` in the
+    // same folder first, and must get as far as the lock this is about.
+    let cli_lock = w.data.join("local-locks").join(format!("{id}.cli.lock"));
+    let _ = fs::remove_file(&cli_lock);
+    fs::create_dir_all(&cli_lock).unwrap();
 
     let attempts = Arc::new(AtomicUsize::new(0));
     let attempts_cb = Arc::clone(&attempts);
@@ -552,7 +551,7 @@ async fn acc_r7_q6_compact_lock_failure_and_no_repeated_retry() {
     assert!(!report.compacted, "Q6: already compacted messages must not trigger again");
     assert_eq!(attempts.load(Ordering::SeqCst), 0, "Q6: must not retry cli_shared on subsequent messages");
 
-    let _ = fs::remove_file(&locks_dir);
+    let _ = fs::remove_dir(&cli_lock);
 }
 
 /// Q7 & Q8:

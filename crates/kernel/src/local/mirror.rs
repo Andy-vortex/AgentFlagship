@@ -1041,7 +1041,7 @@ fn project_lock_owner(area: &Area) -> Option<(&Path, &str)> {
 
 /// Defense-in-depth write guard at `mirror::import` and `mirror::sync`: refuses if any reader
 /// (in this process or another) or supervisor CLI is currently reading the internal copy.
-fn ensure_no_readers(area: &Area) -> Result<Option<(lock::FileLock, lock::FileLock)>, MirrorError> {
+fn ensure_no_readers(area: &Area) -> Result<Option<work::NoReadersGuard>, MirrorError> {
     let Some((data_dir, id)) = project_lock_owner(area) else {
         return Ok(None);
     };
@@ -1061,7 +1061,7 @@ fn ensure_no_readers(area: &Area) -> Result<Option<(lock::FileLock, lock::FileLo
     else {
         return Err(MirrorError::Blocked("主控命令行正在读取程序里保存的那一份，现在不能更新。请等它结束后再试。".into()));
     };
-    Ok(Some((no_readers, no_cli)))
+    Ok(Some(work::NoReadersGuard::of_step(data_dir, id, no_readers, no_cli)))
 }
 
 /// First import of the user's folder: scan, check the user's approval (`scan::admit`), build the

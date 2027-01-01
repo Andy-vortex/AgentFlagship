@@ -136,7 +136,40 @@ impl ReadersBusy {
 }
 
 static ACTIVE_READERS: LazyLock<StdMutex<HashMap<(String, String), ReaderCounts>>> = LazyLock::new(StdMutex::default);
-static HELD_NO_READERS: LazyLock<StdMutex<HashMap<(String, String), usize>>> = LazyLock::new(StdMutex::default);
+static HELD_NO_READERS: LazyLock<StdMutex<HashMap<(String, String), Keepers>>> = LazyLock::new(StdMutex::default);
+
+/// How many [`NoReadersGuard`]s this process has on a copy, by who took them.
+#[derive(Debug, Default, Clone, Copy)]
+struct Keepers {
+    turns: usize,
+    removals: usize,
+    steps: usize,
+}
+
+/// Who took a [`NoReadersGuard`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keeper {
+    /// A writer, for all it does (`Turn`).
+    Turn,
+    /// The same of a removal of the copy, from the look at what is in it on.
+    Removal,
+    /// One step on the copy that found no `Turn` keeping readers out (`mirror::ensure_no_readers`).
+    Step,
+}
+
+impl Keepers {
+    fn slot(&mut self, by: Keeper) -> &mut usize {
+        match by {
+            Keeper::Turn => &mut self.turns,
+            Keeper::Removal => &mut self.removals,
+            Keeper::Step => &mut self.steps,
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.turns + self.removals + self.steps
+    }
+}
 
 fn data_dir_key(data_dir: &Path) -> String {
     let norm = registry::normalize(data_dir);
@@ -200,8 +233,20 @@ pub(super) fn describe_local_readers(data_dir: &Path, project_id: &str) -> Optio
 
 /// Whether this process's outer `Turn` already holds exclusive `no_readers` + `try_no_cli`.
 pub(super) fn holds_no_readers(data_dir: &Path, project_id: &str) -> bool {
+    let held = keepers(data_dir, project_id);
+    held.turns + held.removals > 0
+}
+
+fn keepers(data_dir: &Path, project_id: &str) -> Keepers {
     let key = reader_key(data_dir, project_id);
-    HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner()).get(&key).is_some_and(|&n| n > 0)
+    HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner()).get(&key).copied().unwrap_or_default()
+}
+
+/// Whether this process holds `<project>.cli.lock` alone right now, for a whole `Turn` or for one step: then no supervisor
+/// CLI, of any process, has it shared. It says nothing of who asks and lets nobody change the copy: that is
+/// [`holds_no_readers`]. A guard is counted after it has both locks and no more before it gives one back.
+pub(super) fn keeps_clis_out(data_dir: &Path, project_id: &str) -> bool {
+    keepers(data_dir, project_id).total() > 0
 }
 
 /// Tells a test when it is let go.
@@ -226,19 +271,44 @@ struct GuardLock {
 
 /// Cross-process exclusive guard keeping all readers and direct CLIs out while a writer mutates the copy.
 #[derive(Debug)]
-struct NoReadersGuard {
+pub(super) struct NoReadersGuard {
     key: (String, String),
+    by: Keeper,
     // In this order: whoever takes both takes them the other way round.
     _no_cli: GuardLock,
     _no_readers: GuardLock,
 }
 
+impl NoReadersGuard {
+    /// Both locks, held alone, for one step on the copy.
+    pub(super) fn of_step(data_dir: &Path, project_id: &str, no_readers: FileLock, no_cli: FileLock) -> Self {
+        Self::new(data_dir, project_id, Keeper::Step, no_readers, no_cli)
+    }
+
+    fn new(data_dir: &Path, project_id: &str, by: Keeper, no_readers: FileLock, no_cli: FileLock) -> Self {
+        let key = reader_key(data_dir, project_id);
+        *HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner()).entry(key.clone()).or_default().slot(by) += 1;
+        let no_cli = GuardLock {
+            _lock: no_cli,
+            #[cfg(test)]
+            _gone: LetGo(key.1.clone(), "cli"),
+        };
+        let no_readers = GuardLock {
+            _lock: no_readers,
+            #[cfg(test)]
+            _gone: LetGo(key.1.clone(), "readers"),
+        };
+        Self { key, by, _no_cli: no_cli, _no_readers: no_readers }
+    }
+}
+
 impl Drop for NoReadersGuard {
     fn drop(&mut self) {
         let mut table = HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(count) = table.get_mut(&self.key) {
+        if let Some(held) = table.get_mut(&self.key) {
+            let count = held.slot(self.by);
             *count = count.saturating_sub(1);
-            if *count == 0 {
+            if held.total() == 0 {
                 table.remove(&self.key);
             }
         }
@@ -246,6 +316,10 @@ impl Drop for NoReadersGuard {
 }
 
 fn try_no_readers_now(data_dir: &Path, project_id: &str) -> Result<Result<NoReadersGuard, ReadersBusy>, String> {
+    try_no_readers_as(data_dir, project_id, Keeper::Turn)
+}
+
+fn try_no_readers_as(data_dir: &Path, project_id: &str, by: Keeper) -> Result<Result<NoReadersGuard, ReadersBusy>, String> {
     if let Some(local) = describe_local_readers(data_dir, project_id) {
         return Ok(Err(local));
     }
@@ -255,19 +329,7 @@ fn try_no_readers_now(data_dir: &Path, project_id: &str) -> Result<Result<NoRead
     let Some(no_cli) = lock::try_no_cli(data_dir, project_id).map_err(|e| no_lock(&e))? else {
         return Ok(Err(describe_local_readers(data_dir, project_id).unwrap_or(ReadersBusy::DirectCli)));
     };
-    let key = reader_key(data_dir, project_id);
-    *HELD_NO_READERS.lock().unwrap_or_else(|p| p.into_inner()).entry(key.clone()).or_insert(0) += 1;
-    let no_cli = GuardLock {
-        _lock: no_cli,
-        #[cfg(test)]
-        _gone: LetGo(key.1.clone(), "cli"),
-    };
-    let no_readers = GuardLock {
-        _lock: no_readers,
-        #[cfg(test)]
-        _gone: LetGo(key.1.clone(), "readers"),
-    };
-    Ok(Ok(NoReadersGuard { key, _no_cli: no_cli, _no_readers: no_readers }))
+    Ok(Ok(NoReadersGuard::new(data_dir, project_id, by, no_readers, no_cli)))
 }
 
 fn readers_wait_limit(_project_id: &str) -> Duration {
@@ -636,7 +698,8 @@ async fn idle(state: &Shared, project: &LocalProject, deleting: bool) -> ApiResu
         Some(Busy::Working) => return Err(jobs::in_use()),
         Some(Busy::Undecided(goals)) => Some(goals),
     };
-    let guard = try_no_readers_now(&state.data_dir, &project.id)
+    let by = if deleting { Keeper::Removal } else { Keeper::Turn };
+    let guard = try_no_readers_as(&state.data_dir, &project.id, by)
         .map_err(ApiError::internal)?
         .map_err(|readers| jobs::reading_in_use(&readers, deleting))?;
     turn.no_readers = Some(guard);
@@ -897,11 +960,24 @@ struct HeldReading {
 #[must_use = "the copy may be changed or deleted as soon as this is dropped"]
 pub struct Reading(Option<HeldReading>);
 
-fn reading_refused_message(project_id: &str) -> String {
+/// Why nobody may read now. What this process does it knows. Of another one (the kernel for a `--mcp-stdio` process, or
+/// the other way round) it only sees the lock, and that is the same for a removal and an update: a removal that still
+/// looks through the copy has left no mark, and a mark may be from one that was stopped (`removal::Job::carry_out`). Then
+/// either is said to be possible.
+fn reading_refused_message(data_dir: &Path, project_id: &str) -> String {
+    const REMOVED: &str = "这个本地文件夹项目正在被移除，没有读取。";
     match jobs::live(project_id).running {
-        Some(r) if r.status == "DELETING" => "这个本地文件夹项目正在被移除，没有读取。".into(),
-        Some(_) => "这个本地文件夹项目正在导入或刷新，现在不能读取，请等刷新结束后再试。".into(),
-        None => "程序正在更新或移除这个本地文件夹项目里保存的那一份，现在不能读取，请稍后再试。".into(),
+        Some(r) if r.status == "DELETING" => return REMOVED.into(),
+        Some(_) => return "这个本地文件夹项目正在导入或刷新，现在不能读取，请等刷新结束后再试。".into(),
+        None => {}
+    }
+    let held = keepers(data_dir, project_id);
+    if held.removals > 0 {
+        REMOVED.into()
+    } else if held.total() > 0 {
+        "程序正在更新这个本地文件夹项目里保存的那一份，现在不能读取，请稍后再试。".into()
+    } else {
+        "这个本地文件夹项目正在被移除或更新，现在不能读取，请稍后再试。".into()
     }
 }
 
@@ -939,7 +1015,7 @@ async fn begin_reading_in(state: Option<&Shared>, data_dir: &Path, project_id: &
             return Err(why);
         }
     }
-    Err(reading_refused_message(project_id))
+    Err(reading_refused_message(data_dir, project_id))
 }
 
 async fn begin_reading(state: &Shared, project: &LocalProject, kind: ReaderKind) -> Result<Reading, String> {
@@ -1314,3 +1390,7 @@ mod read_guard_tests;
 #[cfg(test)]
 #[path = "read_guard_paths_tests.rs"]
 mod read_guard_paths_tests;
+
+#[cfg(test)]
+#[path = "lkr1m_tests.rs"]
+mod lkr1m_tests;

@@ -254,6 +254,7 @@ async fn direct_cli_alone_blocks_writers_and_releases_on_exit() {
             prompt_chars: 1,
             by_stdin: None,
             instead: "",
+            meter_prompt: None,
         };
         crate::orchestrator::direct::run_cli(&state_bg, "other", "node", vec!["-e".into(), script], &mut live, &usage).await
     });
@@ -332,7 +333,7 @@ async fn writer_in_progress_blocks_readers_from_starting() {
     // 场景 C：自动写方持有 Hold（派工前同步 / 写回 / 撤销）
     let held = hold(&w.state, &user_str).await.unwrap().unwrap();
     let err_hold = reading_mirror(&mirror, ReaderKind::CodeIndex).await.unwrap_err();
-    assert_eq!(err_hold, "程序正在更新或移除这个本地文件夹项目里保存的那一份，现在不能读取，请稍后再试。");
+    assert_eq!(err_hold, "程序正在更新这个本地文件夹项目里保存的那一份，现在不能读取，请稍后再试。");
     drop(held);
 
     // 写方释放后，读方立即成功

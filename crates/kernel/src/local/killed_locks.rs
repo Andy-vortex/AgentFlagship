@@ -71,7 +71,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::mirror::MIRROR_DIR;
-use super::{files, lock, registry, said};
+use super::{files, lock, registry, said, work};
 use crate::{fsutil, logging, util, worktree};
 
 /// Persistent record of proven-orphan locks left by git processes this kernel killed, kept in `<base>/`.
@@ -288,8 +288,13 @@ fn copy_owner_parts(base: &Path) -> Option<(&Path, &str)> {
 /// 1. THIS process holds the cross-process exclusive `<project>.lock` (`work::Turn`), returning its
 ///    monotonic `FileLock` generation token; AND
 /// 2. NO tool-enabled supervisor CLI (`direct.rs`) is running on this copy in this process OR any
-///    other process (verified by both `DIRECT_CLI_STATE` and a non-blocking exclusive OS probe on
-///    `<project>.cli.lock`).
+///    other process: none is counted in `DIRECT_CLI_STATE`, and `<project>.cli.lock` is free of
+///    shared holders. The latter is known without asking the system while this process holds that
+///    lock alone ([`work::keeps_clis_out`]: a writer keeps readers out for as long as it works);
+///    asking again would meet that very hold. Otherwise a non-blocking exclusive OS probe tells.
+///
+/// `active > 0` comes first in either case. What is proven is this instant, as with the probe: who
+/// needs more compares the returned pair before and after (`record_orphan_after_kill`).
 ///
 /// Returns `Some((exclusive_gen, direct_cli_epoch))` only when both proofs succeed.
 fn exclusive_control_gen(base: &Path) -> Option<(u64, u64)> {
@@ -304,6 +309,9 @@ fn exclusive_control_gen(base: &Path) -> Option<(u64, u64)> {
             None => 0,
         }
     };
+    if work::keeps_clis_out(data_dir, id) {
+        return Some((token, epoch));
+    }
     let _no_cli = match lock::try_no_cli(data_dir, id) {
         Ok(Some(guard)) => guard,
         Ok(None) => return None,
