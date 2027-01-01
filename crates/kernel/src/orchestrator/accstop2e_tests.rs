@@ -1,6 +1,6 @@
 //! ACCSTOP2E: the independent check of the fifth round of the stop line. Every start goes through its real entry
-//! (`chat::orchestrate`, `approve::approve_as`); it is overtaken where an event or a pause
-//! of the tests says that it is, and what is compared is what is stored. Nothing here is a matter of time.
+//! (`chat::orchestrate`, `approve::approve_as`); it is held where a pause of the tests says
+//! that it is, and what is compared is what is stored. Nothing here is a matter of time.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,24 +139,62 @@ async fn started_anew(state: &Shared, other: &rusqlite::Connection) -> Shared {
     next
 }
 
-/// What a start of a background entry leaves when it is overtaken: `content` goes through `chat::orchestrate`, and the
-/// stop comes when the clients are told what `reached` waits for. On one thread, so nobody goes on in between.
-async fn overtaken(state: &Shared, sid: &str, content: &str, reached: fn(&Value) -> bool, database: Database) -> Stored {
-    let other = other_program(state).await;
-    let mut events = state.hub.tap_for_test();
+/// Where a start is held while the stop comes. An event does not hold it: the start goes on at once, and as long as the
+/// database answers fast enough it is registered before whoever waits for the event has had a turn.
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    /// About to be registered: the stop comes before it, and it is no run.
+    Registers,
+    /// Registered and recorded, without a task yet: the stop reaches a run.
+    Recorded,
+}
+
+/// Holds the next start in the session at `held`: told when it is there, and what lets it go on.
+fn hold_start(sid: &str, held: Held) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    let (there, arrived) = tokio::sync::oneshot::channel();
+    let (go, goes) = tokio::sync::oneshot::channel();
+    let at = match held {
+        Held::Registers => "dispatch_registers",
+        Held::Recorded => "dispatch_recorded",
+    };
+    super::super::mention::test_hook::arm(&format!("{at}:{sid}"), move |_| async move {
+        there.send(()).unwrap();
+        goes.await.unwrap();
+    });
+    (arrived, go)
+}
+
+/// `content` goes through `chat::orchestrate` up to `held`; there the database is taken, if it is to be, and the user
+/// stops the session. What the start and the stop came to.
+async fn stopped_at(
+    state: &Shared,
+    sid: &str,
+    content: &str,
+    held: Held,
+    other: Option<&rusqlite::Connection>,
+) -> (Result<(), String>, Halted) {
     let (sid_db, text) = (sid.to_string(), content.to_string());
     let said = state.db.call(move |conn| store::add_message(conn, &sid_db, ("user", "指挥官"), "USER_TEXT", &text)).await.unwrap();
     let asked = stopping::Asked::now(state, sid);
     let request = plans::UserRequest { content: content.into(), ..Default::default() };
+    let (arrived, go) = hold_start(sid, held);
     let start = stopping::on_behalf(asked, chat::orchestrate(state, sid, request, vec![], said["id"].as_str().unwrap()));
     let stop = async {
-        while !reached(&events.recv().await.unwrap()) {}
-        if database != Database::Free {
-            take(&other);
+        arrived.await.unwrap();
+        if let Some(other) = other {
+            take(other);
         }
-        stop_session(state, sid).await.unwrap()
+        let halted = stop_session(state, sid).await.unwrap();
+        go.send(()).unwrap();
+        halted
     };
-    let (ended, halted) = tokio::time::timeout(LIMIT, async { tokio::join!(start, stop) }).await.expect("the start is refused");
+    tokio::time::timeout(LIMIT, async { tokio::join!(start, stop) }).await.expect("the start comes to its end")
+}
+
+/// What a start of a background entry leaves when a stop comes before it is registered.
+async fn overtaken(state: &Shared, sid: &str, content: &str, database: Database) -> Stored {
+    let other = other_program(state).await;
+    let (ended, halted) = stopped_at(state, sid, content, Held::Registers, (database != Database::Free).then_some(&other)).await;
     assert_eq!(ended, Err(stopping::NOT_STARTED.to_string()));
     assert!(!halted.stopped && halted.late.is_empty(), "{halted:?}");
     match database {
@@ -187,13 +225,7 @@ async fn starts_by_itself() -> (Office, crate::util::TestDir) {
     (office, repo)
 }
 
-fn a_plan_is_stored_as_begun(event: &Value) -> bool {
-    event["message"]["planPayload"]["runId"].is_string()
-}
-
-fn a_named_member_is_about_to_start(event: &Value) -> bool {
-    event["type"] == "SESSION_UPDATED" && event["session"]["planStatus"] == "EXECUTING"
-}
+const NAMED: &str = "@claude 检查一下说明";
 
 /// `before`: what the session said before the member was named.
 async fn mention(before: &'static str, database: Database) -> Stored {
@@ -201,12 +233,12 @@ async fn mention(before: &'static str, database: Database) -> Stored {
     let (state, sid) = (fixture.0.clone(), fixture.1.clone());
     let sid_db = sid.clone();
     state.db.call(move |conn| store::set_status(conn, &sid_db, before, Some(0.0))).await.unwrap();
-    let seen = overtaken(&state, &sid, "@claude 检查一下说明", a_named_member_is_about_to_start, database).await;
+    let seen = overtaken(&state, &sid, NAMED, database).await;
     super::super::exit_confirm::clear_for_test(&state);
     seen
 }
 
-/// Question 1: `@member`, from `chat::orchestrate` on, overtaken at `dispatch.rs:224`.
+/// Question 1: `@member`, from `chat::orchestrate` on, overtaken right before its run is registered.
 #[tokio::test]
 async fn acc2e_q1_mention_by_its_real_entry_ends_the_same_with_a_busy_and_a_restarted_database() {
     for before in ["IDLE", "COMPLETED"] {
@@ -530,13 +562,61 @@ async fn acc2e_q6_a_silent_click_a_stopped_run_and_an_overtaken_start_in_one_fil
     }
 }
 
+/// The other side of question 1: the stop comes right after the run is registered and recorded, and the database is taken
+/// then, so that no task of it can be stored. It is the stop of a run: the conversation has the click and what became of
+/// the run, as after any other, never that the stop came before the start; and the start itself says why it failed.
+#[tokio::test]
+async fn acc2e_q1_a_stop_right_after_the_registration_stops_a_run_also_when_its_tasks_cannot_be_stored() {
+    for by_itself in [true, false] {
+        let (office, named, _repo);
+        let (state, sid, content, why) = if by_itself {
+            (office, _repo) = starts_by_itself().await;
+            (&office.state, office.session.as_str(), GOAL, "方案没有开始，也没有派工：保存任务时出错")
+        } else {
+            (named, _repo) = on_git("acc2e-registered").await;
+            (&named.0, named.1.as_str(), NAMED, "保存任务时出错")
+        };
+        let other = other_program(state).await;
+        let (ended, halted) = stopped_at(state, sid, content, Held::Recorded, Some(&other)).await;
+        assert_eq!(ended, Err(why.to_string()), "{by_itself}");
+        assert!(halted.stopped && halted.late.is_empty() && !halted.stored, "{by_itself}: {halted:?}");
+        let taken = stored(state, sid).await;
+        assert_eq!((taken.told(), taken.runs[0]["phase"].as_str()), (vec![], Some("PREPARING")), "{by_itself}: nothing is stored yet");
+
+        let_go(&other);
+        replayed(state, sid).await;
+        // The run is given its end after the record of the stop is stored.
+        let over = async {
+            loop {
+                let seen = stored(state, sid).await;
+                if seen.runs[0]["phase"] != "PREPARING" {
+                    return seen;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let seen = tokio::time::timeout(LIMIT, over).await.expect("the run has an end");
+        const KEPT: &str = "本轮执行已取消，已保留现场。";
+        assert_eq!((seen.told(), seen.status.as_str()), (vec![STOPPED, KEPT], "IDLE"), "{by_itself}");
+        assert_eq!(seen.runs.len(), 1, "{by_itself}");
+        let run = &seen.runs[0];
+        assert_eq!((&run["phase"], &run["cancelled"], &run["summary"]), (&json!("INTERRUPTED"), &json!(true), &json!(KEPT)), "{run}");
+        assert_eq!(run["threadIds"], json!([]), "nobody was sent to work: {run}");
+        let id = sid.to_string();
+        let run = state.db.call(move |conn| Ok(crate::repo::list_managed_runs(conn, Some(&id))?.remove(0))).await.unwrap();
+        assert!(!super::super::recovery::visible(state, &run), "nothing is offered for it: {run}");
+        assert!(!state.orchestrator.registry().at_work(sid) && !state.orchestrator.is_planning(sid), "{by_itself}");
+        super::super::exit_confirm::clear_for_test(state);
+    }
+}
+
 /// What gets a session that is left in "planning" out of it: a click on "stop", or whatever is planned next.
 #[tokio::test]
 async fn acc2e_q1_a_session_left_in_planning_is_put_back_by_a_click_or_the_next_planning() {
     for by_click in [true, false] {
         let (office, _repo) = starts_by_itself().await;
         let (state, sid) = (&office.state, office.session.as_str());
-        overtaken(state, sid, GOAL, a_plan_is_stored_as_begun, Database::Busy).await;
+        overtaken(state, sid, GOAL, Database::Busy).await;
         assert!(!state.orchestrator.registry().at_work(sid) && !state.orchestrator.is_planning(sid));
         if by_click {
             assert!(!stop_session(state, sid).await.unwrap().stopped);
@@ -657,12 +737,13 @@ async fn acc2e_q10_a_local_folder_that_starts_by_itself_shows_nothing_of_the_cop
     let sid_db = sid.clone();
     let set = state.db.call(move |conn| Ok(conn.execute("UPDATE sessions SET require_plan_approval = 0 WHERE id = ?1", [sid_db])?));
     set.await.unwrap();
-    let mut events = state.hub.tap_for_test();
     let asked = stopping::Asked::now(&state, &sid);
+    let (arrived, go) = hold_start(&sid, Held::Registers);
     let start = stopping::on_behalf(asked, plans::propose(&state, super::super::local_run_tests::proposal(&f)));
     let stop = async {
-        while !a_plan_is_stored_as_begun(&events.recv().await.unwrap()) {}
-        stop_session(&state, &sid).await.unwrap()
+        arrived.await.unwrap();
+        stop_session(&state, &sid).await.unwrap();
+        go.send(()).unwrap();
     };
     let (ended, _) = tokio::time::timeout(LIMIT, async { tokio::join!(start, stop) }).await.expect("the start is refused");
     assert_eq!(ended, Err(stopping::NOT_STARTED.to_string()));

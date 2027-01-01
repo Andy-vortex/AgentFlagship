@@ -324,6 +324,8 @@ pub async fn dispatch_direct(
         unstarted: vec![],
     };
     let run_ref: RunRef = Arc::new(Mutex::new(run));
+    #[cfg(test)]
+    super::mention::test_hook::fire(state, &format!("dispatch_registers:{session_id}")).await;
     let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order).marked(mark)) else {
         if registry.run(&opts.run_id).is_some() {
             return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
@@ -438,6 +440,8 @@ pub async fn dispatch_direct(
             persist_logged(state, &run, "PREPARING").await;
         }
     }
+    #[cfg(test)]
+    super::mention::test_hook::fire(state, &format!("dispatch_recorded:{session_id}")).await;
     let agents = state.agents(Some(supervisor.clone())).await.unwrap_or_default();
     let rows = opts.recovery.as_ref().map(|(_, rows)| rows.clone()).unwrap_or_default();
     for task in &sorted {
