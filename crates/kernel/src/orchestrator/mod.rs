@@ -30,6 +30,7 @@ pub mod graph;
 pub mod insights;
 pub mod intent;
 pub mod js_syntax;
+mod kept_refs;
 pub mod late;
 pub mod lineup;
 pub mod live;
@@ -38,6 +39,7 @@ pub mod memory;
 pub mod mention;
 mod nested;
 pub mod orphans;
+mod own_stash;
 pub mod parse;
 mod plan_gate;
 pub mod plan_json;
@@ -52,6 +54,7 @@ pub mod readback;
 pub mod receipt;
 pub mod recovery;
 pub mod recovery_ops;
+pub mod recovery_state;
 pub mod repair;
 pub mod review;
 pub mod route_sim;
@@ -76,6 +79,18 @@ pub mod wrap_up;
 
 #[cfg(test)]
 mod abort_tests;
+#[cfg(test)]
+mod accdlv2b_tests;
+#[cfg(test)]
+mod accdlv2c2_tests;
+#[cfg(test)]
+mod dlv2c_tests;
+#[cfg(test)]
+mod dlv2d_rounds_tests;
+#[cfg(test)]
+mod dlv2d_tests;
+#[cfg(test)]
+mod dlv2e_tests;
 #[cfg(test)]
 mod git_held_tests;
 #[cfg(test)]
@@ -144,6 +159,8 @@ mod position_planless_tests;
 mod recovery_matrix_tests;
 #[cfg(test)]
 mod recovery_questions_tests;
+#[cfg(test)]
+mod recovery_stage_refused_tests;
 #[cfg(test)]
 mod shown_tests;
 #[cfg(test)]
