@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { withoutScope } from './ci-changes.mjs';
+import { matrixRows } from './kernel-unit.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = name => readFileSync(new URL(name, root), 'utf8').replaceAll('\r\n', '\n').replace(/^ *#.*\n/gm, '');
@@ -56,6 +57,11 @@ test('only the integration branches write the debug build cache, once, from the 
     }
     for (const branch of ['integration/some-block', 'integration/next-2', 'integration/stage1', 'next', 'probe/main']) assert.equal(on(branch), false, branch);
     assert.equal(runs(step, { ref: 'refs/pull/1/merge', shard: undefined, hit: '' }), false);
+    // Of the jobs that there are, one on each system: none would leave every run without a cache, two would race.
+    const rows = matrixRows(workflow);
+    for (const branch of WRITERS) {
+      assert.deepEqual(rows.filter(r => on(branch, r.shard)).map(r => r.os), [...new Set(rows.map(r => r.os))], branch);
+    }
   }
 });
 

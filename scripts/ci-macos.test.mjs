@@ -393,6 +393,7 @@ test('each phase runs every step that the job of its name has for macOS, in the 
   const shared = ['actions/checkout', 'pnpm/action-setup', 'actions/setup-node'];
   const runsOnMac = {
     undefined: true, "runner.os == 'macOS'": true, "runner.os == 'Windows'": false, "runner.os == 'Linux'": false,
+    "runner.os == 'Linux' && (!matrix.shard || matrix.shard == 'core')": false,
     "always() && runner.os == 'Windows'": false,
     "runner.os == 'Windows' && matrix.shard == 'core'": false, "runner.os == 'Windows' && startsWith(matrix.shard, '1/')": false,
     '${{ !matrix.shard }}': false, "${{ !matrix.shard || matrix.shard == 'core' }}": true,
