@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { useMemberAid, useMemberLook } from '../hooks/useMemberProfile';
 import type { Detail } from '../logic/detail.ts';
 import { chestOf } from './chestBadge';
-import { EMPTY_GEOMETRY, dressMounted, giveAid, holdInHand, holdOrnament, type HeldItem, type WornAid } from './dress';
+import { EMPTY_GEOMETRY, dressMounted, giveAid, holdInHand, holdOrnament, shownHeadwear, type HeldItem, type WornAid } from './dress';
 import { useDetail } from './DetailDriver';
 import { useSceneRuntime } from './sceneContext';
 
@@ -14,8 +14,8 @@ import { useSceneRuntime } from './sceneContext';
  * The look of member `id` on its cloned character `root` (rendered inside Person). `onHold` (keep it
  * stable) is told what the person has in the hand, and `onAid` what aid they use, for the frame loop to place.
  */
-export function Accessories({ id, model, root, onHold, onAid }: {
-  id: string; model: string; root: THREE.Object3D; onHold: (item: HeldItem | null) => void; onAid: (aid: WornAid | null) => void;
+export function Accessories({ id, model, root, onHold, onAid, hideHeadwear = false }: {
+  id: string; model: string; root: THREE.Object3D; onHold: (item: HeldItem | null) => void; onAid: (aid: WornAid | null) => void; hideHeadwear?: boolean;
 }) {
   const look = useMemberLook(id);
   const aid = useMemberAid(id);
@@ -35,7 +35,8 @@ export function Accessories({ id, model, root, onHold, onAid }: {
     };
   }, [root, id, runtime, invalidate]);
   // Before the next frame: a character drawn once as it came would leave its full geometry on the graphics card.
-  useLayoutEffect(() => dressMounted(root, model, { top, bottom, head, face }, detail, models, invalidate), [root, model, top, bottom, head, face, detail, models, invalidate]);
+  const shownHead = shownHeadwear(head, hideHeadwear);
+  useLayoutEffect(() => dressMounted(root, model, { top, bottom, head: shownHead, face }, detail, models, invalidate), [root, model, top, bottom, shownHead, face, detail, models, invalidate]);
   useLayoutEffect(() => {
     const holding = holdInHand(root, model, hand, detail);
     onHold(holding?.item ?? null);

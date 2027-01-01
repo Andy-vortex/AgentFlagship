@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { TeamCatalog, TeamPreview, TeamTemplate, WorkRole, CheckName } from '@agent-office/shared';
 import { apiClient } from '../api/client';
-import { describeFailure, type ActionId } from '../api/errors';
+import { describeFailure, unansweredHeadline, type ActionId } from '../api/errors';
 import { useMemberRefText } from '../org/hooks';
 
 const roles: Record<WorkRole,string> = { implement:'开发', design:'设计', docs:'文档', verify:'检查', other:'未标注' };
@@ -34,7 +34,7 @@ export function TeamTemplates({ sessionId,planId,selected,onChange,disabled,onBu
     setBusy(true); onBusy(true); setError('');
     try { await fn(); } catch (e) {
       const f = describeFailure(action, e);
-      setError(f.unsure ? f.headline.replace('失败：', '没有等到结果：') : f.headline);
+      setError(f.unsure ? unansweredHeadline(f) : f.headline);
     }
     finally { setBusy(false); onBusy(false); }
   }

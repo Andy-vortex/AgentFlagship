@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ACTION_LABELS, ERROR_COPY, asksAgain, KernelError, NOT_CONNECTED, describeFailure, explainAny, kernelHttpError, kernelTransportError,
+  ACTION_LABELS, ERROR_COPY, asksAgain, KernelError, NOT_CONNECTED, describeFailure, unansweredHeadline, explainAny, kernelHttpError, kernelTransportError,
 } from '../src/api/errors.ts';
 
 const CJK = /[\u4e00-\u9fff]/;
@@ -31,6 +31,9 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['LOCAL_PROJECT_IN_USE', 409, '这个文件夹正在派工或规划，或者还有一轮任务没结束，或者程序正在整理保存的那一份。请等它结束或取消后再试，你的文件夹没有动过'],
   ['LOCAL_PROJECT_DELETE_FAILED', 409, '内部副本没有删干净，请再删一次'], ['LOCAL_FOLDER_IS_GIT', 409, '这个文件夹在一个 Git 仓库里，请按 Git 项目打开'],
   ['GIT_MISSING', 409, '需要先安装 Git（2.36 或更新）才能导入本地文件夹'], ['INVALID_LOCAL_PROJECT', 400, '找不到这个文件夹'],
+  ['MEMBER_UNAVAILABLE', 409, '没有派工：成员“小码”已不在当前团队中。'],
+  ['DISPATCH_NOT_CHECKED', 409, '数据库正忙，没能核对职位并开始这次派工，没有派工，请过一会儿再试一次。'],
+  ['DISPATCH_NOT_SAVED', 409, '没能保存这次派工记录，没有派工，可以再试一次。'],
   // The INVALID_* / MISSING_* family: the kernel's own sentence is the reason.
   ['INVALID_PROVIDER', 400, '服务商名称与 Base URL 不能为空'], ['MISSING_PATH', 400, '缺少文件路径参数 path'],
   ['INVALID_EXTERNAL_SOURCE_CONSENT', 400, '请说明是否同意'], ['INVALID_WORKSPACE_COMMAND_DECISION', 400, '请选择执行或不执行'],
@@ -225,4 +228,78 @@ test('errors: a refusal by a position says which limit stopped whom and where to
     assert.ok(ui.known && ui.headline.includes(said), ui.headline);
     assert.match(ui.hint ?? '', /设置 → 团队 → 组织架构/);
   }
+});
+
+test('errors: conflict overwrite and content codes match kernel wording and real UI button labels', async () => {
+  const { readFileSync } = await import('node:fs');
+  const decideSrc = readFileSync(new URL('../src/components/ConflictDecide.tsx', import.meta.url), 'utf8');
+  assert.match(decideSrc, /<span>留我的<\/span>/);
+
+  // OVERWRITE_NOT_ALLOWED_FOR_FILE: hint names the real button 「留我的」, not the old label.
+  const notAllowed = describeFailure(
+    'intervene',
+    kernelHttpError(409, { error: '“ro.txt”不能改用成员的版本：它是只读的。', code: 'OVERWRITE_NOT_ALLOWED_FOR_FILE' }, ''),
+  );
+  assert.ok(notAllowed.known);
+  assert.match(notAllowed.headline, /有文件不能直接改用成员的版本：.*只读/);
+  assert.match(notAllowed.hint, /「留我的」/);
+  assert.doesNotMatch(notAllowed.hint, /保留我的版本/);
+
+  // OVERWRITE_SEEN_STALE: uses kernel text verbatim (whole: true) for both kernel phrasings, never hardcoding "文件又变了".
+  const mirrorErr = '没能核对成员交回的改动：git diff 超时';
+  const staleMirror = describeFailure('intervene', kernelHttpError(409, { error: mirrorErr, code: 'OVERWRITE_SEEN_STALE' }, ''));
+  assert.ok(staleMirror.known);
+  assert.equal(staleMirror.headline, `操作任务失败：${mirrorErr}`);
+  assert.doesNotMatch(staleMirror.headline, /你看过之后文件又变了/);
+
+  const longList = '以下 25 个文件在你看过之后又变了（或暂时没法读取），请重新查看再决定：\n' +
+    Array.from({ length: 20 }, (_, i) => `- dir/sub/file-${i}.txt（没有权限读取）`).join('\n');
+  const staleLong = describeFailure('intervene', kernelHttpError(409, { error: longList, code: 'OVERWRITE_SEEN_STALE' }, ''));
+  assert.ok(staleLong.known);
+  assert.equal(staleLong.headline, `操作任务失败：${longList}`);
+  assert.ok(staleLong.headline.length > 250, 'whole: true must not clip long stale file lists');
+
+  // All conflict-line codes are known and have Chinese copy + hint.
+  for (const [code, status, error] of [
+    ['WRITEBACK_CONFLICT', 409, '没有写回，有冲突'],
+    ['WRITEBACK_FILE_BUSY', 409, '文件正被打开'],
+    ['WRITEBACK_FAILED', 409, '写回出错'],
+    ['WRITEBACK_UNDO_FAILED', 409, '没有可以撤销的写回'],
+    ['OVERWRITE_SELECTION_REQUIRED', 409, '需要先逐个查看并表态冲突文件再确认'],
+    ['OVERWRITE_SELECTION_INVALID', 400, '冲突表态参数无效'],
+    ['OVERWRITE_SELECTION_MISMATCH', 409, '冲突名单变了或者没表态完'],
+    ['INVALID_CONFLICT_CONTENT_REQUEST', 400, '请求体必须是只包含字符串字段 path 的 JSON 对象'],
+    ['RUN_NOT_FOUND', 404, '找不到这一轮任务记录'],
+    ['WRITEBACK_NOT_IN_CONFLICT', 409, '这一轮当前没有等待处理的写回冲突'],
+    ['CONFLICT_FILE_NOT_FOUND', 404, '这个路径不在当前的冲突名单里'],
+    ['CONFLICT_CONTENT_UNAVAILABLE', 409, '这一轮缺少版本记录，暂时没法查看冲突内容'],
+  ] as const) {
+    const ui = describeFailure('intervene', kernelHttpError(status, { error, code }, ''));
+    assert.ok(ui.known, `${code} must be known`);
+    assert.match(ui.headline, CJK, code);
+    assert.match(ui.hint, CJK, code);
+  }
+});
+
+test('errors: an unavailable member refusal keeps the kernel sentence and points to team settings', () => {
+  const said = '没有派工：成员“小码”已不在当前团队中。';
+  const ui = describeFailure('sendMessage', kernelHttpError(409, { error: said, code: 'MEMBER_UNAVAILABLE' }, ''));
+  assert.ok(ui.known && ui.headline.includes(said), ui.headline);
+  assert.match(ui.hint ?? '', /设置 → 团队/);
+  assert.doesNotMatch(ui.headline + ui.hint, /MEMBER_UNAVAILABLE|409/);
+});
+
+test('errors: without an answer the headline says so in place of 「失败」, and keeps the action and the reason', () => {
+  for (const [err, reason] of [
+    [new TypeError('fetch failed'), '连不上本地服务'],
+    [new DOMException('late', 'TimeoutError'), '本地服务太久没有响应'],
+    [kernelHttpError(504, {}, ''), '本地服务太久没有响应'],
+  ] as const) {
+    const ui = describeFailure('updatePlugin', err);
+    assert.equal(ui.unsure, true);
+    assert.equal(ui.headline, `更新插件权限失败：${reason}`);
+    assert.equal(unansweredHeadline(ui), `更新插件权限没有等到结果：${reason}`);
+  }
+  // Only the first 「失败：」 is the action's: the same words in the reason stay.
+  assert.equal(unansweredHeadline({ headline: '保存草稿失败：上次失败：磁盘满了' }), '保存草稿没有等到结果：上次失败：磁盘满了');
 });

@@ -16,10 +16,12 @@ use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base, Merge};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{TaskState, emit};
+use super::position_limits;
 use super::recovery::{agents, assert_approved, assert_policy, inspect, stopped_removal, verify_landed, visible};
 use super::stopping::{self, Asked};
 use super::{runs, shown, take_back};
 use crate::error::ApiError;
+use crate::local::conflict_view::{self, PreparedOverwrite};
 use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
 use crate::local::{lost, settle, undo};
@@ -53,6 +55,9 @@ pub fn read_request(value: &Value) -> Result<Value, String> {
     }
     if matches!(action, "publish" | "overwrite" | "resume" | "reassign") {
         fields.push("shown");
+    }
+    if action == "overwrite" {
+        fields.push("decisions");
     }
     let sha = value["expectedSha"].as_str();
     let sha_ok = sha.is_some_and(|x| {
@@ -95,12 +100,14 @@ struct Agreed {
 }
 
 /// The lists of `run` after "go on" or "give it to somebody else", once the click was given to exactly them.
+/// `held`: the task is on the card because a position holds it, and the member was offered for that.
 fn agreed_routes(
     crew: &Crew,
     run: &Value,
     request: &Value,
     roster: &[Value],
     open_ids: &std::collections::HashSet<String>,
+    held: bool,
 ) -> Result<Agreed, ApiError> {
     let sent = request["shown"].as_str();
     let mut routes = run["routes"].as_object().cloned().unwrap_or_default();
@@ -134,6 +141,7 @@ fn agreed_routes(
         let task = task.filter(|t| {
             let others = alternatives(roster, locked, t, last_model(run, task_id).as_deref());
             (!locked.is_empty() && others.iter().any(|a| a["id"] == member))
+                || held
                 || lineup::stuck(crew, run, t).is_some_and(|m| m.iter().any(|id| id == member))
         });
         let Some(task) = task else { return Err(ApiError::conflict("改派成员或任务状态已变化", None)) };
@@ -142,6 +150,9 @@ fn agreed_routes(
             return Err(position_refused(not_reassigned(&why)));
         }
         let entries = lineup::shown(&crew.takeover(&task, Some(member)));
+        if held && entries.is_empty() {
+            return Err(ApiError::conflict("改派成员或任务状态已变化", None));
+        }
         shown::check_reassign(run, task_id, member, &entries, sent)?;
         routes.insert(task_id.into(), json!(entries));
         Ok(Agreed { routes: Value::Object(routes), handed_over: vec![task_id.into()] })
@@ -169,6 +180,9 @@ pub async fn confirm(state: &Shared, session_id: &str, run_id: &str, value: &Val
 
 async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value) -> Result<Value, ApiError> {
     let request = read_request(value).map_err(conflict)?;
+    // Validate `decisions` for `overwrite` BEFORE touching DB, lock, or disk.
+    let overwrite_decisions =
+        if s(&request, "action") == "overwrite" { Some(conflict_view::parse_overwrite_decisions(&request)?) } else { None };
     let duplicate = json!({"ok": true, "duplicate": true});
     // Before anything is read of the run. A merge or a write-back neither begins it nor gives it back, and can take long.
     let turn = match s(&request, "action") {
@@ -272,7 +286,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     }
     // It goes on from the copy as it is; that something is wrong with the folder is not to be found out at its end.
     if matches!(action.as_str(), "prepare" | "resume") && run["targetKind"] == LOCAL_FOLDER {
-        let known = crate::local::work::nothing_unknown(state, s(&run, "workspaceKey")).await;
+        let known = crate::local::work::check_can_resume(state, s(&run, "workspaceKey")).await;
         known.map_err(|why| conflict(format!("{why}这一轮还停着的时候不能撤销，要撤销的话请先结束这一轮。")))?;
     }
     if (publishing || matches!(action.as_str(), "prepare" | "resume"))
@@ -280,6 +294,34 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     {
         i.assert_ready().await.map_err(|e| conflict(e.to_string()))?;
     }
+    // For `overwrite` on a local folder: check `revision`/`expectedSha`/`shown` (read-only) and then acquire the
+    // project lock to run step 2.a–2.e BEFORE `runs::claim` so any rejection leaves the run record and disk untouched.
+    let mut prepared_overwrite: Option<PreparedOverwrite> = if let Some(decisions) = overwrite_decisions.as_deref()
+        && run["targetKind"] == LOCAL_FOLDER
+    {
+        let (st_ro, rid_ro, req_ro, delivered_ro) = (state.clone(), run_id.to_string(), request.clone(), checked.delivered.clone());
+        state
+            .db
+            .call(move |conn| {
+                let Some(before) = runs::get_run(conn, &rid_ro)? else {
+                    return Err(conflict("找不到这一轮任务记录"));
+                };
+                if req_ro["revision"].as_i64() != Some(before["revision"].as_i64().unwrap_or(0)) {
+                    return Err(conflict("恢复版本已变化，请刷新后重试"));
+                }
+                let expected = before["candidateSha"].as_str().or(before["originalSha"].as_str()).unwrap_or_default();
+                if req_ro["expectedSha"].as_str() != Some(expected) {
+                    return Err(conflict("预期提交已变化，请刷新后重试"));
+                }
+                let notices = position_limits::notices_for_publish(&st_ro, conn, &before, &delivered_ro)?;
+                shown::check_write_back_with_notice(conn, &before, &notices, req_ro["shown"].as_str())?;
+                Ok(())
+            })
+            .await?;
+        Some(conflict_view::prepare_overwrite(state, session_id, run_id, s(&run, "workspaceKey"), decisions).await?)
+    } else {
+        None
+    };
     // What its write-back has half written goes back first; a restart must not find it open and go on.
     // Not for an outdated click, which the claim refuses.
     let ending = action == "end" && run["targetKind"] == LOCAL_FOLDER && run["revision"] == request["revision"];
@@ -290,11 +332,14 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
     let expected_tx = s(&request, "expectedSha").to_string();
     let asked = stopping::asked();
+    // Offered for a task that is blocked: only a position does that.
+    let held = arr(&preview["tasks"]).iter().any(|t| t["id"] == task_id.as_str() && t["status"] == "blocked");
     let open_ids: std::collections::HashSet<String> = arr(&preview["tasks"])
         .into_iter()
         .filter(|r| r["status"] != "reuse" || arr(&preview["continues"]["tasks"]).contains(&r["id"]))
         .map(|r| s(&r, "id").to_string())
         .collect();
+    let delivered = checked.delivered.clone();
     let (claimed, said, routes) = state
         .db
         .call(move |conn: &mut Connection| {
@@ -303,8 +348,13 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             if !runs::claim(&tx, &sid, &rid, &req)? {
                 return Ok(Ok((false, None, None)));
             }
-            if publishing && before["targetKind"] == LOCAL_FOLDER {
-                shown::check_write_back(&tx, &before, req["shown"].as_str())?;
+            if publishing {
+                let notices = position_limits::notices_for_publish(&st, &tx, &before, &delivered)?;
+                if before["targetKind"] == LOCAL_FOLDER {
+                    shown::check_write_back_with_notice(&tx, &before, &notices, req["shown"].as_str())?;
+                } else {
+                    shown::check_publish_git(&before, &notices, req["shown"].as_str())?;
+                }
             }
             // In the claim's transaction: a stop looks for claimed merges after it has raised the epoch, so
             // it sees this one or this one is refused.
@@ -318,7 +368,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
                     let positions = Positions::of_run(&tx, &rid, &arr(&before["attempts"]));
                     let asked = lineup::asked_of(&before);
                     let crew = Crew::read(&st, &tx, s(&before, "supervisorId"), Some(&before["policy"]), asked, positions)?;
-                    Some(agreed_routes(&crew, &before, &req, &roster_tx, &open_ids)?)
+                    Some(agreed_routes(&crew, &before, &req, &roster_tx, &open_ids, held)?)
                 }
                 _ => None,
             };
@@ -392,13 +442,13 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             lock if action == "prepare" => super::preflight::set_prepare_lock(run_id, lock),
             _ => super::preflight::clear_prepare_lock(run_id),
         }
-        if let Err(e) = resume(state, turn, &run, preview, integration.clone()).await {
+        if let Err(e) = resume(state, turn, &run, preview, integration.clone(), checked.unrecorded_head.as_deref()).await {
             super::preflight::clear_prepare_lock(run_id);
             return Err(conflict(not_begun(state, &run, e).await));
         }
     }
     if publishing && run["targetKind"] == LOCAL_FOLDER {
-        write_back(state, run_id, &run, integration.as_deref(), action == "overwrite").await?;
+        write_back(state, run_id, &run, integration.as_deref(), prepared_overwrite.take()).await?;
     } else if publishing {
         let Some(integration) = integration else { return Err(conflict("未合入，请重新核对目标工作区")) };
         let expected = s(&request, "expectedSha").to_string();
@@ -409,7 +459,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
                 let cut = cut.map_or(String::new(), |why| format!("合并之后的步骤没有做完：{why}"));
                 (None, format!("{aside}{cut}"))
             }
-            Merge::Refused { why, .. } => (Some(format!("没有合入。{why}")), String::new()),
+            Merge::Refused { why, .. } | Merge::ScopeRefused(why) => (Some(format!("没有合入。{why}")), String::new()),
             Merge::Half(why) => (Some(why), String::new()),
             Merge::Unknown { why, .. } => (Some(super::batch_review::unconfirmed(&why)), String::new()),
         };
@@ -452,7 +502,7 @@ async fn write_back(
     run_id: &str,
     run: &Value,
     integration: Option<&git_run::RunIntegration>,
-    overwrite: bool,
+    overwrite: Option<PreparedOverwrite>,
 ) -> Result<(), ApiError> {
     let landing = match integration {
         Some(integration) => publish::land(state, integration, run, overwrite, || false).await,
@@ -531,7 +581,7 @@ async fn reconcile_local(state: &Shared, run: &Value) -> Result<(), String> {
         let (path, branch, sha) = (Path::new(s(run, "candidatePath")), s(run, "candidateBranch"), s(run, "candidateSha"));
         let integration = git_run::RunIntegration::reconnect(&base, path, branch, sha).await.map_err(|e| e.to_string())?;
         // `land` finds the filed journal and only moves the copy.
-        if let Landing::Waiting(record) = publish::land(state, &integration, run, false, || false).await {
+        if let Landing::Waiting(record) = publish::land(state, &integration, run, None, || false).await {
             return Err(s(&record, "message").into());
         }
         let rid = s(run, "runId").to_string();
@@ -715,6 +765,42 @@ async fn not_begun(state: &Shared, run: &Value, why: String) -> String {
     }
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RecollectPoint {
+    AfterStageBeforeDb,
+    AfterDbBeforeCleanup,
+}
+
+#[cfg(test)]
+static RECOLLECT_FAULTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), RecollectPoint>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub(crate) fn inject_recollect_fault(session_id: &str, task_id: &str, fault: Option<RecollectPoint>) {
+    let mut guard = RECOLLECT_FAULTS.lock().unwrap_or_else(|p| p.into_inner());
+    let key = (session_id.to_string(), task_id.to_string());
+    match fault {
+        Some(point) => {
+            guard.insert(key, point);
+        }
+        None => {
+            guard.remove(&key);
+        }
+    }
+}
+
+#[cfg(test)]
+fn take_recollect_fault(session_id: &str, point: RecollectPoint, task_id: &str) -> Result<(), String> {
+    let mut guard = RECOLLECT_FAULTS.lock().unwrap_or_else(|p| p.into_inner());
+    let key = (session_id.to_string(), task_id.to_string());
+    if guard.get(&key) == Some(&point) {
+        guard.remove(&key);
+        return Err(format!("注入故障：{point:?}"));
+    }
+    Ok(())
+}
+
 /// Dispatches a resumed run again from the inspected rows.
 async fn resume(
     state: &Shared,
@@ -722,6 +808,7 @@ async fn resume(
     run: &Value,
     preview: &Value,
     integration: Option<Arc<git_run::RunIntegration>>,
+    unrecorded_head: Option<&str>,
 ) -> Result<(), String> {
     let (session_id, run_id) = (s(run, "sessionId"), s(run, "runId"));
     let registry = state.orchestrator.registry();
@@ -730,7 +817,8 @@ async fn resume(
     }
     let r = run.clone();
     let (tasks, attachments) = state.db.call(move |conn| Ok(assert_approved(conn, &r))).await.map_err(|e| e.message)??;
-    let rows: Vec<ResumeRow> = arr(&preview["tasks"])
+    let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    let mut rows: Vec<ResumeRow> = arr(&preview["tasks"])
         .iter()
         .map(|row| {
             let again = arr(&preview["continues"]["tasks"]).contains(&row["id"]);
@@ -744,7 +832,88 @@ async fn resume(
             }
         })
         .collect();
-    let locked = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+    // Before putting anything new into the candidate, align the candidate branch back to the DB's
+    // `candidateSha` if an interrupted recollect left an unrecorded commit ahead of it.
+    if let Some(integ) = integration.as_ref() {
+        let recorded_sha = s(run, "candidateSha");
+        let actual_sha = integ.source_ref().await;
+        if !recorded_sha.is_empty() && actual_sha != recorded_sha {
+            let Some(verified_head) = unrecorded_head.filter(|h| *h == actual_sha.as_str()) else {
+                return Err("存放成果的工作目录在上次收进成果以后又变过了".into());
+            };
+            integ.rewind_unrecorded(verified_head, recorded_sha).await.map_err(|e| e.to_string())?;
+        }
+    }
+    // Re-collect deliveries that were refused by position at stage time once the position has been relaxed.
+    if let Some(integ) = integration.as_ref().filter(|_| !carry_on::open(run)) {
+        for row in &mut rows {
+            if row.reuse {
+                continue;
+            }
+            let Some(task) = tasks.iter().find(|t| t["id"] == row.id.as_str()) else { continue };
+            let Some(attempt) = arr(&run["attempts"]).into_iter().rfind(|a| a["taskId"] == row.id.as_str()) else { continue };
+            let same_member = locked.get(&row.id).and_then(Value::as_str).is_none_or(|l| l.is_empty() || l == s(&attempt, "agentId"));
+            let path = s(&attempt, "path");
+            if !attempt[position_limits::REFUSED].is_object()
+                || attempt["after"].is_string()
+                || !same_member
+                || path.is_empty()
+                || !Path::new(path).is_dir()
+            {
+                continue;
+            }
+            let (staged, ctx) = position_limits::recollect(state, run, integ, task, &attempt).await?;
+            let (rid, aid, tid, sha, before, files) = (
+                run_id.to_string(),
+                s(&attempt, "id").to_string(),
+                s(&attempt, "threadId").to_string(),
+                staged.sha.clone(),
+                staged.before.clone(),
+                staged.files.clone(),
+            );
+            #[cfg(test)]
+            let (fault_sid, fault_tid) = (session_id.to_string(), row.id.clone());
+            let stored = state
+                .db
+                .call(move |conn: &mut Connection| {
+                    let tx = conn.transaction()?;
+                    let mut current = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
+                    if let Some(a) = current["attempts"].as_array_mut().and_then(|l| l.iter_mut().find(|a| a["id"] == aid.as_str())) {
+                        a["receipt"] = json!("PASSED");
+                        a["fileCount"] = json!(files.len());
+                        a["files"] = json!(files.iter().take(64).map(|f| super::text::js_head(f, 400).to_string()).collect::<Vec<_>>());
+                        a["before"] = json!(before);
+                        a["after"] = json!(sha);
+                        a.as_object_mut().map(|m| m.remove(position_limits::REFUSED));
+                    }
+                    current["candidateSha"] = json!(sha);
+                    runs::save_run(&tx, &rid, &current)?;
+                    if !tid.is_empty() {
+                        let summary = "职位限制已放宽，已重新收下保留的工作目录内容。";
+                        let mut receipt = runs::get_thread(&tx, &tid)?.map(|t| t["receipt"].clone()).unwrap_or_else(|| json!({}));
+                        receipt["status"] = json!("PASSED");
+                        receipt["summary"] = json!(summary);
+                        runs::update_thread(
+                            &tx,
+                            &tid,
+                            &json!({"status": "DONE", "progress": 100, "latestLine": summary, "receipt": receipt}),
+                        )?;
+                    }
+                    #[cfg(test)]
+                    take_recollect_fault(&fault_sid, RecollectPoint::AfterStageBeforeDb, &fault_tid)
+                        .map_err(|m| ApiError::conflict(m, None))?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await;
+            stored.map_err(|e| e.message)?;
+            row.reuse = true;
+            row.sha = Some(staged.sha);
+            #[cfg(test)]
+            take_recollect_fault(session_id, RecollectPoint::AfterDbBeforeCleanup, &row.id)?;
+            position_limits::cleanup_recollected(state, &ctx).await;
+        }
+    }
     // What waits stays as it is: a "go on" works on a candidate of its own.
     let fork = match &integration {
         Some(waits) if carry_on::open(run) => {
@@ -1008,6 +1177,14 @@ mod tests {
         let reassign =
             json!({"action": "reassign", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "taskId": "t", "agentId": "a"});
         assert!(read_request(&reassign).is_ok());
+        let overwrite = json!({
+            "action": "overwrite",
+            "revision": 1,
+            "expectedSha": "",
+            "idempotencyKey": "k",
+            "decisions": [{"path": "a.txt", "choice": "keepMine"}]
+        });
+        assert!(read_request(&overwrite).is_ok());
         let refused = [
             json!(null),
             json!([]),
@@ -1020,6 +1197,9 @@ mod tests {
             json!({"action": "end", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "path": "/x"}),
             json!({"action": "resume", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "taskId": "t"}),
             json!({"action": "reassign", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "taskId": "t"}),
+            json!({"action": "publish", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "decisions": []}),
+            json!({"action": "end", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "decisions": []}),
+            json!({"action": "resume", "revision": 1, "expectedSha": "", "idempotencyKey": "k", "decisions": []}),
         ];
         for value in refused {
             assert!(read_request(&value).is_err(), "{value}");
@@ -1053,12 +1233,12 @@ mod tests {
         let open: std::collections::HashSet<String> = ["t1".into()].into_iter().collect();
 
         let resume_req = json!({"action": "resume", "shown": "x"});
-        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open).err().unwrap();
+        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open, false).err().unwrap();
         assert_eq!((no_resume.status, no_resume.code), (axum::http::StatusCode::CONFLICT, Some(limits.code())), "{}", no_resume.message);
         assert!(no_resume.message.contains("没有读到") && !no_resume.message.contains("按组织架构不能派工"), "{}", no_resume.message);
 
         let reassign_req = json!({"action": "reassign", "taskId": "t1", "agentId": "qwen", "shown": "x"});
-        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open).err().unwrap();
+        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open, false).err().unwrap();
         assert_eq!(
             (no_reassign.status, no_reassign.code),
             (axum::http::StatusCode::CONFLICT, Some(limits.code())),
@@ -1096,7 +1276,7 @@ mod tests {
         let open: std::collections::HashSet<String> = ["t1".into()].into_iter().collect();
 
         let resume_req = json!({"action": "resume", "shown": "x"});
-        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open).err().unwrap();
+        let no_resume = agreed_routes(&crew, &run, &resume_req, &crew.agents, &open, false).err().unwrap();
         assert_ne!(no_resume.code, Some(Code::AssignmentRefused.as_str()), "{}", no_resume.message);
         assert_eq!(
             (no_resume.status, no_resume.code),
@@ -1107,7 +1287,7 @@ mod tests {
         assert!(no_resume.message.starts_with("现在继续不了。") && no_resume.message.contains(&unread_why), "{}", no_resume.message);
 
         let reassign_req = json!({"action": "reassign", "taskId": "t1", "agentId": "qwen", "shown": "x"});
-        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open).err().unwrap();
+        let no_reassign = agreed_routes(&crew, &run, &reassign_req, &crew.agents, &open, false).err().unwrap();
         assert_ne!(no_reassign.code, Some(Code::AssignmentRefused.as_str()), "{}", no_reassign.message);
         assert_eq!(
             (no_reassign.status, no_reassign.code),
@@ -1116,5 +1296,104 @@ mod tests {
             no_reassign.message
         );
         assert!(no_reassign.message.starts_with("没有改派。") && no_reassign.message.contains(&unread_why), "{}", no_reassign.message);
+    }
+
+    /// R7MR5 #6: Direct test of `resume()`'s candidate-head verification gate before `rewind_unrecorded`.
+    /// Through the public API (`confirm` -> `carry_out`), `inspect()` already rejects an unverified candidate head
+    /// with 409 before `resume()` is reached; this unit test pins the defense-in-depth gate inside `resume()` directly.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn r7mr5_resume_refuses_unverified_candidate_head() {
+        use crate::orchestrator::position_accept_tests::Env;
+        use crate::orchestrator::recovery_matrix_tests::git;
+
+        let mut e = Env::new().await;
+        let base_sha = git(&e.f.workspace, &["rev-parse", "HEAD"]);
+        let tasks = json!([
+            {"id": "a1", "title": "a1", "role": "implement", "agentId": "codex", "agentName": "codex",
+             "executionSpec": "写 a1.txt", "targetFiles": ["a1.txt"], "writeScope": ["a1.txt"],
+             "acceptanceCriteria": ["有文件"], "dependsOn": []}
+        ]);
+        let payload = json!({
+            "planId": "p1",
+            "runId": "run_p1",
+            "status": "APPROVED",
+            "revisionCount": 0,
+            "originMessageId": "u1",
+            "originalGoal": "写文件",
+            "attachmentIds": [],
+            "disablePrerequisites": true,
+            "planMarkdown": "方案",
+            "proposedTasks": tasks,
+            "graphVersion": 1,
+            "thinkingLevel": "medium",
+            "thinkingMode": "auto",
+        });
+        let sid = e.f.session_id.clone();
+        let session = e
+            .state
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, plan_payload_json, timestamp)
+                     VALUES ('m1', ?, 'claude', '主控', 'PLAN_APPROVAL_CARD', '方案', '[]', ?, 11)",
+                    rusqlite::params![sid, payload.to_string()],
+                )?;
+                repo::get_session(conn, &sid)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Open a real candidate integration and advance it by one unrecorded commit so actual_sha != recorded_sha.
+        let integ = Arc::new(git_run::RunIntegration::open(&e.f.workspace, "run_p1").await.unwrap());
+        let child = crate::worktree::Worktrees::new(&e.f.data_dir)
+            .prepare(&e.state.db, &e.f.workspace, &e.f.session_id, "t1", Some(&base_sha))
+            .await
+            .unwrap();
+        std::fs::write(child.execution_path.join("a1.txt"), "staged\n").unwrap();
+        let staged = integ.stage(&child, &base_sha, None, None).await.unwrap();
+        let actual_sha = staged.sha.clone();
+        assert_ne!(actual_sha, base_sha);
+
+        let run = json!({
+            "schemaVersion": 1,
+            "runId": "run_p1",
+            "sessionId": e.f.session_id,
+            "planId": "p1",
+            "planMessageId": "m1",
+            "revisionCount": 0,
+            "goal": "写文件",
+            "attachmentIds": [],
+            "disablePrerequisites": true,
+            "allowAutoPublish": true,
+            "policy": {},
+            "supervisorId": session["supervisorAgentId"],
+            "workspace": e.f.workspace.to_string_lossy(),
+            "workspaceKey": session["workspacePath"],
+            "candidateSha": base_sha,
+            "originalSha": base_sha,
+            "tasks": tasks,
+            "lockedAgentIds": {"a1": "codex"},
+            "attempts": [],
+        });
+        let preview = json!({"tasks": [{"id": "a1", "status": "retry", "attempts": 1}]});
+        let turn = take_back::alone(&e.state, "run_p1").await;
+
+        // 1. `unrecorded_head = None` -> MUST refuse and leave candidate untouched at actual_sha.
+        let err_none = resume(&e.state, &turn, &run, &preview, Some(Arc::clone(&integ)), None).await.unwrap_err();
+        assert!(err_none.contains("又变过了"), "must refuse when unrecorded_head is None: {err_none}");
+        assert_eq!(integ.source_ref().await, actual_sha, "candidate must not be rewound when unrecorded_head is None");
+        assert_eq!(git(&integ.execution_path, &["rev-parse", "HEAD"]), actual_sha);
+
+        // 2. `unrecorded_head` mismatched -> MUST refuse and leave candidate untouched at actual_sha.
+        let wrong = "0000000000000000000000000000000000000000";
+        let err_wrong = resume(&e.state, &turn, &run, &preview, Some(Arc::clone(&integ)), Some(wrong)).await.unwrap_err();
+        assert!(err_wrong.contains("又变过了"), "must refuse when unrecorded_head mismatches: {err_wrong}");
+        assert_eq!(integ.source_ref().await, actual_sha, "candidate must not be rewound when unrecorded_head mismatches");
+        assert_eq!(git(&integ.execution_path, &["rev-parse", "HEAD"]), actual_sha);
+
+        crate::worktree::Worktrees::new(&e.f.data_dir).cleanup(&child).await;
+        integ.close(false).await.unwrap();
+        e.f.shutdown_current().await;
     }
 }

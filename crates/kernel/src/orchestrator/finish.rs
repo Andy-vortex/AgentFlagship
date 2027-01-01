@@ -17,6 +17,7 @@ use super::claude_quota::QuotaStop;
 use super::delivery::{self, Reason};
 use super::git_run::{Found, RunIntegration};
 use super::managed::{Run, RunCtl, RunRef, emit, get_thread, persist_logged, update_thread};
+use super::position_limits::{self, HELD};
 use super::stopping;
 use super::take_back::CARD_BEFORE;
 use super::text::js_head;
@@ -160,7 +161,11 @@ pub(super) async fn requeue(state: &Shared, run: &mut Run, reasons: &[Reason], s
     let mut threads = Vec::new();
     for id in &affected {
         let thread = get_thread(state, run.thread_of(id).unwrap_or_default()).await;
-        match thread {
+        let kept = match &thread {
+            Some(t) => position_limits::before_rework(state, &run.run_id, id, t).await,
+            None => None,
+        };
+        match kept.map(|k| k.thread) {
             Some(t) if t["attempt"].as_i64().unwrap_or(1) < t["maxAttempts"].as_i64().unwrap_or(3) => threads.push((id.clone(), t)),
             _ => return false,
         }
@@ -283,16 +288,61 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         let title = |id: &str| run.tasks.iter().find(|t| t["id"] == id).map_or(id, |t| s(t, "title")).to_string();
         barred.iter().map(|(id, why)| format!("“{}”：{why}", title(id))).collect()
     };
-    let open = [exits.clone(), unread.clone(), held.clone()].concat();
+    // Deliveries refused by position at stage time: worktrees stay intact, and a recovery card is left.
+    let run_view = run.snapshot("REVIEWING", None);
+    let refused: Vec<String> = position_limits::refused_tasks(&run_view).into_iter().filter(|id| failed.contains(id)).collect();
+    let refused_lines: Vec<String> = refused
+        .iter()
+        .map(|id| {
+            let line = line_of(id);
+            let why = line.strip_prefix(HELD).unwrap_or(line);
+            format!("{id}：{why}")
+        })
+        .collect();
+    let has_refused = !refused.is_empty();
+    let refused_relaxable = refused.iter().any(|id| {
+        attempts.iter().rev().find(|a| a["taskId"] == id.as_str()).is_some_and(|last| last[position_limits::REFUSED]["relaxable"] == true)
+    });
+    let refused_has_files = refused.iter().any(|id| {
+        attempts
+            .iter()
+            .rev()
+            .find(|a| a["taskId"] == id.as_str())
+            .is_some_and(|last| last[position_limits::REFUSED]["files"].as_array().is_some_and(|f| !f.is_empty()))
+    });
+    let open = [exits.clone(), unread.clone(), held.clone(), refused.clone()].concat();
     let downstream = delivery::affected_tasks(&run.tasks, &open);
     let ended = run.stops.ended_tasks();
-    let relay = ended.is_empty()
-        && !open.is_empty()
-        && failed
-            .iter()
-            .all(|t| open.contains(t) || (downstream.contains(t) && !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(t))));
+    let other_blocked = failed
+        .iter()
+        .any(|t| !open.contains(t) && !(downstream.contains(t) && !attempts.iter().any(|a| a["threadId"].as_str() == run.thread_of(t))));
+    let relay = ended.is_empty() && !open.is_empty() && !other_blocked;
     persist_logged(state, &run, "REVIEWING").await;
-    let outcome: Result<Outcome, String> = if run.cancelled || run.aborted() {
+    let outcome: Result<Outcome, String> = if has_refused && candidate.is_some() && !sha.is_empty() {
+        // Invariant: any run with an unhandled position-refused delivery always leaves a recovery card
+        // with the candidate and member worktree intact, regardless of other failures, carry_on, or stop.
+        run.evidence.insert("blockReason".into(), json!(if ended.is_empty() { "WORK_INCOMPLETE" } else { stopping::TASK_ENDED }));
+        let rid = run.run_id.clone();
+        let planned = state
+            .db
+            .call(move |conn| Ok(super::runs::get_run(conn, &rid)?.is_some_and(|r| super::runs::truthy(&r["planId"]))))
+            .await
+            .unwrap_or(false);
+        let stopped = run.cancelled || run.aborted() || !ended.is_empty();
+        let reassign = if planned { position_limits::Reassign::Allowed(None) } else { position_limits::Reassign::Disallowed };
+        let can_relax = planned && !stopped && !other_blocked && refused_relaxable;
+        let can_recollect = can_relax && refused_has_files;
+        let way = position_limits::way_out_text(reassign, can_relax, can_recollect, refused_has_files && !stopped && !other_blocked, true);
+        let lead = if run.cancelled || run.aborted() {
+            format!("你中止了这一轮，但有 {} 项交付被职位限制拦下，未合入。", refused.len())
+        } else {
+            format!("有 {} 项交付被职位限制拦下，未合入。", refused.len())
+        };
+        let refused_lines: Vec<String> =
+            if planned { refused_lines } else { refused_lines.into_iter().map(|line| position_limits::planless_why(&line)).collect() };
+        let result = format!("{lead}{}成果目录已保留，{way}", refused_lines.join("；"));
+        Ok(Outcome::Done { phase: "INTERRUPTED", result, reviewed: false, keep: true })
+    } else if run.cancelled || run.aborted() {
         Ok(Outcome::Done { phase: "INTERRUPTED", result: CANCELLED.into(), reviewed: false, keep: changed })
     } else if carry_on::going_on(&run) && ended.is_empty() && (candidate.is_none() || !failed.is_empty()) {
         // Before `not_begun`: members have worked for this run, and what it goes back to is its delivery, not its card.
@@ -343,8 +393,12 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
         }
         for id in failed.iter().filter(|id| !ended.contains(id)) {
             if let Some(t) = get_thread(state, run.thread_of(id).unwrap_or_default()).await
-                && t["attempt"].as_i64() >= t["maxAttempts"].as_i64()
+                && (position_limits::told(&t).is_some() || t["attempt"].as_i64() >= t["maxAttempts"].as_i64())
             {
+                if let Some(why) = position_limits::told(&t) {
+                    limits.push(format!("{id} {HELD}{why}"));
+                    continue;
+                }
                 let summary = t["receipt"]["summary"].as_str().unwrap_or("未交付");
                 limits.push(format!("{id} 已用尽 {}/{} 次尝试：{}", t["attempt"], t["maxAttempts"], js_head(summary, 180)));
             }
@@ -396,14 +450,20 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
     if !run.stops.close() {
         run.cancelled = true;
         if phase != "INTERRUPTED" {
-            (phase, result, reviewed, keep) = ("INTERRUPTED", CANCELLED.into(), false, changed);
+            (phase, result, reviewed, keep) = ("INTERRUPTED", CANCELLED.into(), false, changed || has_refused);
+        } else if has_refused {
+            keep = true;
         }
     }
     // A "go on" is over. A new delivery that passed its review takes the place of the one before, whose commits it holds.
     // The user's stop ends the run, and leaves both. After anything else the run is what it was before the click.
+    // If a delivery was refused by position, keep the forked candidate and worktree open as INTERRUPTED for recovery.
     let (mut beside, mut back, mut placed) = (None, false, false);
     if carry_on::going_on(&run) {
-        if run.cancelled || run.aborted() || !ended.is_empty() {
+        if has_refused && candidate.is_some() && !sha.is_empty() {
+            beside = candidate.as_ref().and_then(|c| c.origin()).map(|origin| (origin, true));
+            run.evidence.insert(carry_on::CONTINUED.into(), Value::Null);
+        } else if run.cancelled || run.aborted() || !ended.is_empty() {
             if let Some(stopped) = carry_on::stopped(&mut run).await {
                 result = format!("{result}\n\n{}", stopped.told);
                 (keep, placed, sha, beside) = (true, true, stopped.sha, stopped.beside);
@@ -559,8 +619,11 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     drop(turn);
     #[cfg(test)]
     state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::PutAway).await;
+    let refused_open = position_limits::has_refused(&run.snapshot(phase, None));
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
+        && !(phase == "INTERRUPTED" && refused_open)
+        && !(phase == "INTERRUPTED" && !run.cancelled && run.evidence.get("blockReason") == Some(&json!(position_limits::SCOPE_REFUSED)))
         && !retain_for_checks(phase, &run.evidence, planned)
         // The user's click goes on with it.
         && !(waits || (resumed || run.allow_auto_publish && local) && phase == "REVIEWED")

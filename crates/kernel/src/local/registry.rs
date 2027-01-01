@@ -247,7 +247,9 @@ pub fn register(conn: &Connection, data_dir: &Path, root: &Path, consent: Consen
         }
         return Err(RegistryError::Sql(err));
     }
-    get(conn, &id)?.ok_or(RegistryError::Sql(rusqlite::Error::QueryReturnedNoRows))
+    let project = get(conn, &id)?.ok_or(RegistryError::Sql(rusqlite::Error::QueryReturnedNoRows))?;
+    super::killed_locks::note_registered_project(&data, &project.id);
+    Ok(project)
 }
 
 pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<LocalProject>> {
@@ -354,11 +356,15 @@ pub fn size_consent(conn: &Connection, project: &LocalProject) -> rusqlite::Resu
 
 /// Deletes the project's rows only; never touches a file or folder. `false` when the id is unknown.
 pub fn remove(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    let mirror_path = get(conn, id)?.map(|p| p.mirror_path);
     let tx = conn.unchecked_transaction()?;
     for table in ["local_size_consents", "local_sync_commits"] {
         tx.execute(&format!("DELETE FROM {table} WHERE project_id = ?"), params![id])?;
     }
     let changed = tx.execute("DELETE FROM local_projects WHERE id = ?", params![id])?;
     tx.commit()?;
+    if changed > 0 {
+        super::killed_locks::forget_registered_project(id, mirror_path.as_deref());
+    }
     Ok(changed > 0)
 }

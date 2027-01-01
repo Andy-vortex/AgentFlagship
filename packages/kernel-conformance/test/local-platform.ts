@@ -56,11 +56,23 @@ export async function deliverWhile(p: Work, files: Record<string, string>, meanw
   });
 }
 
+export interface OverwriteDecision { path: string; choice: 'useMember' | 'keepMine'; seen?: string }
+
+/** Reads both sides and the `seen` credential of one conflict file without writing anything. */
+export async function conflictContent(p: Work, run: string, filePath: string): Promise<{ status: number; body: any; headers: Headers }> {
+  return p.kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}/conflict-content',
+    { params: { id: p.sessionId, runId: run }, body: { path: filePath } });
+}
+
 /** The user's click in the recovery list, on what it shows now. */
-export async function click(p: Work, run: string, action: 'publish' | 'overwrite' | 'end'): Promise<{ status: number; body: any }> {
+export async function click(p: Work, run: string, action: 'publish' | 'overwrite' | 'end', decisions?: OverwriteDecision[]): Promise<{ status: number; body: any }> {
   const now = await recoveryOf(p, run);
   return p.kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: p.sessionId, runId: run },
-    body: { action, revision: now.revision, expectedSha: now.expectedSha, idempotencyKey: `${action}-${now.revision}`, ...(action === 'end' ? {} : { shown: now.shown }) } });
+    body: {
+      action, revision: now.revision, expectedSha: now.expectedSha, idempotencyKey: `${action}-${now.revision}`,
+      ...(action === 'end' ? {} : { shown: now.shown }),
+      ...(decisions ? { decisions } : {}),
+    } });
 }
 
 export const undo = (p: Work, run: string, receipt: any): Promise<{ status: number; body: any }> =>

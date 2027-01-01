@@ -24,6 +24,7 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
         .route("/api/threads/{id}/intervene", post(intervene))
         .route("/api/sessions/{id}/recoveries", get(recoveries))
         .route("/api/sessions/{id}/recoveries/{run_id}", post(confirm_recovery))
+        .route("/api/sessions/{id}/recoveries/{run_id}/conflict-content", post(conflict_content))
         .route("/api/sessions/{id}/deliveries/{run_id}/check", post(check_delivery))
         .route("/api/sessions/{id}/deliveries/{run_id}/undo", post(undo_write_back))
         .route("/api/sessions/{id}/project-insights", get(project_insights))
@@ -192,6 +193,26 @@ async fn confirm_recovery(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "缺少恢复操作", None));
     }
     ok(to_the_end(async move { recovery_ops::confirm(&state, &id, &run_id, &body).await }).await??)
+}
+
+pub(crate) async fn conflict_content(
+    State(state): State<Shared>,
+    Path((id, run_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let bytes = match read_body(&headers, body, JSON_BODY_LIMIT).await {
+        Ok(b) => b,
+        Err(err) => return with_no_store(err),
+    };
+    let path = match crate::local::conflict_view::parse_request(&bytes) {
+        Ok(p) => p,
+        Err(err) => return with_no_store(err),
+    };
+    match crate::local::conflict_view::conflict_content(&state, &id, &run_id, &path).await {
+        Ok(value) => stored(value),
+        Err(err) => with_no_store(err),
+    }
 }
 
 /// `if (!body)` of the TypeScript route: malformed JSON (read as `null`) and every falsy JSON value

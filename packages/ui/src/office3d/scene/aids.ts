@@ -11,8 +11,8 @@ import { SEAT_Y } from '../logic/layout.ts';
 import { box, tube } from './accessoryShapes.ts';
 import type { BodyPart } from './bodyParts.ts';
 
-/** Where a held aid is: in the hand, leaning on the edge of the desk, or upright between the knees of somebody sitting elsewhere. */
-export type AidPlace = 'use' | 'desk' | 'knees';
+/** Where a held aid is: in the hand, leaning on the edge of the desk, upright between the knees of somebody sitting elsewhere, or leaning beside a nap pod. */
+export type AidPlace = 'use' | 'desk' | 'knees' | 'pod';
 
 type Cell = readonly [number, number];
 const BLUE: Cell = [0, 1];
@@ -148,6 +148,12 @@ export function aidParts(aid: MemberAid, place: AidPlace, detail: Detail, fit: A
       return on('arm-left', stick(aid, long, detail), at);
     }
     if (place === 'desk') at.makeTranslation(-0.33, FLOOR, 0.07).multiply(new THREE.Matrix4().makeRotationX(0.42));
+    else if (place === 'pod') {
+      // Park upright in the gap between adjacent pods (world x = +0.44), independent of the wearer's width/depth stature.
+      const [sx, , sz] = fit.scale;
+      at.makeTranslation((0.44 - fit.x) / sx, FLOOR, (0.04 - fit.z) / sz)
+        .multiply(new THREE.Matrix4().makeRotationZ(-0.06));
+    }
     else at.makeTranslation(0.25, FLOOR, 0.13).multiply(new THREE.Matrix4().makeRotationZ(-0.1));
     return on('root', stick(aid, 0.33, detail), at);
   }

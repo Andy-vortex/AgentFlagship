@@ -80,11 +80,13 @@ impl World {
         }
     }
 
+    /// Given back too, not only stored as ended: until then the recovery list does not show it, and refuses a click.
     async fn ends(&self, round: usize) -> Value {
         let began = Instant::now();
         loop {
             let run = self.run(round).await;
-            if ["INTERRUPTED", "BLOCKED"].contains(&run["phase"].as_str().unwrap_or_default()) {
+            let over = self.registry().run(&format!("run_p{round}")).is_none_or(|(_, c)| c.feedback.load(Ordering::SeqCst));
+            if over && ["INTERRUPTED", "BLOCKED"].contains(&run["phase"].as_str().unwrap_or_default()) {
                 return run;
             }
             assert!(began.elapsed() < LIMIT, "does not end: {run}");
@@ -490,7 +492,7 @@ async fn a_member_who_is_not_to_be_named_in_a_message_is_not_started() {
 async fn the_rest_of_a_run_goes_to_who_may_take_over() {
     for (instead, starts) in [(json!({"autoDispatch": false}), true), (json!({"autoDispatch": false, "recoveryPickable": false}), false)] {
         let mut w = two().await;
-        w.organize(false, &[("codex", json!({"canWrite": false})), ("opencode", instead.clone())]).await;
+        w.organize(false, &[("codex", json!({"autoDispatch": false})), ("opencode", instead.clone())]).await;
         w.card(1).await;
         w.script(1, 0, "PASS");
         w.sql(
@@ -603,3 +605,6 @@ async fn while_nothing_is_enforced_a_card_is_what_it_was() {
     w.over().await;
     w.f.shutdown_current().await;
 }
+
+#[path = "position_flow_tests.rs"]
+mod position;

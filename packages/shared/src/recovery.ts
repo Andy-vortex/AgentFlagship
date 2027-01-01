@@ -17,8 +17,14 @@ export interface LineupEntry {
   waits?: true;
 }
 /** 预览只携带核对摘要。客户端不能提交新的执行指令、路径或路由策略。 */
-/** `overwrite`：仅本地文件夹，用成员的版本换下冲突的文件，用户的版本先存一份。 */
+/** `overwrite`：仅本地文件夹，逐个冲突文件表态（用成员的版本或保留我的版本），一次定完。 */
 export type RecoveryAction = 'prepare' | 'resume' | 'publish' | 'overwrite' | 'end' | 'reassign' | 'dismiss';
+export interface OverwriteDecision {
+  path: string;
+  choice: 'useMember' | 'keepMine';
+  /** `choice` 为 `'useMember'` 时必填：来自 `conflict-content` 接口的 64 位小写十六进制 SHA-256 凭据；`'keepMine'` 时不得携带。 */
+  seen?: string;
+}
 export interface RecoveryRequest {
   action: RecoveryAction;
   revision: number;
@@ -27,10 +33,12 @@ export interface RecoveryRequest {
   taskId?: string;
   agentId?: string;
   /**
-   * 写回文件夹（`publish` / `overwrite`）和继续（`resume`）时必须带 `RecoveryPreview.shown`（续做带 `continues.shown`），
-   * 改派（`reassign`）时必须带所选成员那一项的 `shown`，原样带回。
+   * 写回文件夹或 Git 项目有职位提示时的 `publish` / `overwrite`、以及继续（`resume`）时必须带
+   * `RecoveryPreview.shown`（续做带 `continues.shown`），改派（`reassign`）时必须带所选成员那一项的 `shown`，原样带回。
    */
   shown?: string;
+  /** `action === 'overwrite'` 时必填：与当前冲突名单逐字节一一对应的逐文件表态。 */
+  decisions?: OverwriteDecision[];
 }
 export interface RecoveryTask {
   id: string;
@@ -58,8 +66,11 @@ export interface RecoverySuggestion {
   taskId?: string;
   affected: string[];
   preserved: string[];
-  /** `routes`：改派给这个成员以后会用的模型。`shown`：点了改派要带回的摘要 */
-  alternatives: {id: string; name: string; routes: LineupEntry[]; shown: string}[];
+  /**
+   * `routes`：改派给这个成员以后会用的模型。`shown`：点了改派要带回的摘要。
+   * `remaining`：这个成员还能做几次；没有这一项就是任务自己的 `remaining`
+   */
+  alternatives: {id: string; name: string; routes: LineupEntry[]; shown: string; remaining?: number}[];
   /** 能做、但职位不让接手的成员，和要给用户看的原因。只在职位限制生效、而且真有这样的成员时才有 */
   refused?: {id: string; name: string; message: string}[];
 }
@@ -79,10 +90,12 @@ export interface RecoveryPreview {
   /** 只在本地文件夹项目上出现：`publish` 是写回用户的文件夹。 */
   targetKind?: 'localFolder';
   writeBack?: import('./delivery.js').WriteBack;
-  /** 能写回文件夹或能继续时才有：内核算的“所见摘要”，确认时原样带回。 */
+  /** 能写回文件夹、能继续，或 Git 项目有职位提示（`positionNotice`）时才有：内核算的“所见摘要”，确认时原样带回。 */
   shown?: string;
   /** 有成员因为账号的用量或付款问题停下时才有：交付可能没做完，点合入或写回之前要让用户看到的整句说明。 */
   unfinished?: string;
+  /** 职位限制生效且现在已不许改其中文件时才有：完整越界文件名单和原因，点合入或写回前的确认框里会全部列出并算进 `shown`。 */
+  positionNotice?: { taskId: string; files: string[]; reason: string }[];
   /**
    * 能“续做”时才有：`resume` 会从现在这份交付往下，把 `tasks` 里的任务各重做最多一次、复核一次，其余保留。
    * 没有得到复核通过的新交付时，这一轮回到点之前的样子，只少了用掉的次数；做出来的东西留着，在哪里写在消息和 `reason` 里。

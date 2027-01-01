@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { CircleAlert } from 'lucide-react';
 import type { ScheduleKind, ScheduleView } from '@agent-office/shared';
 import { SCHEDULE_LIMITS, type ScheduleEveryHoursStep } from '@agent-office/shared/schedule';
-import { KernelError, describeFailure, type UiError } from '../../api/errors.ts';
+import { KernelError, describeFailure, unansweredHeadline, type UiError } from '../../api/errors.ts';
 import { useScheduleStore } from '../../schedule/store';
 import { FormFailure } from '../FormFailure';
 import { createBody, draftProblems, needsAck, updateBody, type DraftField, type ScheduleDraft } from './scheduleDraft.ts';
@@ -165,7 +165,7 @@ export const ScheduleForm: React.FC<{
       {refused && (
         <div id={refused.field ? `${id}-${refused.field}-problem` : undefined}>
           <FormFailure key={refused.n} testId="schedule-form-failed" detail={refused.error}
-            headline={unsure ? refused.error.headline.replace('失败：', '没有等到结果：') : refused.error.headline}
+            headline={unsure ? unansweredHeadline(refused.error) : refused.error.headline}
             hint={unsure ? '可能已经保存了。先返回列表看一眼，再决定要不要再存一次。' : `你填的内容还在。${refused.error.hint}`} />
         </div>
       )}

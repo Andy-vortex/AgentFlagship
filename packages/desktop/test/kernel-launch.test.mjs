@@ -18,8 +18,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   KERNEL_EXIT_ALREADY_RUNNING,
+  MAX_LINE_BUFFER_CHARS,
   KernelLauncher,
   buildRustKernelPlan,
+  createLineSplitter,
   defaultKernelTimings,
   describeRustStartFailure,
   extractKernelAlreadyRunningMessage,
@@ -32,19 +34,16 @@ import {
   rustKernelBinaryName,
 } from '../src/kernel-launch.ts';
 import { DEFAULT_RESTART_POLICY, KernelRestarter } from '../src/kernel-restart.ts';
+import { getTestCleanup, isProcessAlive } from './fixtures/test-cleanup.mjs';
 
 const fakeKernel = fileURLToPath(new URL('./fixtures/fake-kernel.mjs', import.meta.url));
 const isWindows = process.platform === 'win32';
 const TOKEN = 'a'.repeat(43);
 
-function removeTree(dir) {
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-}
-
-/** A temporary directory, removed after the test (pass register=false to remove it yourself). */
+/** A temporary directory, removed after all tracked child processes in the test have exited. */
 function tempRoot(t, register = true) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'af-launch-test-'));
-  if (register) t.after(() => removeTree(dir));
+  if (register) getTestCleanup(t).addTempDir(dir);
   return dir;
 }
 
@@ -54,12 +53,7 @@ function readEvents(file) {
 }
 
 function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
+  return isProcessAlive(pid);
 }
 
 async function waitFor(predicate, timeoutMs = 5000) {
@@ -106,18 +100,13 @@ function triggerCrash(port, token) {
 
 /** A launcher plus a fake kernel started through the real spawn path (only the command differs). */
 function harness(t, { fakeEnv = {}, timings, preferredPort = 3001 } = {}) {
-  const root = tempRoot(t, false);
+  const root = tempRoot(t);
   const eventsFile = path.join(root, 'events.jsonl');
   const logs = [];
-  const launcher = new KernelLauncher({
+  const launcher = getTestCleanup(t).createLauncher('harness', {
     log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
     timings,
     tmpDir: root,
-  });
-  // Stop the kernel first: on Windows its working directory cannot be removed while it runs.
-  t.after(async () => {
-    await launcher.stop();
-    removeTree(root);
   });
   const shellEnv = {
     ...process.env,
@@ -309,7 +298,10 @@ test('Rust 路径：内核写出的 ready 文件端口不符时立即失败，�
 test('Rust 路径：spawn 失败（二进制不存在）时给出“安装可能不完整”的提示', async t => {
   const root = tempRoot(t);
   const logs = [];
-  const launcher = new KernelLauncher({ log: (level, scope, message) => logs.push({ level, scope, message }), tmpDir: root });
+  const launcher = getTestCleanup(t).createLauncher('missing-bin-launcher', {
+    log: (level, scope, message) => logs.push({ level, scope, message }),
+    tmpDir: root,
+  });
   const bin = path.join(root, 'missing', rustKernelBinaryName());
   await assert.rejects(
     launcher.start({ preferredPort: 3001, plan: port => buildRustKernelPlan({ bin, port, shellEnv: {}, workspaceDir: root }) }),
@@ -355,7 +347,7 @@ test('Rust 路径：就绪后崩溃走共用的重启策略（第 1 次间隔 1 
     reasons.push({ code, signal });
     restarter.handleUnexpectedExit(`code=${code}`);
   };
-  t.after(() => restarter.stop());
+  getTestCleanup(t).addPreStop('restarter', () => restarter.stop());
 
   const first = await h.start();
   const firstPid = h.launcher.getPid();
@@ -427,8 +419,9 @@ test('Rust 路径：父进程（桌面端）死掉时内核跟着退出', async 
     process.stdout.write('ready\\n');
     setInterval(() => {}, 1000);
   `;
+  const cleanup = getTestCleanup(t);
   const parent = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
-  t.after(() => { try { parent.kill('SIGKILL'); } catch { /* gone */ } });
+  cleanup.trackChild('launcher-parent', parent);
   await new Promise((resolve, reject) => {
     parent.stdout.on('data', d => { if (String(d).includes('ready')) resolve(); });
     parent.once('exit', code => reject(new Error('launcher process exited early: ' + code)));
@@ -466,17 +459,13 @@ test('就绪文件：启动超时后文件不在', async t => {
 });
 
 test('就绪文件：删除失败不影响启动，但记一条 WARN', async t => {
-  const root = tempRoot(t, false);
+  const root = tempRoot(t);
   const logs = [];
   const attempts = [];
-  const launcher = new KernelLauncher({
+  const launcher = getTestCleanup(t).createLauncher('removeDir-fail-launcher', {
     log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
     tmpDir: root,
     removeDir: dir => { attempts.push(dir); throw Object.assign(new Error('EPERM: simulated'), { code: 'EPERM' }); },
-  });
-  t.after(async () => {
-    await launcher.stop();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const result = await launcher.start({
     preferredPort: 3001,
@@ -495,18 +484,17 @@ test('就绪文件：删除失败不影响启动，但记一条 WARN', async t =
 // U3: Rust path restart wiring (old kernel still holding port, max attempts, app quitting)
 
 test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换端口拉起新内核', async t => {
-  const root = tempRoot(t, false);
+  const cleanup = getTestCleanup(t);
+  const root = tempRoot(t);
   const eventsFile = path.join(root, 'events.jsonl');
   const logs = [];
-  const launcher = new KernelLauncher({
+  const launcher = cleanup.createLauncher('restart-port-held-launcher', {
     log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
     tmpDir: root,
   });
   let holder = null;
-  t.after(async () => {
-    await launcher.stop();
+  cleanup.addPreStop('port-holder', async () => {
     if (holder) await new Promise(resolve => holder.close(() => resolve()));
-    removeTree(root);
   });
 
   const preferred = await findAvailablePort(22000 + Math.floor(Math.random() * 15000));
@@ -551,7 +539,7 @@ test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换
   launcher.onUnexpectedExit = (code, signal) => {
     restarter.handleUnexpectedExit(`code=${code ?? 'null'},signal=${signal ?? 'null'}`);
   };
-  t.after(() => restarter.stop());
+  cleanup.addPreStop('restarter', () => restarter.stop());
 
   const first = await launcher.start({ preferredPort: preferred, plan: makePlan });
   const firstToken = launcher.getSessionToken();
@@ -566,13 +554,10 @@ test('Rust 路径重启：旧内核没死透（旧端口仍被占）时自动换
 });
 
 test('Rust 路径重启：连续失败达到上限后放弃（gave-up），不再继续拉起，手动 retry 可恢复', async t => {
-  const root = tempRoot(t, false);
+  const cleanup = getTestCleanup(t);
+  const root = tempRoot(t);
   const eventsFile = path.join(root, 'events.jsonl');
-  const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
-  t.after(async () => {
-    await launcher.stop();
-    removeTree(root);
-  });
+  const launcher = cleanup.createLauncher('restart-gave-up-launcher', { log: () => {}, tmpDir: root });
 
   let startCount = 0;
   let forceFail = true;
@@ -620,7 +605,7 @@ test('Rust 路径重启：连续失败达到上限后放弃（gave-up），不�
     },
   });
   launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
-  t.after(() => restarter.stop());
+  getTestCleanup(t).addPreStop('restarter', () => restarter.stop());
 
   startCount = 1;
   const first = await launcher.start({ preferredPort: 3001, plan: makePlan });
@@ -648,13 +633,10 @@ test('Rust 路径重启：连续失败达到上限后放弃（gave-up），不�
 test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启进行中刚拉起的内核会被立即停掉', async t => {
   // Part A: app quits while restart is scheduled (pending delay) -> no new process is spawned.
   {
-    const root = tempRoot(t, false);
+    const cleanup = getTestCleanup(t);
+    const root = tempRoot(t);
     const eventsFile = path.join(root, 'events.jsonl');
-    const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
-    t.after(async () => {
-      await launcher.stop();
-      removeTree(root);
-    });
+    const launcher = cleanup.createLauncher('restart-quit-partA', { log: () => {}, tmpDir: root });
     const workspaceDir = path.join(root, 'workspace');
     const makePlan = port => ({
       ...buildRustKernelPlan({
@@ -684,6 +666,7 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
       },
     });
     launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
+    cleanup.addPreStop('restarter-partA', () => restarter.stop());
 
     const first = await launcher.start({ preferredPort: 3001, plan: makePlan });
     await triggerCrash(first.port, launcher.getSessionToken());
@@ -701,13 +684,10 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
   // Part B: app quits while the replacement Rust kernel is mid-start -> once start resolves,
   // stopStarted closes stdin and stops the new kernel without reporting 'restarted'.
   {
-    const root = tempRoot(t, false);
+    const cleanup = getTestCleanup(t);
+    const root = tempRoot(t);
     const eventsFile = path.join(root, 'events.jsonl');
-    const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
-    t.after(async () => {
-      await launcher.stop();
-      removeTree(root);
-    });
+    const launcher = cleanup.createLauncher('restart-quit-partB', { log: () => {}, tmpDir: root });
     const workspaceDir = path.join(root, 'workspace');
     const makePlan = port => ({
       ...buildRustKernelPlan({
@@ -744,7 +724,7 @@ test('Rust 路径重启：应用正在关闭时取消待执行重启，且重启
       },
     });
     launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
-    t.after(() => restarter.stop());
+    cleanup.addPreStop('restarter-partB', () => restarter.stop());
 
     const first = await launcher.start({ preferredPort: 3001, plan: makePlan });
     await triggerCrash(first.port, launcher.getSessionToken());
@@ -840,13 +820,10 @@ test('KX20：退出码 20 不走换端口重试，认退出码不靠中文，原
 });
 
 test('KX20：运行中内核崩溃后自动重启遇到退出码 20 → 只起 1 次就停、不按退避表连试，手动 retry 可恢复', async t => {
-  const root = tempRoot(t, false);
+  const cleanup = getTestCleanup(t);
+  const root = tempRoot(t);
   const eventsFile = path.join(root, 'events.jsonl');
-  const launcher = new KernelLauncher({ log: () => {}, tmpDir: root });
-  t.after(async () => {
-    await launcher.stop();
-    removeTree(root);
-  });
+  const launcher = cleanup.createLauncher('kx20-restart-launcher', { log: () => {}, tmpDir: root });
 
   const kernelLine = '这个数据目录已经有一个 AgentFlagship 内核在运行（数据目录：D:\\mock\\.agenthub，进程号：5555，端口：3009），这一个没有启动';
   let startCount = 0;
@@ -899,7 +876,7 @@ test('KX20：运行中内核崩溃后自动重启遇到退出码 20 → 只起 1
     },
   });
   launcher.onUnexpectedExit = (code) => restarter.handleUnexpectedExit(`code=${code}`);
-  t.after(() => restarter.stop());
+  getTestCleanup(t).addPreStop('restarter', () => restarter.stop());
 
   startCount = 1;
   const first = await launcher.start({ preferredPort: 3001, plan: makePlan });
@@ -927,19 +904,15 @@ test('KX20 真内核：用 KernelLauncher 对已有 release 内核占着的数�
   const resolved = resolveRustKernelBinary({ packaged: false, repoRoot, env: process.env });
   assert.ok('bin' in resolved, `需要已构建的 release 内核：${'error' in resolved ? resolved.error : ''}`);
 
-  const root = tempRoot(t, false);
+  const cleanup = getTestCleanup(t);
+  const root = tempRoot(t);
   const homeDir = path.join(root, 'home');
   const workspaceDir = path.join(root, 'workspace');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(workspaceDir, { recursive: true });
 
-  const firstLauncher = new KernelLauncher({ log: () => {}, tmpDir: root });
-  const secondLauncher = new KernelLauncher({ log: () => {}, tmpDir: root });
-  t.after(async () => {
-    await secondLauncher.stop();
-    await firstLauncher.stop();
-    removeTree(root);
-  });
+  const firstLauncher = cleanup.createLauncher('firstLauncher', { log: () => {}, tmpDir: root }, { reportPids: true });
+  const secondLauncher = cleanup.createLauncher('secondLauncher', { log: () => {}, tmpDir: root }, { reportPids: true });
 
   const sharedEnv = {
     ...process.env,
@@ -960,15 +933,16 @@ test('KX20 真内核：用 KernelLauncher 对已有 release 内核占着的数�
   assert.ok(firstPid, '第一个真内核应有 PID');
   assert.equal(await getStatus(first.port, '/api/health', firstToken), 200);
 
+  // 廉价自检：新内核带单实例锁时会在 <home>/.agenthub/kernel.lock 建锁文件，旧内核不会。
+  const lockFile = path.join(homeDir, '.agenthub', 'kernel.lock');
+  assert.ok(fs.existsSync(lockFile), `target/release 里的内核是旧的，请先重编（未检测到单实例锁文件 ${lockFile}）`);
+
   // 第二个 KernelLauncher 对同一个数据目录起真内核：应识别退出码 20，带内核原话，不换端口重试
   const secondLogs = [];
-  const secondWithLogs = new KernelLauncher({
+  const secondWithLogs = cleanup.createLauncher('secondWithLogs', {
     log: (level, scope, message, detail) => secondLogs.push({ level, scope, message, detail }),
     tmpDir: root,
-  });
-  t.after(async () => {
-    await secondWithLogs.stop();
-  });
+  }, { reportPids: true });
 
   await assert.rejects(
     secondWithLogs.start({ preferredPort: first.port + 1, plan: makePlan }),
@@ -1021,8 +995,8 @@ test('KX20R 时序 1：stop() 进行中立刻再 start()，新内核绝不在旧
 });
 
 test('KX20R 时序 2：stop() 强杀后超过 killWaitMs 仍未收到 exit，再 start() 遇 20 须提示上一次的后台服务还没有完全退出', async t => {
-  const root = tempRoot(t, false);
-  t.after(() => removeTree(root));
+  const cleanup = getTestCleanup(t);
+  const root = tempRoot(t);
 
   // 用确定性替身子进程：第 1 个假子进程在关 stdin、发 SIGKILL（killed=true）后均不发 exit，
   // 第 2 个假子进程立刻以退出码 20 退出；确保不依赖操作系统回收进程速度。
@@ -1086,7 +1060,7 @@ test('KX20R 时序 2：stop() 强杀后超过 killWaitMs 仍未收到 exit，再
   });
   await new Promise((resolve) => healthServer.listen(0, '127.0.0.1', resolve));
   const healthPort = healthServer.address().port;
-  t.after(() => new Promise((resolve) => healthServer.close(() => resolve())));
+  cleanup.addPreStop('healthServer', () => new Promise((resolve) => healthServer.close(() => resolve())));
 
   const launcher = new KernelLauncher({
     log: () => {},
@@ -1117,7 +1091,7 @@ test('KX20R 时序 2：stop() 强杀后超过 killWaitMs 仍未收到 exit，再
     res.writeHead(404);
     res.end();
   });
-  t.after(() => new Promise((resolve) => dynamicServer.listening ? dynamicServer.close(() => resolve()) : resolve()));
+  cleanup.addPreStop('dynamicServer', () => new Promise((resolve) => dynamicServer.listening ? dynamicServer.close(() => resolve()) : resolve()));
 
   const startFirst = launcher.start({
     preferredPort: healthPort,
@@ -1206,21 +1180,18 @@ test('KX20R 真内核：起一个 release 内核后调 stop() 的同时立刻再
   const resolved = resolveRustKernelBinary({ packaged: false, repoRoot, env: process.env });
   assert.ok('bin' in resolved, `需要已构建的 release 内核：${'error' in resolved ? resolved.error : ''}`);
 
-  const root = tempRoot(t, false);
+  const cleanup = getTestCleanup(t);
+  const root = tempRoot(t);
   const homeDir = path.join(root, 'home');
   const workspaceDir = path.join(root, 'workspace');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(workspaceDir, { recursive: true });
 
   const logs = [];
-  const launcher = new KernelLauncher({
+  const launcher = cleanup.createLauncher('kx20rLauncher', {
     log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
     tmpDir: root,
-  });
-  t.after(async () => {
-    await launcher.stop();
-    removeTree(root);
-  });
+  }, { reportPids: true });
 
   const sharedEnv = {
     ...process.env,
@@ -1239,6 +1210,9 @@ test('KX20R 真内核：起一个 release 内核后调 stop() 的同时立刻再
   const firstPid = launcher.getPid();
   assert.ok(firstPid, '第一个真内核应有 PID');
   assert.equal(await getStatus(first.port, '/api/health', launcher.getSessionToken()), 200);
+
+  const lockFile = path.join(homeDir, '.agenthub', 'kernel.lock');
+  assert.ok(fs.existsSync(lockFile), `target/release 里的内核是旧的，请先重编（未检测到单实例锁文件 ${lockFile}）`);
 
   // 调 stop() 的同时立刻再 start()
   const stopping = launcher.stop();
@@ -1264,8 +1238,8 @@ test('KX20R 真内核：起一个 release 内核后调 stop() 的同时立刻再
 test('KX20S：trackChild 收到 error 事件时，有 pid 不算已退出（遇 20 仍判 ownPreviousStillExiting），无 pid 才算已退出', async t => {
   // 情形 A：子进程已有 pid，发出 error 但没有 exit → 仍算在途；随后 start() 遇 20 必须判为 ownPreviousStillExiting=true
   {
-    const root = tempRoot(t, false);
-    t.after(() => removeTree(root));
+    const cleanup = getTestCleanup(t);
+    const root = tempRoot(t);
 
     let argsPort = 0;
     const dynamicServer = http.createServer((req, res) => {
@@ -1277,7 +1251,7 @@ test('KX20S：trackChild 收到 error 事件时，有 pid 不算已退出（遇 
       res.writeHead(404);
       res.end();
     });
-    t.after(() => new Promise((resolve) => (dynamicServer.listening ? dynamicServer.close(() => resolve()) : resolve())));
+    cleanup.addPreStop('kx20s-dynamicServer', () => new Promise((resolve) => (dynamicServer.listening ? dynamicServer.close(() => resolve()) : resolve())));
 
     const spawned = [];
     let spawnCount = 0;
@@ -1350,8 +1324,7 @@ test('KX20S：trackChild 收到 error 事件时，有 pid 不算已退出（遇 
 
   // 情形 B：子进程从未拿到 pid（spawn 失败）且发出 error → 已退出，不算在途；随后 start() 遇 20 判 ownPreviousStillExiting=false
   {
-    const root = tempRoot(t, false);
-    t.after(() => removeTree(root));
+    const root = tempRoot(t);
 
     let spawnCount = 0;
     const fakeSpawn = () => {
@@ -1406,5 +1379,370 @@ test('KX20S：trackChild 收到 error 事件时，有 pid 不算已退出（遇 
         return true;
       },
     );
+  }
+});
+
+test('KX20F：stderr 按多段 chunk 或跨 UTF-8 字节边界到达时，仍完整重组整行并提取内核原话与端口冲突标记', async t => {
+  // 情形 A：复现 Rust 未缓冲 eprintln! 把前缀与正文拆成两次 write 的情形
+  {
+    const root = tempRoot(t);
+    const kernelLine = '这个数据目录已经有一个 AgentFlagship 内核在运行（数据目录：D:\\mock\\.agenthub，进程号：4321，端口：3001），这一个没有启动';
+    const fullBytes = Buffer.from(`[AgentFlagship Kernel] 启动失败: ${kernelLine}\n`, 'utf8');
+    const prefixEnd = Buffer.from('[AgentFlagship Kernel] 启动失败: ', 'utf8').length;
+
+    const fakeSpawn = () => {
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 93001,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        stdin: Object.assign(new EventEmitter(), { end() {} }),
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill() { this.killed = true; return true; },
+      });
+      setTimeout(() => {
+        proc.stderr.emit('data', fullBytes.subarray(0, prefixEnd));
+        setTimeout(() => {
+          proc.stderr.emit('data', fullBytes.subarray(prefixEnd));
+          proc.stderr.emit('end');
+          proc.exitCode = KERNEL_EXIT_ALREADY_RUNNING;
+          proc.emit('exit', KERNEL_EXIT_ALREADY_RUNNING, null);
+          proc.emit('close', KERNEL_EXIT_ALREADY_RUNNING, null);
+        }, 5);
+      }, 5);
+      return proc;
+    };
+
+    const launcher = new KernelLauncher({ log: () => {}, tmpDir: root, spawn: fakeSpawn });
+    await assert.rejects(
+      launcher.start({
+        preferredPort: 3001,
+        plan: () => ({ command: 'fake-kernel', args: [], cwd: root, env: {}, logDetail: { mode: 'rust' } }),
+      }),
+      (err) => {
+        assert.equal(isKernelAlreadyRunningError(err), true);
+        assert.equal(err.exitCode, KERNEL_EXIT_ALREADY_RUNNING);
+        assert.equal(err.kernelMessage, kernelLine, '前缀与正文分片到达时必须重组为完整内核说明');
+        return true;
+      },
+    );
+  }
+
+  // 情形 B：多字节 UTF-8 字符恰好被拆在两个 chunk 边界上，无乱码且完整提取
+  {
+    const root = tempRoot(t);
+    const kernelLine = '这个数据目录已经有一个 AgentFlagship 内核在运行（数据目录：D:\\mock\\.agenthub，进程号：8888，端口：25678），这一个没有启动';
+    const fullBytes = Buffer.from(`[AgentFlagship Kernel] 启动失败: ${kernelLine}`, 'utf8');
+    // 故意切在中文多字节 UTF-8 字符中间，且末尾不带换行符（靠流结束 flush）
+    const cut1 = Buffer.from('[AgentFlagship Kernel] 启', 'utf8').length - 1;
+    const cut2 = Buffer.from('[AgentFlagship Kernel] 启动失败: 这个数据目录已经有一个 AgentFlagship 内核在运行（数据目录：D:\\mock\\.agenthub，进程号：8888，端', 'utf8').length - 1;
+
+    const fakeSpawn = () => {
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 93002,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        stdin: Object.assign(new EventEmitter(), { end() {} }),
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill() { this.killed = true; return true; },
+      });
+      setTimeout(() => {
+        proc.stderr.emit('data', fullBytes.subarray(0, cut1));
+        proc.stderr.emit('data', fullBytes.subarray(cut1, cut2));
+        proc.stderr.emit('data', fullBytes.subarray(cut2));
+        proc.stderr.emit('end');
+        proc.exitCode = KERNEL_EXIT_ALREADY_RUNNING;
+        proc.emit('exit', KERNEL_EXIT_ALREADY_RUNNING, null);
+        proc.emit('close', KERNEL_EXIT_ALREADY_RUNNING, null);
+      }, 5);
+      return proc;
+    };
+
+    const launcher = new KernelLauncher({ log: () => {}, tmpDir: root, spawn: fakeSpawn });
+    await assert.rejects(
+      launcher.start({
+        preferredPort: 3001,
+        plan: () => ({ command: 'fake-kernel', args: [], cwd: root, env: {}, logDetail: { mode: 'rust' } }),
+      }),
+      (err) => {
+        assert.equal(isKernelAlreadyRunningError(err), true);
+        assert.equal(err.kernelMessage, kernelLine);
+        assert.equal(err.kernelMessage.includes('\uFFFD'), false, '跨 chunk UTF-8 字符不得出现乱码');
+        return true;
+      },
+    );
+  }
+
+  // 情形 C：端口绑定失败关键字跨 chunk 到达时，仍能识别 bindFailed 并换端口重试一次
+  {
+    const root = tempRoot(t);
+    let spawnCount = 0;
+    const ports = [];
+    const logs = [];
+    const fakeSpawn = (_cmd, _args, opts) => {
+      spawnCount += 1;
+      const idx = spawnCount;
+      const port = Number(opts.env?.PORT ?? 0);
+      ports.push(port);
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 93010 + idx,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        stdin: Object.assign(new EventEmitter(), { end() {} }),
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill() { this.killed = true; return true; },
+      });
+      setTimeout(() => {
+        if (idx === 1) {
+          const msg = Buffer.from(`[AgentFlagship Kernel] 启动失败: 无法监听 127.0.0.1:${port}: address in use\n`, 'utf8');
+          const mid = Buffer.from('[AgentFlagship Kernel] 启动失败: 无法监', 'utf8').length;
+          proc.stderr.emit('data', msg.subarray(0, mid));
+          proc.stderr.emit('data', msg.subarray(mid));
+          proc.stderr.emit('end');
+          proc.exitCode = 1;
+          proc.emit('exit', 1, null);
+          proc.emit('close', 1, null);
+        } else {
+          proc.stderr.emit('data', Buffer.from('[AgentFlagship Kernel] 启动失败: 数据库版本 9 高于本内核支持的版本 6\n', 'utf8'));
+          proc.stderr.emit('end');
+          proc.exitCode = 1;
+          proc.emit('exit', 1, null);
+          proc.emit('close', 1, null);
+        }
+      }, 5);
+      return proc;
+    };
+
+    const launcher = new KernelLauncher({
+      log: (level, scope, message, detail) => logs.push({ level, scope, message, detail }),
+      tmpDir: root,
+      spawn: fakeSpawn,
+    });
+    await assert.rejects(
+      launcher.start({
+        preferredPort: 29000,
+        plan: (port) => ({ command: 'fake-kernel', args: [], cwd: root, env: { PORT: String(port) }, logDetail: { mode: 'rust' } }),
+      }),
+      /你的数据是更新版本的 AgentFlagship 创建的/,
+    );
+    assert.equal(spawnCount, 2, 'bind 关键字分片到达时仍须识别为端口被占并换端口重试一次');
+    assert.notEqual(ports[0], ports[1]);
+  }
+});
+
+test('KX20F 真内核：数据目录已被第一个内核占用且第二个内核的目标端口也被占时，仍以退出码 20 结束、带原话且不换端口重试', { timeout: 120_000 }, async t => {
+  const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
+  const resolved = resolveRustKernelBinary({ packaged: false, repoRoot, env: process.env });
+  assert.ok('bin' in resolved, `需要已构建的 release 内核：${'error' in resolved ? resolved.error : ''}`);
+
+  const cleanup = getTestCleanup(t);
+  const root = tempRoot(t);
+  const homeDir = path.join(root, 'home');
+  const workspaceDir = path.join(root, 'workspace');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(workspaceDir, { recursive: true });
+
+  const sharedEnv = { ...process.env, HOME: homeDir, USERPROFILE: homeDir };
+  const makePlan = (port) => buildRustKernelPlan({ bin: resolved.bin, port, shellEnv: sharedEnv, workspaceDir });
+
+  const firstLauncher = cleanup.createLauncher('kx20fFirst', { log: () => {}, tmpDir: root }, { reportPids: true });
+  const preferredFirst = await findAvailablePort(27000 + Math.floor(Math.random() * 8000));
+  const first = await firstLauncher.start({ preferredPort: preferredFirst, plan: makePlan });
+  const firstPid = firstLauncher.getPid();
+  const firstToken = firstLauncher.getSessionToken();
+  assert.ok(firstPid);
+  assert.equal(await getStatus(first.port, '/api/health', firstToken), 200);
+
+  // 确定性占住一个本地端口，并强制第二个真内核拿到这个已被占用的端口
+  const blocker = net.createServer();
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject);
+    blocker.listen(0, '127.0.0.1', resolve);
+  });
+  cleanup.addPreStop('kx20f-port-blocker', () => new Promise((resolve) => blocker.close(() => resolve())));
+  const occupiedPort = blocker.address().port;
+
+  const secondLogs = [];
+  const secondLauncher = cleanup.createLauncher('kx20fSecond', {
+    log: (level, scope, message, detail) => secondLogs.push({ level, scope, message, detail }),
+    tmpDir: root,
+  }, { reportPids: true });
+
+  await assert.rejects(
+    secondLauncher.start({
+      preferredPort: first.port + 1,
+      plan: () => makePlan(occupiedPort),
+    }),
+    (err) => {
+      assert.equal(isKernelAlreadyRunningError(err), true, `端口被占时仍须识别为 alreadyRunning，实际: ${err}`);
+      assert.equal(err.exitCode, KERNEL_EXIT_ALREADY_RUNNING);
+      assert.equal(err.bindFailed, false);
+      assert.ok(err.kernelMessage, '真内核应给出说明原话');
+      assert.ok(err.kernelMessage.includes('这个数据目录已经有一个 AgentFlagship 内核在运行'), err.kernelMessage);
+      assert.ok(err.kernelMessage.includes(`进程号：${firstPid}`), err.kernelMessage);
+      assert.ok(err.kernelMessage.includes(`端口：${first.port}`), err.kernelMessage);
+      assert.doesNotMatch(err.message, /端口被占|无法监听/);
+      return true;
+    },
+  );
+  assert.equal(secondLogs.filter(l => l.scope === 'SPAWN').length, 1, '绝不换端口重试');
+  assert.equal(secondLauncher.getPid(), undefined, '不残留第二个内核进程');
+  assert.equal(isAlive(firstPid), true, '第一个内核仍在运行');
+  assert.equal(await getStatus(first.port, '/api/health', firstToken), 200);
+});
+
+test('KX20FR：拼行器喂入 1 MiB 不带换行的分片内容时，pending 始终不超过上限且交出的各行首尾相接等于原内容', async t => {
+  assert.equal(MAX_LINE_BUFFER_CHARS, 64 * 1024, '默认单行缓冲上限应为 64 KiB 码元');
+
+  // 1) 直接测 createLineSplitter：喂入 1 MiB（1024 * 1024 个字符）无换行内容，分很多片
+  const pattern = '0123456789abcdef日志内容';
+  const targetChars = 1024 * 1024;
+  const original = pattern.repeat(Math.ceil(targetChars / pattern.length)).slice(0, targetChars);
+  const fullBytes = Buffer.from(original, 'utf8');
+
+  const lines = [];
+  let maxObservedPending = 0;
+  const splitter = createLineSplitter((line) => {
+    lines.push(line);
+  });
+
+  // 按非对齐片长（4093 字节）分片喂入，同时检验跨 chunk UTF-8 与上限控制
+  const chunkSize = 4093;
+  for (let offset = 0; offset < fullBytes.length; offset += chunkSize) {
+    splitter.push(fullBytes.subarray(offset, offset + chunkSize));
+    const currentPending = splitter.pendingLength();
+    if (currentPending > maxObservedPending) maxObservedPending = currentPending;
+    assert.ok(
+      currentPending <= MAX_LINE_BUFFER_CHARS,
+      `任意时刻 pending 长度（${currentPending}）不得超过上限 ${MAX_LINE_BUFFER_CHARS}`,
+    );
+  }
+  splitter.flush();
+  assert.equal(splitter.pendingLength(), 0, 'flush 后 pending 必须清空');
+  assert.ok(lines.length >= Math.ceil(targetChars / MAX_LINE_BUFFER_CHARS), `应按上限切成多行，实际 ${lines.length} 行`);
+  for (const line of lines) {
+    assert.ok(line.length <= MAX_LINE_BUFFER_CHARS, `单行长度 ${line.length} 不得超过上限 ${MAX_LINE_BUFFER_CHARS}`);
+    assert.equal(line.includes('\uFFFD'), false, '切分不得产生替换字符');
+  }
+  assert.equal(lines.join(''), original, '交出的各行首尾相接必须等于原内容');
+  assert.ok(maxObservedPending <= MAX_LINE_BUFFER_CHARS);
+
+  // 2) 端到端通过 KernelLauncher 的 stderr 喂入超长无换行内容：完整进日志、按上限切成多行、不丢内容
+  const root = tempRoot(t);
+  const longStderr = 'S'.repeat(MAX_LINE_BUFFER_CHARS * 2 + 123);
+  const longBytes = Buffer.from(longStderr, 'utf8');
+  const stderrLogs = [];
+  const fakeSpawn = () => {
+    const proc = Object.assign(new EventEmitter(), {
+      pid: 94001,
+      killed: false,
+      exitCode: null,
+      signalCode: null,
+      stdin: Object.assign(new EventEmitter(), { end() {} }),
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill() { this.killed = true; return true; },
+    });
+    setTimeout(() => {
+      for (let offset = 0; offset < longBytes.length; offset += 8192) {
+        proc.stderr.emit('data', longBytes.subarray(offset, offset + 8192));
+      }
+      proc.stderr.emit('end');
+      proc.exitCode = 1;
+      proc.emit('exit', 1, null);
+      proc.emit('close', 1, null);
+    }, 5);
+    return proc;
+  };
+  const launcher = new KernelLauncher({
+    log: (_level, scope, message) => {
+      if (scope === 'STDERR') stderrLogs.push(message);
+    },
+    tmpDir: root,
+    spawn: fakeSpawn,
+  });
+  await assert.rejects(
+    launcher.start({
+      preferredPort: 3001,
+      plan: () => ({ command: 'fake-kernel', args: [], cwd: root, env: {}, logDetail: { mode: 'rust' } }),
+    }),
+    /Kernel 进程意外退出/,
+  );
+  assert.equal(stderrLogs.length, 3, '2 * 上限 + 123 字符应被切成 3 行进入 STDERR 日志');
+  for (const line of stderrLogs) {
+    assert.ok(line.length <= MAX_LINE_BUFFER_CHARS);
+  }
+  assert.equal(stderrLogs.join(''), longStderr, '进入日志的各行拼接应等于原始超长 stderr');
+});
+
+test('KX20FR：拼行缓冲上限恰好落在多字节字符或代理对上时，不出现替换字符且拼回等于原内容', () => {
+  const hasLoneSurrogate = (text) => {
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) return true;
+        i += 1;
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 情形 A：默认 64 KiB 上限恰好落在 UTF-16 代理对（'🚀' = \uD83D\uDE80，UTF-8 4 字节）中间
+  {
+    const prefix = 'a'.repeat(MAX_LINE_BUFFER_CHARS - 1);
+    const emoji = '🚀'; // 2 UTF-16 code units, 4 UTF-8 bytes
+    const suffix = '尾段中文🌟结束';
+    const original = prefix + emoji + suffix;
+    const bytes = Buffer.from(original, 'utf8');
+
+    const lines = [];
+    const splitter = createLineSplitter((line) => lines.push(line));
+    // 故意在代理对的 UTF-8 字节中间切 chunk，叠加测试 StringDecoder 与上限代理对保护
+    const emojiUtf8Start = Buffer.byteLength(prefix, 'utf8');
+    splitter.push(bytes.subarray(0, emojiUtf8Start + 2));
+    assert.ok(splitter.pendingLength() <= MAX_LINE_BUFFER_CHARS);
+    splitter.push(bytes.subarray(emojiUtf8Start + 2));
+    assert.ok(splitter.pendingLength() <= MAX_LINE_BUFFER_CHARS);
+    splitter.flush();
+
+    assert.equal(lines.length, 2, '上限退 1 码元避开代理对，应切成 2 行');
+    assert.equal(lines[0].length, MAX_LINE_BUFFER_CHARS - 1);
+    assert.equal(lines[1], emoji + suffix);
+    for (const line of lines) {
+      assert.equal(line.includes('\uFFFD'), false, '不得出现替换字符 \\uFFFD');
+      assert.equal(hasLoneSurrogate(line), false, '不得出现孤立代理码元');
+      assert.equal(Buffer.from(line, 'utf8').toString('utf8'), line, '每行经 UTF-8 往返编码不得产生替换字符');
+    }
+    assert.equal(lines.join(''), original, '拼回去必须严格等于原内容');
+  }
+
+  // 情形 B：多字节中文（3 字节 UTF-8）与连续代理对跨多个上限边界
+  {
+    const original = '汉'.repeat(MAX_LINE_BUFFER_CHARS - 1) + '🎉'.repeat(10) + '字'.repeat(MAX_LINE_BUFFER_CHARS);
+    const bytes = Buffer.from(original, 'utf8');
+    const lines = [];
+    const splitter = createLineSplitter((line) => lines.push(line));
+    for (let offset = 0; offset < bytes.length; offset += 10007) {
+      splitter.push(bytes.subarray(offset, offset + 10007));
+      assert.ok(splitter.pendingLength() <= MAX_LINE_BUFFER_CHARS);
+    }
+    splitter.flush();
+
+    assert.ok(lines.length >= 2);
+    for (const line of lines) {
+      assert.ok(line.length <= MAX_LINE_BUFFER_CHARS);
+      assert.equal(line.includes('\uFFFD'), false, '不得出现替换字符 \\uFFFD');
+      assert.equal(hasLoneSurrogate(line), false, '不得出现孤立代理码元');
+      assert.equal(Buffer.from(line, 'utf8').toString('utf8'), line);
+    }
+    assert.equal(lines.join(''), original);
   }
 });

@@ -17,6 +17,20 @@ import type { SweatDrop } from './sweat.ts';
 /** Hips and eyes above the feet, the same in every character. */
 const HIP_Y = 0.176;
 const HEAD_Y = 0.5;
+/**
+ * Holder offset for a reclined body: tipped back around the hips, nestled into the cushion inside the hood,
+ * scaled by the wearer's stature so taller/deeper builds tuck further back and feet stay inside the pod base.
+ */
+export function reclineOffset(recline: number, stature: readonly [number, number, number] = [1, 1, 1]): [number, number, number] {
+  if (recline <= 0) return [0, 0, 0];
+  const s = Math.sin(recline);
+  const [, sy, sz] = stature;
+  const hip = HIP_Y * sy;
+  // Sit slightly higher on the cushion so legs/shoes clear the curved lower pod shell, and shift back for taller/deeper builds.
+  const yLift = 0.06 * s + (1 - sy) * 0.025 * s;
+  const zBack = -0.052 * s - Math.max(0, sz - 1) * 0.045 * s - Math.max(0, sy - 1) * 0.025 * s;
+  return [0, hip - hip * Math.cos(recline) + yLift, hip * s + zBack];
+}
 /** A walking person looks out for colleagues this often. */
 const LOOK_OUT_SECONDS = 0.2;
 /** A frame after a rest moves things on by this much at most. */
@@ -41,6 +55,8 @@ export interface Wanted {
   seatFixed?: boolean;
   /** Their task does not go on now (paused, or it went wrong): nobody rolls their sleeves up for it. */
   stopped?: boolean;
+  /** Character build scale [x, y, z] from logic/profile.ts statureOf(model), used for pod fit. */
+  stature?: readonly [number, number, number];
 }
 
 export interface BodyFrame {
@@ -69,6 +85,7 @@ export class PersonBody {
   private readonly place: Vec2 = { x: 0, z: 0 };
   private wanted: Wanted = { carrying: false, headphones: false };
   private doing: Act | null = null;
+  private doingHow: How = 'do';
   private actSeconds = 0;
   private actWeight = 0;
   private yaw = 0;
@@ -205,23 +222,27 @@ export class PersonBody {
     return arms || (this.actWeight > 0 && usesHands(this.doing));
   }
 
-  /** The act comes, goes on, goes; another one waits until the last has gone. True while it has to be drawn anew. */
+  /** The act comes, goes on, goes; another one (or a changed aid footing for the same act) waits until the last has faded out. True while it has to be drawn anew. */
   private act(rig: { gestures: GestureRig; holder: THREE.Object3D }, group: THREE.Object3D, walking: boolean, still: boolean, dt: number, footing: Footing): boolean {
     const asked = walking || still ? null : this.wanted.act ?? null;
-    const next = asked && howTo(asked, footing) !== 'not' ? asked : null;
-    if (this.doing !== next && (this.actWeight <= 0 || still)) {
+    const nextHow: How = asked ? howTo(asked, footing) : 'not';
+    const next = asked && nextHow !== 'not' ? asked : null;
+    let same = this.doing === next && (next === null || this.doingHow === nextHow);
+    if (!same && (this.actWeight <= 0 || still)) {
       this.doing = next;
+      this.doingHow = nextHow;
       this.actSeconds = 0;
       this.actWeight = 0;
+      same = true;
     }
     rig.holder.position.set(0, 0, 0);
     if (!this.doing) return false;
-    const to = this.doing === next ? 1 : 0;
+    const to = same ? 1 : 0;
     this.actWeight = fade(this.actWeight, to, dt);
     const once = ACT_ONCE[this.doing];
     const playing = once !== undefined && this.actSeconds < once;
     if (playing || this.runtime.animate) this.actSeconds += dt;
-    const how = howTo(this.doing, footing);
+    const how = this.doingHow;
     const p = scalePose(actPose(this.doing, this.actSeconds, this.seed, this.pose, how === 'instead'), this.actWeight);
     keepFooting(p, how, footing);
     rig.gestures.add(p, footing === 'cane');
@@ -229,7 +250,7 @@ export class PersonBody {
     if (p.recline > 0) {
       // Tipped back around the hips, not around the feet.
       rig.holder.rotation.x -= p.recline;
-      rig.holder.position.set(0, HIP_Y - HIP_Y * Math.cos(p.recline), HIP_Y * Math.sin(p.recline));
+      rig.holder.position.set(...reclineOffset(p.recline, this.wanted.stature));
     }
     return playing || to === 0 || this.actWeight < 1;
   }

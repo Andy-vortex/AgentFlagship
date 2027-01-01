@@ -76,19 +76,33 @@ pub(super) fn query(dir: &Path) -> io::Result<(u64, String)> {
     Ok((space(dir)?.0, type_name(&open(dir)?)?))
 }
 
-/// The file ID, on the volumes that keep one and do not give it again: the one of FAT is a place on the disk.
-pub(super) fn folder_number(path: &Path) -> io::Result<u128> {
-    let folder = OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
-    if !["NTFS", "ReFS"].contains(&type_name(&folder)?.as_str()) {
+/// The file ID of an already-opened handle, on volumes that keep a stable one (NTFS / ReFS).
+pub(super) fn file_number_of(entry: &File) -> io::Result<u128> {
+    if !["NTFS", "ReFS"].contains(&type_name(entry)?.as_str()) {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let mut info = FILE_ID_INFO::default();
-    // SAFETY: `folder` keeps the handle open during the call; `info` is what `FileIdInfo` asks for, writable for the
+    // SAFETY: `entry` keeps the handle open during the call; `info` is what `FileIdInfo` asks for, writable for the
     // size passed with it.
     check(unsafe {
-        GetFileInformationByHandleEx(folder.as_raw_handle(), FileIdInfo, (&raw mut info).cast(), size_of::<FILE_ID_INFO>() as u32)
+        GetFileInformationByHandleEx(entry.as_raw_handle(), FileIdInfo, (&raw mut info).cast(), size_of::<FILE_ID_INFO>() as u32)
     })?;
     Ok(u128::from_le_bytes(info.FileId.Identifier))
+}
+
+/// The file ID, on the volumes that keep one and do not give it again: the one of FAT is a place on the disk.
+fn entry_number(path: &Path, is_dir: bool) -> io::Result<u128> {
+    let flags = if is_dir { FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT } else { FILE_FLAG_OPEN_REPARSE_POINT };
+    let entry = OpenOptions::new().access_mode(0).custom_flags(flags).open(path)?;
+    file_number_of(&entry)
+}
+
+pub(super) fn folder_number(path: &Path) -> io::Result<u128> {
+    entry_number(path, true)
+}
+
+pub(super) fn file_number(path: &Path) -> io::Result<u128> {
+    entry_number(path, false)
 }
 
 pub(super) const NO_SUCH_RENAME: [i32; 2] = [ERROR_INVALID_FUNCTION as i32, ERROR_NOT_SUPPORTED as i32];
@@ -135,12 +149,30 @@ pub(super) fn hold(path: &Path) -> io::Result<Held> {
     Ok(Held(file))
 }
 
+/// Opens `path` for reading with no sharing (`share_mode(0)`), without following reparse points.
+/// Fails if any process holds a handle to the file or if it is not a plain regular file.
+pub(super) fn open_exclusive_read(path: &Path) -> io::Result<File> {
+    let plain = |meta: std::fs::Metadata| {
+        let plain = meta.is_file() && !meta.file_type().is_symlink();
+        if plain { Ok(()) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")) }
+    };
+    plain(std::fs::symlink_metadata(path)?)?;
+    let file = OpenOptions::new().access_mode(GENERIC_READ).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    plain(file.metadata()?)?;
+    Ok(file)
+}
+
 impl Held {
     /// The file, from its start, and its length.
     pub fn content(&mut self) -> io::Result<(&mut File, u64)> {
         self.0.rewind()?;
         let len = self.0.metadata()?.len();
         Ok((&mut self.0, len))
+    }
+
+    /// Stable on-volume identity of this held handle.
+    pub fn identity(&self) -> io::Result<String> {
+        super::file_identity_of(&self.0)
     }
 
     /// Removes this very file, also a read-only one, as `std::fs::remove_file` does; its name is gone when this

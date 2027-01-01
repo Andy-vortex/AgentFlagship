@@ -8,6 +8,7 @@ mod helpers;
 mod look;
 mod place;
 mod recover;
+mod undo;
 
 #[cfg(test)]
 mod tests;
@@ -22,8 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::local::journal::{
-    self, Away, Back, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, Traits,
-    blob_id_file, copy_hashed, sync_dir,
+    self, Away, Direction, JOURNAL_VERSION, Journal, JournalOp, JournalProbe, JournalState, OpKind, OpStatus, Phase, Traits, blob_id_file,
+    copy_hashed, sync_dir,
 };
 use crate::local::names::{Names, is_spelling};
 use crate::local::registry;
@@ -32,11 +33,12 @@ use crate::{fsutil, util, workspace_files};
 
 use self::helpers::{
     check_parents_live, cleanup_stage_dirs, collect_residual_temp_ops, create_own_dir, dir_depth, fresh_probe_names, fresh_temp_names,
-    in_the_way, io_err, is_begun, is_hard_linked, is_locked, is_valid_id, is_valid_tmp_name, join_rel, links_unsupported, marks,
-    nearest_existing_parent_rel, of_the_disk, parent_rels, probe_rel, prune_empty_dirs, validate_journal_names,
+    in_the_way, io_err, is_begun, is_hard_linked, is_locked, is_valid_id, is_valid_tmp_name, join_rel, links_unsupported, mark_discarded,
+    marks, nearest_existing_parent_rel, of_the_disk, parent_rels, probe_rel, prune_empty_dirs, validate_journal_names,
 };
 pub(crate) use self::helpers::{is_in_the_way, is_leftover_journal_dir, is_unsafe_path, volume_ignores_case};
 pub(crate) use self::recover::UNREADABLE;
+pub(crate) use self::undo::undo_request;
 
 pub(crate) const TMP_PREFIX: &str = ".agentoffice-";
 pub(crate) const HARD_LINKS_UNSUPPORTED_MSG: &str = "这个文件夹所在的磁盘没法保证不盖掉你刚放进去的同名文件（个别网络盘、苹果电脑上的 exFAT 或 FAT32 U 盘会这样），所以没有写回，你的文件一个都没动。请把文件夹复制到电脑自带的硬盘上再试。";
@@ -167,6 +169,7 @@ pub(crate) struct TestHooks {
     pub fail_cleanup_stage: Option<PathErrHook>,
     pub fail_probe_remove: Option<PathErrHook>,
     pub fail_journal_write: Option<JournalWriteErrHook>,
+    pub crash_after_pre: bool,
 }
 
 pub(crate) struct Writer {
@@ -221,6 +224,7 @@ pub(crate) enum RefusalReason {
         dir: String,
         message: String,
     },
+    JournalIdExists,
     BadRequest(String),
 }
 
@@ -728,6 +732,17 @@ impl Writer {
     }
 
     pub(crate) fn apply(&self, journal_root: &Path, req: &Request) -> Result<Outcome, WritebackError> {
+        self.run(journal_root, req, false)
+    }
+
+    /// Runs the exact same Step 0 + Step 1 check as [`Writer::apply`] without writing, creating, or
+    /// removing anything in the user's folder; stages pre-images transiently under `journal_root`
+    /// and removes the staging directory before returning.
+    pub(crate) fn look_only(&self, journal_root: &Path, req: &Request) -> Result<Outcome, WritebackError> {
+        self.run(journal_root, req, true)
+    }
+
+    fn run(&self, journal_root: &Path, req: &Request, only_look: bool) -> Result<Outcome, WritebackError> {
         // Step 0: Pure validation (write nothing, create no journal directory).
         let (real_root, refusals) = self.validate_request(journal_root, req);
         if !refusals.is_empty() {
@@ -742,14 +757,20 @@ impl Writer {
         match create_own_dir(&jdir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let reason = RefusalReason::BadRequest("journal id already exists".into());
-                return Ok(Outcome::Refused(vec![Refusal { path: String::new(), reason }]));
+                return Ok(Outcome::Refused(vec![Refusal { path: String::new(), reason: RefusalReason::JournalIdExists }]));
             }
             Err(e) => return Err(io_err("create journal dir", e)),
         }
-        let by_rename = match self.probe_hard_links(&jdir, &real_root, req)? {
-            Ok(by_rename) => by_rename,
-            Err(refusal) => return Ok(Outcome::Refused(vec![refusal])),
+        let by_rename = if only_look {
+            if let Err(e) = mark_discarded(&jdir) {
+                return Err(self.fail_before_prepared(&jdir, None, "mark look journal discarded", e));
+            }
+            vec![false; req.changes.len()]
+        } else {
+            match self.probe_hard_links(&jdir, &real_root, req)? {
+                Ok(by_rename) => by_rename,
+                Err(refusal) => return Ok(Outcome::Refused(vec![refusal])),
+            }
         };
 
         // Step 1: Full comparison + capture pre-images (still do not touch user folder).
@@ -868,11 +889,15 @@ impl Writer {
                             return Err(self.fail_before_prepared(&jdir, replaced_run_dir.as_deref(), "capture pre-image", e).at(&ch.path));
                         }
                     };
+                    #[cfg(test)]
+                    if self.hooks.crash_after_pre {
+                        return Err(WritebackError::Journal("injected crash after pre".into()));
+                    }
                     if Some(actual_hash) != ch.old_hash {
                         conflicts.push(Conflict { path: ch.path.clone(), reason: ConflictReason::Changed });
                         continue;
                     }
-                    if ch.keep_replaced {
+                    if !only_look && ch.keep_replaced {
                         let base = req.replaced_dir.as_ref().expect("validated replaced_dir").join(&req.id);
                         if replaced_run_dir.is_none() {
                             match create_own_dir(&base) {
@@ -946,10 +971,12 @@ impl Writer {
         }
 
         if !unread.is_empty() {
-            let busy = Outcome::Busy { busy: self.all_in_the_way(req, &unread), not_restored: Vec::new() };
+            // `only_look` only reads user files: never call `all_in_the_way` / `not_free` / `contain::volume::hold`.
+            let busy = if only_look { unread } else { self.all_in_the_way(req, &unread) };
+            let busy = Outcome::Busy { busy, not_restored: Vec::new() };
             return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), busy);
         }
-        if !conflicts.is_empty() {
+        if only_look || !conflicts.is_empty() {
             return self.finish_clean_outcome_before_prepared(&jdir, replaced_run_dir.as_deref(), Outcome::Conflicts(conflicts));
         }
 
@@ -1168,7 +1195,7 @@ impl Writer {
             refusals.push(Refusal { path: String::new(), reason: RefusalReason::BadRequest("invalid id".into()) });
         } else {
             if journal_root.join(&req.id).exists() {
-                refusals.push(Refusal { path: String::new(), reason: RefusalReason::BadRequest("journal id already exists".into()) });
+                refusals.push(Refusal { path: String::new(), reason: RefusalReason::JournalIdExists });
             }
             if let Some(ref rdir) = req.replaced_dir
                 && rdir.join(&req.id).exists()
@@ -1397,87 +1424,4 @@ pub(crate) fn half_written(journal: &Journal) -> Vec<String> {
     let ops = journal.ops.iter().enumerate();
     let half = ops.filter(|(k, op)| is_begun(&journal.ops, *k) && !matches!(op.status, OpStatus::RolledBack | OpStatus::Kept));
     half.map(|(_, op)| op.path.clone()).collect()
-}
-
-/// Build the reverse `Request` for a finished write-back (`Applied`, or `Recovered` with outcome `"forward"`).
-pub(crate) fn undo_request(record_dir: &Path, new_id: &str) -> Result<Request, WritebackError> {
-    let journal = journal::read(record_dir).map_err(|e| WritebackError::Journal(format!("read journal: {e}")))?;
-    if !validate_journal_names(&journal) {
-        return Err(WritebackError::Journal("invalid registered names in journal".into()));
-    }
-    let can_undo = journal.state == JournalState::Applied
-        || (journal.state == JournalState::Recovered && journal.outcome.as_deref() == Some("forward"));
-    if !can_undo {
-        return Err(WritebackError::Journal(format!("journal state {:?} cannot be undone", journal.state)));
-    }
-
-    let mut changes = Vec::with_capacity(journal.ops.len());
-    let mut new_dirs = BTreeSet::new();
-    let mut allow_sensitive = BTreeSet::new();
-
-    for op in &journal.ops {
-        if workspace_files::is_sensitive(&op.path) {
-            allow_sensitive.insert(op.path.clone());
-        }
-        let back = |from: Option<u32>| op.traits.before.map(|to| Back { to, from });
-        let change = match op.kind {
-            OpKind::Add => Change {
-                path: op.path.clone(),
-                kind: OpKind::Delete,
-                old_hash: op.new_hash.clone(),
-                new_hash: None,
-                old_mode: op.new_mode,
-                new_mode: None,
-                new_source: None,
-                keep_replaced: false,
-                traits: Traits::default(),
-            },
-            OpKind::Delete => {
-                for pr in parent_rels(op.place()) {
-                    new_dirs.insert(pr);
-                }
-                let pre = op.pre.as_ref().ok_or_else(|| WritebackError::Journal("missing pre image for Delete".into()))?;
-                Change {
-                    path: op.path.clone(),
-                    kind: OpKind::Add,
-                    old_hash: None,
-                    new_hash: op.old_hash.clone(),
-                    old_mode: None,
-                    new_mode: op.old_mode,
-                    new_source: Some(record_dir.join(pre)),
-                    keep_replaced: false,
-                    traits: Traits { spelled: op.traits.spelled.clone(), back: back(None), ..Traits::default() },
-                }
-            }
-            OpKind::Modify => {
-                let pre = op.pre.as_ref().ok_or_else(|| WritebackError::Journal("missing pre image for Modify".into()))?;
-                Change {
-                    path: op.path.clone(),
-                    kind: OpKind::Modify,
-                    old_hash: op.new_hash.clone(),
-                    new_hash: op.old_hash.clone(),
-                    old_mode: op.new_mode,
-                    new_mode: op.old_mode,
-                    new_source: Some(record_dir.join(pre)),
-                    keep_replaced: false,
-                    traits: Traits { back: back(op.traits.after), ..Traits::default() },
-                }
-            }
-            OpKind::Chmod => Change {
-                path: op.path.clone(),
-                kind: OpKind::Chmod,
-                old_hash: op.new_hash.clone(),
-                new_hash: op.old_hash.clone(),
-                old_mode: op.new_mode,
-                new_mode: op.old_mode,
-                new_source: None,
-                keep_replaced: false,
-                traits: Traits { back: back(op.traits.after), ..Traits::default() },
-            },
-        };
-        changes.push(change);
-    }
-
-    let prune_dirs: Vec<String> = journal.created_dirs.iter().rev().cloned().collect();
-    Ok(Request { id: new_id.to_string(), root: journal.root, changes, new_dirs, allow_sensitive, replaced_dir: None, prune_dirs })
 }

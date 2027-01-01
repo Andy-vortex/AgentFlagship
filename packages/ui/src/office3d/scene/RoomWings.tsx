@@ -4,6 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD_NAME_FALLBACK } from '../../components/world/worldName.ts';
 import { useWorldDisplayName } from '../../world/hooks.ts';
 import { fitNameplate, type RoomDressing } from '../logic/roomDressing.ts';
@@ -56,7 +57,18 @@ function Nameplate({ spec }: { spec: NonNullable<RoomDressing['nameplate']> }) {
     t.colorSpace = THREE.SRGBColorSpace;
     return { canvas: c, texture: t, material: pictureMaterial(t, 0.9) };
   }, []);
-  const geometry = useMemo(() => whiteCorners(new THREE.PlaneGeometry(spec.width, spec.height)), [spec.width, spec.height]);
+  // Front and back faces of the standing nameplate share one merged geometry and one draw call (PQ1).
+  const geometry = useMemo(() => {
+    const front = whiteCorners(new THREE.PlaneGeometry(spec.width, spec.height));
+    const back = whiteCorners(new THREE.PlaneGeometry(spec.width, spec.height));
+    back.rotateY(Math.PI);
+    back.translate(0, 0, -NAMEPLATE_BACK);
+    const merged = mergeGeometries([front, back], false);
+    front.dispose();
+    back.dispose();
+    if (!merged) throw new Error('nameplate planes do not merge');
+    return merged;
+  }, [spec.width, spec.height]);
   useEffect(() => () => {
     texture.dispose();
     material.dispose();
@@ -67,31 +79,23 @@ function Nameplate({ spec }: { spec: NonNullable<RoomDressing['nameplate']> }) {
     if (ctx) drawNameplate(ctx, canvas.width, canvas.height, name, texture);
     invalidate();
   }, [canvas, texture, name, invalidate]);
-  const r = spec.rotationY;
   return (
-    <>
-      <OneThing
-        position={[spec.x, spec.y, spec.z]}
-        rotation={[0, r, 0]}
-        geometry={geometry}
-        material={material}
-      />
-      <OneThing
-        position={[spec.x - NAMEPLATE_BACK * Math.sin(r), spec.y, spec.z - NAMEPLATE_BACK * Math.cos(r)]}
-        rotation={[0, r + Math.PI, 0]}
-        geometry={geometry}
-        material={material}
-      />
-    </>
+    <OneThing
+      position={[spec.x, spec.y, spec.z]}
+      rotation={[0, spec.rotationY, 0]}
+      geometry={geometry}
+      material={material}
+    />
   );
 }
 
-/** Opaque wing furniture/surfaces, translucent partition glass, and lobby nameplate (inside shellRef). */
-export function RoomWingsShell({ dressing }: { dressing: RoomDressing }) {
+/** Opaque wing furniture/surfaces (unless merged into RoomShell), translucent partition glass, and lobby nameplate (inside shellRef). */
+export function RoomWingsShell({ dressing, skipSolid = false }: { dressing: RoomDressing; skipSolid?: boolean }) {
   const solid = useMemo(() => {
+    if (skipSolid) return null;
     const parts = wingSolidParts(dressing);
     return parts.length > 0 ? partsBatch(parts, 1) : null;
-  }, [dressing]);
+  }, [dressing, skipSolid]);
   const glass = useMemo(() => {
     const parts = wingGlassParts(dressing);
     if (parts.length === 0) return null;

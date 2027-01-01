@@ -114,7 +114,7 @@ pub async fn compact_session(state: &Shared, session_id: &str, force: bool, unat
         .collect::<Vec<_>>()
         .join("\n\n");
         let workspace = str_of(&session, "workspacePath");
-        let refined = match crate::local::work::reading_folder(state, &workspace).await {
+        let refined = match crate::local::work::reading_folder_as(state, &workspace, crate::local::work::ReaderKind::Compact).await {
             Ok((folder, _kept)) => {
                 fast_inference(state, session_id, &folder, &supervisor, (CHECKPOINT_SYSTEM_PROMPT, &user), unattended).await
             }
@@ -169,6 +169,9 @@ pub async fn fast_inference(
         return None;
     }
     let executable = supervisor["executablePath"].as_str().filter(|p| !p.is_empty())?;
+    let _reading = crate::local::work::reading_mirror_in(state, std::path::Path::new(workspace), crate::local::work::ReaderKind::Compact)
+        .await
+        .ok()?;
     let id = str_of(&supervisor, "id");
     let prompt = format!("{system}\n\n{user}");
     let mcp = memory::supervisor_mcp_config(state);
@@ -178,8 +181,6 @@ pub async fn fast_inference(
     let limit = Duration::from_secs(super::budget::Limits::from_json(&policy["planningTimeoutSeconds"]).low);
     // `effectiveModel` of the planner CLI: the supervisor's quota model, else its configured one.
     let model = supervisor["quota"]["modelId"].as_str().or_else(|| supervisor["modelId"].as_str()).map(str::to_string);
-    let est_prompt = state.quotas.record_prompt(&id, &prompt, model.as_deref());
-    agents_updated(state, supervisor_id).await;
     let mut live = Live::quiet(state, session_id);
     let out = run_cli(
         state,
@@ -190,7 +191,8 @@ pub async fn fast_inference(
         &CliUsage {
             cwd: workspace,
             limit,
-            est_prompt,
+            est_prompt: 0,
+            meter_prompt: Some((&prompt, supervisor_id)),
             model,
             prompt_chars: js_len(&prompt),
             // These arguments are the ordinary ones, which hold nobody to reading: with nobody there, a prompt that is

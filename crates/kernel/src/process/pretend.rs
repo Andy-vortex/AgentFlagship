@@ -85,14 +85,17 @@ pub(crate) fn ending(spec: &Spec) -> Option<Result<Arc<Finished>, SpawnError>> {
     let rule = rules.iter().find(|r| (r.when)(spec))?;
     rule.hits.fetch_add(1, Ordering::SeqCst);
     Some(match rule.end {
-        End::TimedOut => Ok(Arc::new(Finished { timed_out: true, ..Finished::default() })),
-        End::Stopped => Ok(Arc::new(Finished { stopped: true, ..Finished::default() })),
+        End::TimedOut => Ok(Arc::new(Finished { timed_out: true, tree_confirmed_empty: false, ..Finished::default() })),
+        End::Stopped => Ok(Arc::new(Finished { stopped: true, tree_confirmed_empty: false, ..Finished::default() })),
         End::NotFound => Err(SpawnError::Resolve(ResolveError::NotFound(spec.program.clone()))),
         End::Unreadable => Err(SpawnError::Resolve(ResolveError::Unreadable { name: spec.program.clone(), folder: "/shut".into() })),
         End::NotStarted => Err(SpawnError::Start(std::io::Error::other("refused"))),
-        End::Killed => Ok(Arc::new(Finished::default())),
-        End::Exited(code) => {
-            Ok(Arc::new(Finished { code: Some(code), stderr: "fatal: simulated git error".into(), ..Finished::default() }))
-        }
+        End::Killed => Ok(Arc::new(Finished { tree_confirmed_empty: false, ..Finished::default() })),
+        End::Exited(code) => Ok(Arc::new(Finished {
+            code: Some(code),
+            stderr: "fatal: simulated git error".into(),
+            tree_confirmed_empty: false,
+            ..Finished::default()
+        })),
     })
 }

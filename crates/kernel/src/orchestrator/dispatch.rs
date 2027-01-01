@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
 
@@ -14,11 +14,9 @@ use super::complexity::Level;
 use super::git_run::{GitError, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::lineup::{self, Crew, Positions};
-use super::managed::{
-    Run, RunCtl, RunRef, TaskState, attempt_limit, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread,
-};
+use super::managed::{Run, RunCtl, RunRef, TaskState, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread};
 use super::planner::find_agent;
-use super::{runs, stopping, take_back, worker};
+use super::{position_limits, runs, stopping, take_back, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
 use crate::org::supervise::{self, Needed};
@@ -76,8 +74,95 @@ fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
 /// A run cannot be gone on with while the end of it is still being put in order.
 const WRAPS_UP: &str = "这一轮还在收尾，请过一会儿再点一次";
 
+/// 409 when a direct dispatch under enforced positions could not begin its check-and-save transaction.
+pub const NOT_CHECKED_CODE: &str = "DISPATCH_NOT_CHECKED";
+/// 409 when a direct dispatch under enforced positions could not save or commit its initial record.
+pub const NOT_SAVED_CODE: &str = "DISPATCH_NOT_SAVED";
+
+/// Structured outcome when a direct dispatch (the user's own `@` or MCP) is refused or fails
+/// inside the SQLite transaction that writes the run's first `PREPARING` record.
+pub enum DispatchError {
+    Refused(crate::error::ApiError),
+    TxFailed(crate::error::ApiError),
+    Other(String),
+}
+
+impl DispatchError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Refused(e) | Self::TxFailed(e) => e.message,
+            Self::Other(s) => s,
+        }
+    }
+}
+
+enum TxStage {
+    Begin { busy: bool },
+    ShuttingDown,
+    Save,
+    Commit,
+}
+
+enum TxOutcome {
+    Saved,
+    UnenforcedWriteFailed(crate::error::ApiError),
+    Refused(crate::error::ApiError),
+    TxFailed(TxStage, String),
+}
+
+fn is_busy_sqlite(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(error.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked | FileLockingProtocolFailed))
+}
+
+fn tx_failed_error(stage: TxStage, run_id: &str, detail: &str) -> crate::error::ApiError {
+    let (step, message, code) = match stage {
+        TxStage::Begin { busy: true } => {
+            ("直接派工未能开启核对与保存事务", "数据库正忙，没能核对职位并开始这次派工，没有派工，请过一会儿再试一次。", NOT_CHECKED_CODE)
+        }
+        TxStage::Begin { busy: false } => (
+            "直接派工未能开启核对与保存事务",
+            "数据库暂时无法写入，没能核对职位并开始这次派工，没有派工，请稍后再试一次。",
+            NOT_CHECKED_CODE,
+        ),
+        TxStage::ShuttingDown => {
+            ("直接派工因程序正在关闭未能开启核对与保存事务", "程序正在关闭，没能核对职位并开始这次派工，没有派工。", NOT_CHECKED_CODE)
+        }
+        TxStage::Save => ("直接派工未能保存初始记录", "没能保存这次派工记录，没有派工，可以再试一次。", NOT_SAVED_CODE),
+        TxStage::Commit => ("直接派工未能提交初始记录", "派工记录没能提交成功，没有派工，可以再试一次。", NOT_SAVED_CODE),
+    };
+    logging::error("RUN", step, json!({"runId": run_id, "error": detail}));
+    crate::error::ApiError::conflict(message, Some(code))
+}
+
+impl From<String> for DispatchError {
+    fn from(s: String) -> Self {
+        Self::Other(s)
+    }
+}
+
+impl From<&str> for DispatchError {
+    fn from(s: &str) -> Self {
+        Self::Other(s.into())
+    }
+}
+
 /// `dispatchProposedTasks`: creates the run's threads and candidate, then schedules them.
-pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, mut opts: DispatchOptions) -> Result<(), String> {
+pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, opts: DispatchOptions) -> Result<(), String> {
+    // In a `Box`, as in `mention.rs`: inside of its callers' futures this one overflows the stack of a thread (debug build).
+    Box::pin(dispatch_direct(state, session_id, tasks, goal, opts)).await.map_err(DispatchError::into_message)
+}
+
+/// Same as [`dispatch`], preserving a structured [`crate::error::ApiError`] when an unapproved
+/// direct dispatch (the user's own `@` or MCP) is refused inside its initial `PREPARING`
+/// transaction.
+pub async fn dispatch_direct(
+    state: &Shared,
+    session_id: &str,
+    tasks: &[Value],
+    goal: &str,
+    mut opts: DispatchOptions,
+) -> Result<(), DispatchError> {
     let _turn = match opts.turn.take() {
         Some(turn) => turn,
         None => take_back::alone(state, &opts.run_id).await,
@@ -108,23 +193,41 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     let snapshot = snapshot.unwrap_or(Value::Null);
     // The project stays held until this returns: by then its run is registered and marked, so nobody
     // moves the baseline in between. An approved run brings the hold its baseline was synced under. A
-    // run nobody approved (a direct mention, the MCP tool) is synced here; a resumed one is not.
-    let held = match (&local, opts.hold.take()) {
-        (None, _) => None,
-        (Some(_), Some(hold)) => Some(hold),
+    // run nobody approved (a direct mention, the MCP tool) is synced here when nobody reads the copy,
+    // or dispatched on the copy as it is with a truthful notice; a resumed one is not synced.
+    let (held, skip_sync) = match (&local, opts.hold.take()) {
+        (None, _) => (None, None),
+        (Some(_), Some(hold)) => (Some(hold), None),
         (Some(_), None) if opts.recovery.is_none() && !snapshot.is_null() => {
             return Err("批准之后没有继续占住这个文件夹，没有派工。请重新规划。".into());
         }
-        (Some(_), None) => work::hold(state, &workspace_key).await?,
+        (Some(_), None) if opts.recovery.is_none() && snapshot.is_null() => match work::hold_or_keep(state, &workspace_key).await {
+            Ok(Some((hold, skip))) => (Some(hold), skip),
+            Ok(None) => (None, None),
+            // A stop ended the wait for the folder: it came before this start just as one before the registration does.
+            Err(why) if why == stopping::NOT_STARTED => return Err(Box::pin(overtaken(state, session_id, &mut opts)).await),
+            Err(why) => return Err(why.into()),
+        },
+        (Some(_), None) => (work::hold(state, &workspace_key).await?, None),
     };
     if held.is_some() && registry.run(&opts.run_id).is_some() {
         return Ok(()); // started by another call while this one waited
     }
-    if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
-        let synced = hold.sync(state).await;
-        super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
-        synced?;
-    }
+    let skip_sync_note = if let Some((readers, note)) = skip_sync {
+        if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
+            hold.check_kept(state, &readers).await?;
+        }
+        Some(note)
+    } else {
+        if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
+            let synced = hold.sync(state).await;
+            super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
+            synced?;
+        }
+        None
+    };
+    #[cfg(test)]
+    work::test_hooks::reach_dispatch(&opts.run_id, work::test_hooks::DispatchAt::Checked).await;
     let mark = match &local {
         Some(project) => Some(work::mark(state, project, &opts.run_id).await?),
         None => None,
@@ -225,16 +328,115 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         if registry.run(&opts.run_id).is_some() {
             return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
         }
-        if opts.caller == stopping::Caller::Background {
-            stopping::tell_run_not_started(state, session_id, &opts.run_id, opts.notice.take()).await;
-            return Err(stopping::NOT_STARTED.into());
-        }
-        return Err(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await);
+        return Err(Box::pin(overtaken(state, session_id, &mut opts)).await);
     };
+    #[cfg(test)]
+    work::test_hooks::reach_dispatch(&opts.run_id, work::test_hooks::DispatchAt::Registered).await;
     let mut run = run_ref.lock().await;
     let recovering = opts.recovery.is_some();
     if !recovering {
-        persist_logged(state, &run, "PREPARING").await;
+        if snapshot.is_null()
+            && effective::is_applied()
+            && let Some(way) = opts.way
+            && way.is_direct()
+        {
+            #[cfg(test)]
+            super::mention::test_hook::fire(state, &format!("dispatch_before_first_write:{session_id}")).await;
+            // Read before the transaction (`start_facts`), so it may be stale: the position limit can be
+            // switched on between that read and this save, which is why the transaction checks again.
+            // It never decides whether the check is tried, only which words an outer `Err` gets below.
+            let might_be_enforced = run.evidence.contains_key(effective::RUN_KEY);
+            let (st, sup, id, snap, tasks_tx, locks_tx) = (
+                state.clone(),
+                supervisor.clone(),
+                run.run_id.clone(),
+                run.snapshot("PREPARING", None),
+                sorted.clone(),
+                opts.locked.clone(),
+            );
+            #[cfg(test)]
+            let sid_tx = session_id.to_string();
+            let outcome = state
+                .db
+                .call(move |conn: &mut Connection| {
+                    let begin_err = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                        Ok(tx) => {
+                            let mut enforced = false;
+                            for task in &tasks_tx {
+                                let tid = task["id"].as_str().unwrap_or_default();
+                                let member =
+                                    locks_tx.get(tid).and_then(Value::as_str).or_else(|| task["agentId"].as_str()).unwrap_or_default();
+                                match super::given::check_enforced(&st, &tx, &sup, member, task, way) {
+                                    Ok(in_force) => enforced |= in_force,
+                                    Err(refused) => return Ok(TxOutcome::Refused(refused)),
+                                }
+                            }
+                            #[cfg(test)]
+                            super::mention::test_hook::fire_sync(&format!("dispatch_before_save_run:{sid_tx}"));
+                            if let Err(err) = runs::save_run(&tx, &id, &snap) {
+                                return Ok(if enforced {
+                                    TxOutcome::TxFailed(TxStage::Save, err.message)
+                                } else {
+                                    TxOutcome::UnenforcedWriteFailed(err)
+                                });
+                            }
+                            if let Err(err) = tx.commit() {
+                                return Ok(if enforced {
+                                    TxOutcome::TxFailed(TxStage::Commit, err.to_string())
+                                } else {
+                                    TxOutcome::UnenforcedWriteFailed(err.into())
+                                });
+                            }
+                            return Ok(TxOutcome::Saved);
+                        }
+                        Err(begin_err) => begin_err,
+                    };
+                    match effective::Applied::now(conn) {
+                        Ok(org) if !org.in_force() => Ok(TxOutcome::UnenforcedWriteFailed(begin_err.into())),
+                        Ok(_) => Ok(TxOutcome::TxFailed(TxStage::Begin { busy: is_busy_sqlite(&begin_err) }, begin_err.to_string())),
+                        Err(org_err) => Ok(TxOutcome::Refused(org_err)),
+                    }
+                })
+                .await;
+            match outcome {
+                Ok(TxOutcome::Saved) => {}
+                Ok(TxOutcome::UnenforcedWriteFailed(err)) => {
+                    if !super::exit_confirm::is_shutdown_abandoned(state) {
+                        logging::error("REVIEW", "状态写入失败", json!({"error": err.message}));
+                    }
+                }
+                Ok(TxOutcome::Refused(refused)) => {
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    return Err(DispatchError::Refused(refused));
+                }
+                Ok(TxOutcome::TxFailed(stage, detail)) => {
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, &detail)));
+                }
+                // The database thread is gone, so nothing after this can be created or saved: choosing
+                // the words from the earlier (possibly stale) read is safe here and only here. After a
+                // shutdown abandon this matches baseline `persist_logged` (no log, then 保存任务时出错).
+                Err(unavailable) if !might_be_enforced => {
+                    if !super::exit_confirm::is_shutdown_abandoned(state) {
+                        logging::error("REVIEW", "状态写入失败", json!({"error": unavailable.message}));
+                    }
+                }
+                Err(unavailable) => {
+                    ctl.reported();
+                    registry.remove(&opts.run_id);
+                    let stage = if state.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(state) {
+                        TxStage::ShuttingDown
+                    } else {
+                        TxStage::Begin { busy: false }
+                    };
+                    return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, unavailable.log_detail())));
+                }
+            }
+        } else {
+            persist_logged(state, &run, "PREPARING").await;
+        }
     }
     let agents = state.agents(Some(supervisor.clone())).await.unwrap_or_default();
     let rows = opts.recovery.as_ref().map(|(_, rows)| rows.clone()).unwrap_or_default();
@@ -268,6 +470,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             let tx_input = input.clone();
             let tid_task = id.clone();
             let run_id = run_view.run_id.clone();
+            let limits = json!({position_limits::KEY: snapshot[position_limits::KEY]});
             state
                 .db
                 .call(move |conn: &mut Connection| {
@@ -283,8 +486,10 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                             runs::update_thread(&tx, p["id"].as_str().unwrap_or_default(), &pending)?.unwrap_or(p)
                         }
                         prior => {
+                            let saved = prior.as_ref().and_then(|p| p["maxAttempts"].as_i64());
+                            let limit = position_limits::renewed(&limits, &tid_task, saved);
                             let mut i = tx_input;
-                            i["maxAttempts"] = json!(attempt_limit(prior.as_ref().and_then(|p| p["maxAttempts"].as_i64())));
+                            i["maxAttempts"] = json!(limit);
                             runs::create_thread(&tx, &i)?
                         }
                     };
@@ -322,7 +527,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
                 }
                 ctl.reported();
                 registry.remove(&opts.run_id);
-                return Err(e.told_of("保存任务"));
+                return Err(DispatchError::Other(e.told_of("保存任务")));
             }
         };
         effective::leave_to_record(&mut run.evidence);
@@ -391,6 +596,18 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             run.workspace = integration.workspace.to_string_lossy().into_owned();
             run.integration = Some(integration);
             persist_logged(state, &run, "RUNNING").await;
+            // Only now is it so, and before any member says a word. A run that was stopped by now gives nobody anything.
+            if let Some(note) = skip_sync_note.filter(|_| !run.stops.stopped()) {
+                let sid = session_id.to_string();
+                match state
+                    .db
+                    .call(move |conn| super::store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &note))
+                    .await
+                {
+                    Ok(message) => emit(state, "MESSAGE_ADDED", "message", message),
+                    Err(error) => logging::warn("LOCAL", "没能在会话里说明派工时没有先刷新副本", json!({ "error": error.message })),
+                }
+            }
             drop(run);
             #[cfg(test)]
             state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Begun).await;
@@ -412,7 +629,7 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
             if goes_back {
                 ctl.reported();
                 registry.remove(&opts.run_id);
-                return Err(err);
+                return Err(DispatchError::Other(err));
             }
             drop(run);
             let state = state.clone();
@@ -445,6 +662,16 @@ fn refused(e: &GitError) -> String {
         GitError::NoStart(why) => format!("未启动：{why}"),
         e => not_isolated(&e.to_string()),
     }
+}
+
+/// A stop came before this start was registered. Whoever waits for the answer shows it; when nobody does, the
+/// conversation is told. Called in a `Box`: a dispatch is a large future already, and this is its rare end.
+async fn overtaken(state: &Shared, session_id: &str, opts: &mut DispatchOptions) -> DispatchError {
+    if opts.caller == stopping::Caller::Background {
+        stopping::tell_run_not_started(state, session_id, &opts.run_id, opts.notice.take()).await;
+        return stopping::NOT_STARTED.into();
+    }
+    not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await.into()
 }
 
 /// The session was stopped after this run was asked for and before it was registered: its record says
@@ -824,7 +1051,7 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             continue;
         }
         let model = pinned.told().to_string();
-        let spec = contract(&run, &task, &agent, &model, &base, &deps);
+        let spec = position_limits::tell(contract(&run, &task, &agent, &model, &base, &deps), &crew, &agent_id, &task);
         let display = agent["displayName"].as_str().unwrap_or_default().to_string();
         update_thread(
             state,
@@ -1098,5 +1325,42 @@ mod tests {
         let text = contract(&run, &task, &json!({"displayName": "Codex CLI"}), "m1", "abc", &[]);
         assert!(text.contains("只读，不修改文件"), "{text}");
         assert!(!text.contains("[交付前核对]"), "{text}");
+    }
+
+    #[test]
+    fn is_busy_sqlite_and_tx_failed_messages_match_error_codes() {
+        use rusqlite::{Error, ErrorCode, ffi};
+
+        const BUSY_MSG: &str = "数据库正忙，没能核对职位并开始这次派工，没有派工，请过一会儿再试一次。";
+        const NOT_WRITABLE_MSG: &str = "数据库暂时无法写入，没能核对职位并开始这次派工，没有派工，请稍后再试一次。";
+        const SHUTDOWN_MSG: &str = "程序正在关闭，没能核对职位并开始这次派工，没有派工。";
+
+        let sqlite_err = |code: ErrorCode| Error::SqliteFailure(ffi::Error { code, extended_code: 0 }, None);
+        let cases: &[(Error, bool, &str)] = &[
+            (sqlite_err(ErrorCode::DatabaseBusy), true, BUSY_MSG),
+            (sqlite_err(ErrorCode::DatabaseLocked), true, BUSY_MSG),
+            (sqlite_err(ErrorCode::FileLockingProtocolFailed), true, BUSY_MSG),
+            (sqlite_err(ErrorCode::OutOfMemory), false, NOT_WRITABLE_MSG),
+            (sqlite_err(ErrorCode::OperationInterrupted), false, NOT_WRITABLE_MSG),
+            (sqlite_err(ErrorCode::DiskFull), false, NOT_WRITABLE_MSG),
+            (sqlite_err(ErrorCode::ReadOnly), false, NOT_WRITABLE_MSG),
+            (sqlite_err(ErrorCode::DatabaseCorrupt), false, NOT_WRITABLE_MSG),
+            (sqlite_err(ErrorCode::SystemIoFailure), false, NOT_WRITABLE_MSG),
+            (Error::QueryReturnedNoRows, false, NOT_WRITABLE_MSG),
+        ];
+        for (err, expect_busy, expect_msg) in cases {
+            let busy = is_busy_sqlite(err);
+            assert_eq!(busy, *expect_busy, "error={err:?}");
+            let api = tx_failed_error(TxStage::Begin { busy }, "run_test", "detail");
+            assert_eq!(api.status, axum::http::StatusCode::CONFLICT);
+            assert_eq!(api.code, Some(NOT_CHECKED_CODE));
+            assert_eq!(api.message, *expect_msg, "error={err:?}");
+        }
+
+        let shutting = tx_failed_error(TxStage::ShuttingDown, "run_test", "database thread is not running");
+        assert_eq!(shutting.status, axum::http::StatusCode::CONFLICT);
+        assert_eq!(shutting.code, Some(NOT_CHECKED_CODE));
+        assert_eq!(shutting.message, SHUTDOWN_MSG);
+        assert!(!shutting.message.contains("再试"), "shutdown message must not ask user to retry");
     }
 }

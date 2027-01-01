@@ -190,6 +190,23 @@ async fn run(state: &Shared, tool: &str, args: &Value, session: &str, workspace:
     }
 }
 
+fn format_refusal(mut refused: ApiError) -> ApiError {
+    if let Some(code) = refused.code {
+        refused.message.push_str(&format!("（{code}）"));
+    }
+    refused
+}
+
+/// Checks position limits for MCP `dispatch_worker`. A tool's answer has no place for a code, so
+/// the text carries it in parentheses.
+async fn check_given(state: &Shared, sup: &str, member: &str, task: &Value, way: Way) -> ApiResult<()> {
+    let (st, sup, member, asked_for) = (state.clone(), sup.to_string(), member.to_string(), task.clone());
+    if let Err(refused) = state.db.call(move |conn| given::check(&st, conn, &sup, &member, &asked_for, way)).await {
+        return Err(format_refusal(refused));
+    }
+    Ok(())
+}
+
 /// `dispatchWorker` of ops-receipts.ts: one task, locked to the member named, dispatched as a run
 /// of its own that never publishes by itself (`allowAutoPublish: false`). The run is the
 /// orchestrator's ordinary one, in this process as in the TypeScript kernel's MCP process, so it
@@ -218,16 +235,14 @@ pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str)
         "targetFiles": args["target_files"].as_array().cloned().unwrap_or_default(),
     });
     let way = Way::Mcp;
-    // A tool's answer has no place for a code, so the text carries it.
-    let (st, sup) = (state.clone(), found["supervisorAgentId"].as_str().unwrap_or("claude").to_string());
-    let (member, asked_for) = (agent.to_string(), task.clone());
-    if let Err(mut refused) = state.db.call(move |conn| given::check(&st, conn, &sup, &member, &asked_for, way)).await {
-        if let Some(code) = refused.code {
-            refused.message.push_str(&format!("（{code}）"));
-        }
-        return Err(refused);
-    }
+    let sup = found["supervisorAgentId"].as_str().unwrap_or("claude").to_string();
+    check_given(state, &sup, agent, &task, way).await?;
+    #[cfg(test)]
+    crate::orchestrator::mention::test_hook::fire(state, &format!("mcp:{session}")).await;
     crate::git_version::need(&state.data_dir).await.map_err(|why| ApiError::conflict(why, None))?;
+    // Re-check immediately before dispatch so late narrowing, member removal, lost position or
+    // unreadable org returns the exact same refusal and never creates a run or answers `ok: true`.
+    check_given(state, &sup, agent, &task, way).await?;
     let mut locked = Map::new();
     locked.insert("task_1".into(), json!(agent));
     let run_id = format!("run_{}", util::uuid_prefix(36));
@@ -240,7 +255,11 @@ pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str)
         ..Default::default()
     };
     let task = [task];
-    stopping::on_behalf(asked, dispatch::dispatch(state, session, &task, title, opts)).await.map_err(|e| ApiError::conflict(e, None))?;
+    stopping::on_behalf(asked, dispatch::dispatch_direct(state, session, &task, title, opts)).await.map_err(|e| match e {
+        dispatch::DispatchError::Refused(refused) => format_refusal(refused),
+        dispatch::DispatchError::TxFailed(failed) => format_refusal(failed),
+        dispatch::DispatchError::Other(why) => ApiError::conflict(why, None),
+    })?;
     let thread_id = state.orchestrator.registry().run(&run_id).and_then(|(_, ctl)| ctl.thread_ids().into_iter().next());
     let thread = match thread_id {
         Some(id) => state.db.call(move |conn| runs::get_thread(conn, &id)).await?,

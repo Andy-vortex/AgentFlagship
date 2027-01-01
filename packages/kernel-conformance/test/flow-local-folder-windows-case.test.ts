@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import { kernelLogTail, waitForDelivery } from '../src/flow.js';
 import { traced } from '../src/steps.js';
 import { openForWork, type Work } from './local.js';
-import { bytes, click, deliverWhile, memberIn, told, tree, tried, undo } from './local-platform.js';
+import { bytes, click, conflictContent, deliverWhile, memberIn, told, tree, tried, undo } from './local-platform.js';
 
 // Local folder projects on Windows (design ext-local-folder.md 4.7): names that differ only in case, which the disk
 // takes for one. What is asserted is the user's folder, name for name and byte for byte.
@@ -30,7 +30,9 @@ describe('local folder projects on Windows: names that differ only in case', { s
     assert.match(receipt.writeBack.message, /src\/a\.txt/iu);
     const mine = { ...first, 'src/A.TXT': bytes('用户的\n') };
     assert.deepEqual(tree(p.folder), mine);
-    assert.equal((await click(p, run, 'overwrite')).status, 200);
+    const viewed = await conflictContent(p, run, 'src/a.txt');
+    assert.equal(viewed.status, 200, JSON.stringify(viewed.body));
+    assert.equal((await click(p, run, 'overwrite', [{ path: 'src/a.txt', choice: 'useMember', seen: viewed.body.seen }])).status, 200);
     const done = await waitForDelivery(p.kernel, p.sessionId, run, ['MERGED']);
     const now = tree(p.folder);
     const same = Object.keys(now).filter(name => name.toLowerCase() === 'src/a.txt');

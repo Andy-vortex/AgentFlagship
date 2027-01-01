@@ -158,6 +158,16 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   WRITEBACK_FILE_BUSY: { reason: '文件正被其他程序打开，没有写回', withServer: true, hint: '关掉占用文件的程序，再点「写回文件夹」。' },
   WRITEBACK_FAILED: { reason: '写回没有完成', withServer: true, hint: '看过恢复卡片里的说明，再试一次。' },
   WRITEBACK_UNDO_FAILED: { reason: '没有撤销', withServer: true, hint: REFRESH },
+  OVERWRITE_SELECTION_REQUIRED: { reason: '需要先逐个查看并表态冲突文件再确认', hint: '刷新后逐个查看冲突文件并表态，再确认。' },
+  OVERWRITE_SELECTION_INVALID: { reason: '这次冲突表态的内容无效', hint: '重新查看冲突文件并表态后再提交。' },
+  OVERWRITE_SELECTION_MISMATCH: { reason: '冲突名单已变化或还没表态完', hint: '重新查看冲突列表后再提交。' },
+  OVERWRITE_NOT_ALLOWED_FOR_FILE: { reason: '有文件不能直接改用成员的版本', withServer: true, hint: '可以改选「留我的」，或处理好后再试。' },
+  OVERWRITE_SEEN_STALE: { whole: true, hint: '重新查看列出的文件后再决定；如果是暂时读不了，处理好后再试。' },
+  INVALID_CONFLICT_CONTENT_REQUEST: { reason: '查看冲突内容的请求无效', hint: REFRESH },
+  RUN_NOT_FOUND: { reason: '找不到这一轮任务记录', hint: REFRESH },
+  WRITEBACK_NOT_IN_CONFLICT: { reason: '这一轮当前没有等待处理的写回冲突', hint: REFRESH },
+  CONFLICT_FILE_NOT_FOUND: { reason: '这个路径不在当前的冲突名单里', hint: REFRESH },
+  CONFLICT_CONTENT_UNAVAILABLE: { reason: '暂时没法读取冲突文件内容', withServer: true, hint: REFRESH },
   LOCAL_FOLDER_IS_GIT: { reason: '这个文件夹在一个 Git 仓库里', hint: '关掉这个窗口再打开它一次，会按 Git 项目处理。' },
   GIT_MISSING: { reason: '没有可用的 Git', withServer: true, hint: '安装或更新 Git 后再试。' },
   // Not known to be missing: the kernel's sentence says what happened and that nothing started.
@@ -221,6 +231,9 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   SUPERVISOR_NOT_PERMITTED: { reason: '这位成员的职位不允许当主控', withServer: true, hint: '换一位主控，或到“设置 → 团队 → 组织架构”里改。' },
   ORG_NO_WORKERS: { reason: '没有可以接活的成员', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给成员换职位或汇报关系。' },
   ORG_ASSIGNMENT_REFUSED: { reason: '有任务不能派给选定的成员', withServer: true, hint: '换一位成员，或到“设置 → 团队 → 组织架构”里改。' },
+  MEMBER_UNAVAILABLE: { reason: '这位成员已不在当前团队中', withServer: true, hint: '换一位成员，或到“设置 → 团队”里查看和管理团队成员。' },
+  DISPATCH_NOT_CHECKED: { hint: '数据库可能正忙，过一会儿再试。' },
+  DISPATCH_NOT_SAVED: { hint: '这次没有派工，稍后再试一次。' },
 
   // Scheduled tasks (packages/shared/src/schedule.ts SCHEDULE_ERROR_CODES).
   INVALID_SCHEDULE: { reason: '定时任务里有内容不符合要求', withServer: true, hint: '改好标出来的那一项再保存。' },
@@ -453,6 +466,11 @@ export function explainAny(err: unknown): Explained {
 export function asksAgain(err: unknown): { headline: string; why: string } | undefined {
   if (!(err instanceof KernelError) || (err.code !== 'SHOWN_CHANGED' && err.code !== 'SHOWN_MISSING')) return undefined;
   return { headline: ERROR_COPY[err.code].reason!, why: err.serverMessage ?? '' };
+}
+
+/** The headline when no answer came (`unsure`): nobody knows whether it was done, so it does not say 「失败」. */
+export function unansweredHeadline({ headline }: Pick<UiError, 'headline'>): string {
+  return headline.replace('失败：', '没有等到结果：');
 }
 
 export function describeFailure(action: ActionId, err: unknown): UiError {

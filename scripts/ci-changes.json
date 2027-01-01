@@ -11,7 +11,7 @@
       "crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml",
       "packages/kernel-conformance/**", "packages/shared/**", "docs/kernel-contract/**", "scripts/kernel-*",
       "packages/desktop/test/history-v1.2.0.sql",
-      "packages/ui/src/api/errors.ts", "packages/ui/src/components/RecoveryPanel.tsx", "packages/ui/test/fixtures/org-pay-cases.json"
+      "packages/ui/src/api/errors.ts", "packages/ui/src/components/RecoveryPanel.tsx", "packages/ui/src/components/ConflictDecide.tsx", "packages/ui/test/fixtures/org-pay-cases.json"
     ],
     "ui": [
       "packages/ui/**", "packages/shared/**",

@@ -7,11 +7,13 @@
 mod away;
 mod check;
 pub mod cleanup;
+pub mod conflict_view;
 pub mod drift;
 mod files;
 mod held;
 pub mod jobs;
 pub(crate) mod journal;
+pub(crate) mod killed_locks;
 mod leftovers;
 pub mod lock;
 pub mod lost;
@@ -44,6 +46,8 @@ pub(crate) mod writeback;
 mod deletion_tests;
 #[cfg(test)]
 pub(crate) mod evidence_tests;
+#[cfg(test)]
+mod killed_locks_tests;
 #[cfg(test)]
 mod removal_tests;
 #[cfg(test)]

@@ -91,3 +91,22 @@ async fn the_user_sees_what_is_left_over_and_decides() {
     assert_eq!(code(&w.send("DELETE", &format!("{LIST}/{ID}?seen=x"), Value::Null).await), (409, "LOCAL_PROJECT_IN_USE"));
     assert!(mirror.join("a.txt").exists());
 }
+
+#[tokio::test]
+async fn leftovers_delete_blocked_by_cli_shared_and_recovers() {
+    let w = world("leftovers-cli").await;
+    let mirror = copy(&w.data).await;
+    let refused = w.send("DELETE", &format!("{LIST}/{ID}"), Value::Null).await;
+    assert_eq!(code(&refused), (409, "LOCAL_PROJECT_UNMERGED"));
+    let digest = refused.1["check"]["digest"].as_str().unwrap().to_string();
+
+    let cli = crate::local::lock::cli_shared(&w.data, ID).unwrap();
+    let blocked = w.send("DELETE", &format!("{LIST}/{ID}?seen={digest}"), Value::Null).await;
+    assert_eq!(code(&blocked), (409, "LOCAL_PROJECT_IN_USE"));
+    assert!(blocked.1["error"].as_str().unwrap().contains("主控命令行正在读它"), "{}", blocked.1);
+    assert!(mirror.join("a.txt").exists());
+
+    drop(cli);
+    assert_eq!(w.send("DELETE", &format!("{LIST}/{ID}?seen={digest}"), Value::Null).await, (200, json!({ "ok": true })));
+    assert!(!w.data.join("local").join(ID).exists());
+}

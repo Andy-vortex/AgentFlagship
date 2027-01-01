@@ -91,8 +91,12 @@ describe('a delivery cut off by the usage limit of its account', () => {
       ((await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: session } })).body as Preview[]).find(p => p.runId === run);
     const messages = async (session: string): Promise<string[]> => ((await kernel.api<any>('GET /api/sessions/{id}', { params: { id: session } }))
       .body.session.messages as any[]).filter(m => m.type === 'EXECUTION_FEEDBACK').map(m => m.content);
-    const click = (session: string, seen: Preview, action: string) => kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: session, runId: seen.runId },
-      body: { action, revision: seen.revision, expectedSha: seen.expectedSha, idempotencyKey: action + seen.runId + seen.revision, ...seenOn(seen, action) } });
+    const click = (session: string, seen: Preview, action: string, decisions?: Array<{ path: string; choice: 'useMember' | 'keepMine'; seen?: string }>) =>
+      kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: session, runId: seen.runId },
+        body: {
+          action, revision: seen.revision, expectedSha: seen.expectedSha, idempotencyKey: action + seen.runId + seen.revision,
+          ...seenOn(seen, action), ...(decisions ? { decisions } : {}),
+        } });
     /** How often a member was started for `file`. */
     const starts = (file: string) => kernel.calls().filter(c => c.event === 'worker' && c.match === '任务标题: 写入 ' + file).length;
     const landed = (file: string) => existsSync(path.join(folder, file)) ? readFileSync(path.join(folder, file), 'utf8').replace('\r\n', '\n') : null;
@@ -114,7 +118,14 @@ describe('a delivery cut off by the usage limit of its account', () => {
       return seen;
     }
     async function letIn(session: string, seen: Preview, file: string, action = 'publish') {
-      const answer = await click(session, seen, action);
+      let decisions: Array<{ path: string; choice: 'useMember' | 'keepMine'; seen?: string }> | undefined;
+      if (action === 'overwrite') {
+        const viewed = await kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}/conflict-content',
+          { params: { id: session, runId: seen.runId }, body: { path: file } });
+        assert.equal(viewed.status, 200, JSON.stringify(viewed.body));
+        decisions = [{ path: file, choice: 'useMember', seen: viewed.body.seen }];
+      }
+      const answer = await click(session, seen, action, decisions);
       assert.equal(answer.status, 200, JSON.stringify(answer.body));
       await waitForDelivery(kernel, session, seen.runId, ['MERGED']);
       assert.equal(landed(file), 'half\n', 'the click lets it in');

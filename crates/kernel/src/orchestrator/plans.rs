@@ -698,3 +698,37 @@ pub(crate) fn plan_origin(conn: &Connection, card: &Value) -> Result<(String, Ve
         .unwrap_or_else(|| str_of(plan, "planMarkdown"));
     Ok((goal, attachments, origin.map(|m| str_of(&m, "id"))))
 }
+
+#[cfg(test)]
+pub(crate) async fn propose_for_test(state: &Shared, session_id: &str, origin_message_id: &str, tasks: Vec<Value>) -> StepResult<()> {
+    propose(
+        state,
+        Proposal {
+            session_id: session_id.into(),
+            supervisor: "claude".into(),
+            supervisor_name: "主控".into(),
+            planned: Planned {
+                draft: super::plan_json::Draft {
+                    plan_markdown: "免批准自动开始测试方案".into(),
+                    proposed_tasks: tasks,
+                    remaining_stages: None,
+                    graph_version: None,
+                },
+                info: json!({}),
+                diagnostics: vec![],
+            },
+            origin_message_id: origin_message_id.into(),
+            original_goal: "改说明".into(),
+            attachment_ids: vec![],
+            disable_prerequisites: true,
+            assessment: Assessment { level: Level::Low, mode: "auto".into(), score: 10, reasons: vec![] },
+            routes: Routing { policy: json!({}), supervisor_route: None, worker_preview: None },
+            existing_message_id: None,
+            require_approval: false,
+            attachments: vec![],
+            skill_name: None,
+            prerequisite_names: vec![],
+        },
+    )
+    .await
+}

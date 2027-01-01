@@ -712,7 +712,7 @@ paths:
       x-events:
         - "LOCAL_PROJECT_UPDATED"
         - "LOCAL_COPY_PROGRESS"
-      description: "Deletes the internal copy and the record. The user's folder is not touched. The first request never does: as for a copy no project uses, it is refused with what is in the copy, and only the digest of that, sent back as `seen`, deletes. A copy that did not get its name back from an earlier try is found under the one it has. Refused while anything in the copy cannot be read; the look can be stopped with POST /api/local-projects/{id}/cancel."
+      description: "Deletes the internal copy and the record. The user's folder is not touched. The first request never does: as for a copy no project uses, it is refused with what is in the copy, and only the digest of that, sent back as `seen`, deletes. A copy that did not get its name back from an earlier try is found under the one it has. Refused with LOCAL_PROJECT_IN_USE while anyone reads in the copy (planning, compacting, code indexing, or a supervisor CLI) in this process or another, or while anything in the copy cannot be read; the look can be stopped with POST /api/local-projects/{id}/cancel."
       parameters:
         - name: "id"
           in: "path"
@@ -778,7 +778,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "The user's own yes to the open question (ask) of this project; only the UI sends it, on the user's click, and no MCP tool does. It is for this project at this folder and the size the question told: the question is used up, later refreshes and syncs that find no more files and no more bytes do not ask, a folder that has grown past either asks again, and a folder past the limits is refused whatever was answered. While a plan, a dispatch or a run uses the copy it is refused with LOCAL_PROJECT_IN_USE and the question stays open."
+      description: "The user's own yes to the open question (ask) of this project; only the UI sends it, on the user's click, and no MCP tool does. It is for this project at this folder and the size the question told: the question is used up, later refreshes and syncs that find no more files and no more bytes do not ask, a folder that has grown past either asks again, and a folder past the limits is refused whatever was answered. While a plan, a dispatch, a run, or any reader (planning, compacting, code indexing, or a supervisor CLI) uses the copy it is refused with LOCAL_PROJECT_IN_USE and the question stays open."
       parameters:
         - name: "id"
           in: "path"
@@ -878,7 +878,7 @@ paths:
       x-source: "packages/shared/src/local-projects.ts"
       x-events:
         - "LOCAL_PROJECT_UPDATED"
-      description: "Reads the folder again and brings the copy up to date, or imports it when there is no copy yet. A large folder asks again only when it has more files or more bytes than the user agreed to. Refused with LOCAL_PROJECT_IN_USE while a plan, a dispatch or a run uses the copy, in this process or another one."
+      description: "Reads the folder again and brings the copy up to date, or imports it when there is no copy yet. A large folder asks again only when it has more files or more bytes than the user agreed to. Refused with LOCAL_PROJECT_IN_USE while a plan, a dispatch, a run, or any reader (planning, compacting, code indexing, or a supervisor CLI) uses the copy, in this process or another one."
       parameters:
         - name: "id"
           in: "path"
@@ -4557,7 +4557,10 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/ApiErrorResponse"
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "OVERWRITE_SELECTION_INVALID"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -4574,8 +4577,76 @@ paths:
                   - "WRITEBACK_CONFLICT"
                   - "WRITEBACK_FILE_BUSY"
                   - "WRITEBACK_FAILED"
+                  - "OVERWRITE_SELECTION_REQUIRED"
+                  - "OVERWRITE_SELECTION_MISMATCH"
+                  - "OVERWRITE_NOT_ALLOWED_FOR_FILE"
+                  - "OVERWRITE_SEEN_STALE"
                   - "SHOWN_CHANGED"
                   - "SHOWN_MISSING"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  "/api/sessions/{id}/recoveries/{runId}/conflict-content":
+    post:
+      operationId: "postApiSessionsIdRecoveriesRunIdConflictContent"
+      x-hono-path: "/api/sessions/:id/recoveries/:runId/conflict-content"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+        - name: "runId"
+          in: "path"
+          required: true
+          schema:
+            type: "string"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ConflictContentRequest"
+      responses:
+        "200":
+          description: "Success"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ConflictContentResponse"
+        "400":
+          description: "400 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "INVALID_CONFLICT_CONTENT_REQUEST"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "404 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "SESSION_NOT_FOUND"
+                  - "RUN_NOT_FOUND"
+                  - "CONFLICT_FILE_NOT_FOUND"
+        "409":
+          description: "409 Error"
+          content:
+            "application/json":
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApiErrorResponse"
+                x-codes:
+                  - "WRITEBACK_NOT_IN_CONFLICT"
+                  - "CONFLICT_CONTENT_UNAVAILABLE"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/schedules":
@@ -6917,6 +6988,71 @@ components:
         - "revision"
         - "text"
         - "attachments"
+    ConflictContentRequest:
+      type: "object"
+      additionalProperties: false
+      properties:
+        path:
+          type: "string"
+      required:
+        - "path"
+    ConflictFileSide:
+      type: "object"
+      properties:
+        status:
+          enum:
+            - "present"
+            - "absent"
+            - "unreadable"
+        size:
+          anyOf:
+            - type: "number"
+            - type: "null"
+        content:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        truncated:
+          type: "boolean"
+        reason:
+          anyOf:
+            - type: "string"
+            - type: "null"
+      required:
+        - "status"
+        - "size"
+        - "content"
+        - "truncated"
+        - "reason"
+    ConflictContentResponse:
+      type: "object"
+      properties:
+        path:
+          type: "string"
+        conflictReason:
+          type: "string"
+        canUseMember:
+          type: "boolean"
+        seen:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        seenUnavailableReason:
+          anyOf:
+            - type: "string"
+            - type: "null"
+        user:
+          $ref: "#/components/schemas/ConflictFileSide"
+        member:
+          $ref: "#/components/schemas/ConflictFileSide"
+      required:
+        - "path"
+        - "conflictReason"
+        - "canUseMember"
+        - "seen"
+        - "seenUnavailableReason"
+        - "user"
+        - "member"
     ContextPackRecord:
       type: "object"
       properties:
@@ -10759,10 +10895,28 @@ components:
           $ref: "#/components/schemas/WriteBack"
         shown:
           type: "string"
-          description: "Only for a result that can be written into the user's folder or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
+          description: "Only for a result that can be written into the user's folder, a Git publish with `positionNotice`, or a run that can go on: the digest a `publish`, `overwrite` or `resume` brings back."
         unfinished:
           type: "string"
           description: "Only when a member stopped at its account's usage limit: what the user has to read before `publish` or `overwrite`, as the result may be half of it. Also part of `reason`."
+        positionNotice:
+          type: "array"
+          description: "Only while positions are enforced and current positions no longer allow editing some delivered files: full out-of-scope file list and reason per task, shown in the publish / overwrite confirmation dialog and included in `shown`."
+          items:
+            type: "object"
+            properties:
+              taskId:
+                type: "string"
+              files:
+                type: "array"
+                items:
+                  type: "string"
+              reason:
+                type: "string"
+            required:
+              - "taskId"
+              - "files"
+              - "reason"
         continues:
           type: "object"
           description: "Only while `resume` would go on from a delivery that a usage limit cut short: the tasks it does again from the candidate as it is (the others are kept), and the digest that `resume` then brings back in place of the outer `shown`. Each of them is started at most once and the result is reviewed once; nothing is started again by itself. It ends with a new delivery that passed its review, or the run is what it was before (`expectedSha`, the review, the actions) but for the tries used, and the entry's `reason` names where the new changes are, and why when the candidate could not take them; only the user's own stop, of the run or of one of its tasks, ends the run, and its message names where the delivery of before and the new changes are. A member that ends well and changes nothing leaves the delivery as it was, and `unfinished` then says that. Absent when a task has no tries left."
@@ -10787,6 +10941,22 @@ components:
         - "reason"
         - "tasks"
         - "actions"
+    OverwriteDecision:
+      type: "object"
+      description: "Per-file conflict decision submitted with `action: overwrite`."
+      properties:
+        path:
+          type: "string"
+        choice:
+          enum:
+            - "useMember"
+            - "keepMine"
+        seen:
+          type: "string"
+          description: "Required when `choice` is `useMember`: 64-char lowercase hex SHA-256 credential from `conflict-content`. Must be omitted when `choice` is `keepMine`."
+      required:
+        - "path"
+        - "choice"
     RecoveryRequest:
       type: "object"
       properties:
@@ -10811,7 +10981,12 @@ components:
           type: "string"
         shown:
           type: "string"
-          description: "Required with `resume`, and with `publish` and `overwrite` when the project is a local folder: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+          description: "Required with `resume`, with `publish` and `overwrite` when the project is a local folder or when a Git project has `positionNotice`: `RecoveryPreview.shown` (`continues.shown` for a `resume` where there is one), brought back untouched. Required with `reassign`: `shown` of the alternative the user chose."
+        decisions:
+          type: "array"
+          description: "Required with `action: overwrite`: one decision per conflict file in `writeBack.conflicts`."
+          items:
+            $ref: "#/components/schemas/OverwriteDecision"
       required:
         - "action"
         - "revision"
@@ -10854,6 +11029,9 @@ components:
               shown:
                 type: "string"
                 description: "The digest a `reassign` to this member brings back."
+              remaining:
+                type: "number"
+                description: "Attempts this member has left at the task, where positions make that another number than the task's own `remaining`."
             required:
               - "id"
               - "name"
@@ -12886,6 +13064,8 @@ components:
                 type: "string"
               text:
                 type: "string"
+              canUseMember:
+                type: "boolean"
             required:
               - "path"
               - "text"
@@ -12909,6 +13089,14 @@ components:
           description: "Files the user changed while it was written; they have the user's content."
           items:
             type: "string"
+        keptByUser:
+          type: "array"
+          description: "Files the user chose to keep their own version of during conflict resolution; member changes were not written for them."
+          items:
+            type: "string"
+        keptByUserCount:
+          type: "number"
+          description: "Total count of files kept by the user (present when keptByUser is set, even if truncated at 500)."
         notRestored:
           type: "array"
           description: "With `unfinished`: files that may have a member's content, wholly or in part, and are not put back yet."

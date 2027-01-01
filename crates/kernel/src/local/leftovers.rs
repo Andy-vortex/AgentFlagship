@@ -148,6 +148,8 @@ async fn let_go(state: Shared, name: String, seen: String) -> ApiResult<Response
     let _held = cleanup::hold(&state.data_dir, &name.id).map_err(held)?;
     let reader = lock::no_readers(&state.data_dir, &name.id).map_err(|e| held(Why::new("没法确认有没有人在读它", e)))?;
     let _alone = reader.ok_or_else(|| held(Why::new("有程序正在读它，比如正在规划或整理对话", "")))?;
+    let no_cli = lock::try_no_cli(&state.data_dir, &name.id).map_err(|e| held(Why::new("没法确认有没有主控命令行在读它", e)))?;
+    let _no_cli = no_cli.ok_or_else(|| held(Why::new("主控命令行正在读它，请等它结束后再试", "")))?;
     let this = BTreeSet::from([name.clone()]);
     let owned = cleanup::owned(&state.db, &this, TransactionBehavior::Immediate);
     let owned = !owned.await.map_err(|why| held(Why::new("没法确认它有没有项目", why)))?.is_empty();

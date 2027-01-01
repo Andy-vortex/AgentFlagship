@@ -471,7 +471,9 @@ impl Indexer {
 /// The folder the supervisor's code tools read for `workspace`: the internal copy of a local folder
 /// project, any other folder itself (`normalize_root`). The second one is kept until they are done with it.
 pub async fn readable_root(state: &Shared, workspace: &str) -> ApiResult<(String, crate::local::work::Reading)> {
-    let (folder, reading) = crate::local::work::reading_folder(state, workspace).await.map_err(|e| ApiError::conflict(e, None))?;
+    let (folder, reading) = crate::local::work::reading_folder_as(state, workspace, crate::local::work::ReaderKind::CodeIndex)
+        .await
+        .map_err(|e| ApiError::conflict(e, None))?;
     Ok((normalize_root(&folder), reading))
 }
 
@@ -553,6 +555,9 @@ pub async fn index(state: &Shared, workspace: &str, force: bool) -> ApiResult<Va
     if !Path::new(&root).exists() {
         return Ok(result(&root, [0; 4], &json!({"fileCount": 0, "symbolCount": 0, "edgeCount": 0}), started, false));
     }
+    let _reading = crate::local::work::reading_mirror_in(state, Path::new(&root), crate::local::work::ReaderKind::CodeIndex)
+        .await
+        .map_err(|e| ApiError::conflict(e, Some("LOCAL_PROJECT_IN_USE")))?;
     // The kernel and every MCP process index the same folders.
     let (data_dir, ws) = (state.data_dir.clone(), root.clone());
     let turn = tokio::task::spawn_blocking(move || crate::local::lock::index(&data_dir, &ws))
