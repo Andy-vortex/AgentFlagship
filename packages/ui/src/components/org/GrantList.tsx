@@ -20,7 +20,7 @@ export const GrantList: React.FC<{
           <label key={text} className="flex items-center gap-1.5 cursor-pointer">
             <input
               type="radio" name={`${uid}-limited`} checked={(state !== 'any') === limited} data-testid={`org-grant-${name}-${limited ? 'listed' : 'any'}`}
-              onChange={() => onChange(limited ? [] : undefined)} className="w-3 h-3 accent-sky-500 cursor-pointer"
+              onChange={() => onChange(limited ? [] : undefined)} className="w-3 h-3 accent-[var(--ao-accent)] cursor-pointer"
             />
             {text}
           </label>
@@ -36,7 +36,7 @@ export const GrantList: React.FC<{
               <label className="flex items-start gap-2 py-0.5 cursor-pointer text-ao-body text-ao-primary">
                 <input
                   type="checkbox" checked={list.includes(o.key)} data-testid={`org-allow-${o.key}`} onChange={() => onChange(toggled(list, o.key))}
-                  className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
+                  className="mt-0.5 w-3 h-3 accent-[var(--ao-accent)] cursor-pointer shrink-0"
                 />
                 <span className="min-w-0 [overflow-wrap:anywhere]">{o.name}</span>
               </label>

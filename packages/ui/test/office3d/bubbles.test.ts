@@ -24,7 +24,7 @@ import {
 } from '../../src/office3d/logic/bubbles.ts';
 import { drinkingNow, setDrinking, subscribeDrinking } from '../../src/office3d/logic/drinking.ts';
 import { STATUS_ICON, type Activity, type OfficeMember, type Phase } from '../../src/office3d/logic/members.ts';
-import { layoutBubbles, type BubbleBox, type Rect, type TagPlacement } from '../../src/office3d/logic/tags.ts';
+import { chipPlace, layoutBubbles, type BubbleBox, type Rect, type TagPlacement } from '../../src/office3d/logic/tags.ts';
 import { voiceLine } from '../../src/office3d/logic/voice.ts';
 
 function member(id: string, activity: Activity, extra: Partial<OfficeMember> = {}): OfficeMember {
@@ -398,6 +398,32 @@ test('say switch: read once, at most 8, only known kinds, lines still from the t
     voiceLine(mixed.offers[0].fact, { tone: mixed.offers[0].tone, catchphrase: '' }),
     '「登录校验」交给我！冲！',
   );
+});
+
+test('chipPlace: on the corner of its own tag, or beside it when another tag is there; whoever is near stays whole', () => {
+  const view = { width: 1200, height: 720 };
+  const size = { width: 39, height: 22 };
+  const rect = (t: { left: number; top: number; width: number; height: number }): Rect => ({ left: t.left, top: t.top, right: t.left + t.width, bottom: t.top + t.height });
+  const covers = (at: { left: number; top: number }, r: Rect) => at.left < r.right && r.left < at.left + size.width && at.top < r.bottom && r.top < at.top + size.height;
+  // Tags in a pile, as over the sofa at noon: each right above the next one, 3px apart.
+  const pile = [makeTag('codex', 420, 300, 96), makeTag('aider', 418, 339, 76), makeTag('claude', 306, 361, 110), makeTag('auggie', 276, 406, 100)];
+  assert.deepEqual(chipPlace(pile[0], size, [], view), { left: 420 + 96 - 39 + 6, top: 300 - 22 + 6 }, 'nobody near: on the corner');
+  const taken: Rect[] = [];
+  for (const own of pile) {
+    const others = pile.filter(t => t !== own).map(rect);
+    const at = chipPlace(own, size, [...others, ...taken], view);
+    for (const r of [...others, ...taken]) assert.ok(!covers(at, r), `${own.id}: ${JSON.stringify(at)} on ${JSON.stringify(r)}`);
+    const text = { left: own.left + 6, top: own.top + 6, right: own.left + own.width - 6, bottom: own.top + own.height - 6 };
+    assert.ok(!covers(at, text), `${own.id}: on its own words`);
+    assert.ok(at.left + size.width >= own.left - 2 && at.left <= own.left + own.width + 2 && at.top + size.height >= own.top - 2 && at.top <= own.top + own.height + 2, `${own.id}: right at its tag`);
+    taken.push({ left: at.left, top: at.top, right: at.left + size.width, bottom: at.top + size.height });
+  }
+  assert.notDeepEqual(chipPlace(pile[1], size, [rect(pile[0])], view), chipPlace(pile[1], size, [], view), 'the corner was taken');
+  // At the edge of the view it stays inside; with no room anywhere it is still there.
+  const edge = chipPlace(makeTag('edge', 1094, 8, 98), size, [], view);
+  assert.ok(edge.left >= 8 && edge.left + size.width <= 1192 && edge.top >= 8, JSON.stringify(edge));
+  const all: Rect = { left: 0, top: 0, right: 1200, bottom: 720 };
+  assert.deepEqual(chipPlace(pile[0], size, [all], view), chipPlace(pile[0], size, [], view));
 });
 
 test('layoutBubbles: never on a tag, a coin band, the toolbar or another bubble; inside the view; dropped when there is no room', () => {

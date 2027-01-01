@@ -24,10 +24,10 @@ leave 127.0.0.1 are blocked and fail the scene too. With the stage docked beside
 also measured (as the earlier screenshot run did): every part inside the header, no overlaps, no clipped button, the
 subtitle never cut mid-segment.
 """
-import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
+import base64, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.request import Request, urlopen
-from browser_session import STOP_ON_STDIN, connect, stop_fixture
+from browser_session import STOP_ON_STDIN, connect, press_agrees, press_agrees_key, stop_fixture
 from held_form_checks import IN_SIGHT
 from held_key_checks import Keyboard
 from world_shop_checks import COUNTS, fixed_day
@@ -671,10 +671,7 @@ def scene_org_transfer(s):
             expect(tid(s, 'org-import-confirm')).to_be_disabled()
             s.page.keyboard.press('Space')
         with s.page.expect_response(lambda r: r.url.endswith('/api/org/import')) as done:
-            s.page.keyboard.press('Tab')
-            s.page.keyboard.press('Tab')
-            expect(tid(s, 'org-import-confirm')).to_be_focused()
-            s.page.keyboard.press('Enter')
+            press_agrees_key(s.page, tid(s, 'org-import-confirm'))
         org = done.value.json()
         assert done.value.status == 200 and org['enforced'] is False, org
         expect(tid(s, 'org-import-dialog')).to_have_count(0)
@@ -692,7 +689,7 @@ def scene_org_transfer(s):
         choose(original)
         for name in ('duties', 'permissions'):
             tid(s, 'org-import-seen-' + name).check()
-        tid(s, 'org-import-confirm').click()
+        press_agrees(s.page, tid(s, 'org-import-confirm'))
         expect(tid(s, 'org-import-dialog')).to_have_count(0)
         assert saved() == original
         close_org(s)
@@ -709,9 +706,10 @@ def scene_org(s):
             expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：未生效')
         panel_matrix(s, scene, 'settings-org', open_, lambda: close_org(s))
         open_()
-        # Every limit says it is not in effect: 13 grants of the open position.
+        # Every limit says it is not in effect: the 15 grants of the open position (P1-P13, and which skills and which MCP
+        # tools it may use: P14 and P15, one line each).
         tid(s, 'org-position-pos.staff').click()
-        expect(tid(s, 'org-grant-inactive')).to_have_count(13)
+        expect(tid(s, 'org-grant-inactive')).to_have_count(15)
         tid(s, 'org-grant-canSupervise').scroll_into_view_if_needed()
         each_theme(s, lambda theme: s.shot(scene, f'settings-org-grants-{theme}-1440'))
 
@@ -741,7 +739,7 @@ def scene_org(s):
         expect(tid(s, 'org-enforce-confirm')).to_be_disabled()
         each_theme(s, lambda theme: s.shot(scene, f'settings-org-enforce-{theme}-1440'))
         tid(s, 'org-ack-NO_REVIEWER_PATH').check()
-        tid(s, 'org-enforce-confirm').click()
+        press_agrees(s.page, tid(s, 'org-enforce-confirm'))
         expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：已生效')
         expect(tid(s, 'org-grant-inactive')).to_have_count(0)
         expect(tid(s, 'org-enforce-dialog')).to_have_count(0)
@@ -752,7 +750,7 @@ def scene_org(s):
         tid(s, 'org-position-remove').click()
         expect(tid(s, 'org-position-remove-confirm')).to_be_visible()
         s.shot(scene, 'settings-org-remove-light-1440')
-        tid(s, 'org-position-remove-yes').click()
+        press_agrees(s.page, tid(s, 'org-position-remove-yes'))
         expect(tid(s, 'org-member-claude')).to_have_value('')
         tid(s, 'org-discard').click()
         expect(tid(s, 'org-member-claude')).not_to_have_value('')
@@ -1326,6 +1324,7 @@ def scene_wardrobe_grid(s):
         expect(tid(s, 'wardrobe-message')).to_contain_text('穿上了')
         s.pump()
         s.page.wait_for_timeout(700)
+        banner_last_line(s, scene)
         each_theme(s, lambda theme: s.shot(scene, f'wardrobe-top-{theme}-1440'))
         s.size(1024, 700)
         s.shot(scene, 'wardrobe-top-light-1024')
@@ -1730,6 +1729,7 @@ def scene_milestone(s):
         for width, height in PANEL_WIDTHS:
             s.size(width, height)
             banner.hover()  # the stack may have moved with the new size; keep the pointer on it
+            banner_last_line(s, scene)
             each_theme(s, lambda theme: s.shot(scene, f'milestone-banner-{theme}-{width}'))
         banner.get_by_role('button', name='知道了').click()
         expect(banner).to_have_count(0)
@@ -2385,7 +2385,7 @@ def scene_org_members(s):
         expect(tid(s, 'org-enforce-confirm')).to_be_visible()
         for tick in s.page.locator('[data-testid^=org-ack-]').all():
             tick.check()
-        tid(s, 'org-enforce-confirm').click()
+        press_agrees(s.page, tid(s, 'org-enforce-confirm'))
         expect(tid(s, 'org-enforcement')).to_contain_text('职位限制：已生效')
         close_org(s)
         picker()
@@ -2576,6 +2576,14 @@ def scene_nap(s):
         assert set(seen['zz']) <= set(seen['shut']), f'a Zz over open eyes: {seen}'
         assert len(seen['zz']) == min(6, len(seen['shut'])), f'a sleeper without a Zz: {seen}'
         assert 3 <= len(seen['shut']) < len(seen['all']), f'some sleep, some are awake: {seen}'
+        # A Zz covers no other name tag, and no other Zz.
+        covered = s.page.evaluate("""() => {
+          const shown = q => [...document.querySelectorAll(q)].filter(e => !e.hasAttribute('data-hidden')).map(e => ({ of: e.dataset.member, r: e.getBoundingClientRect() }));
+          const zz = shown('[data-testid=office3d-mood]'), tags = shown('[data-testid=desk-tag]');
+          const on = (a, b) => a.r.left < b.r.right && b.r.left < a.r.right && a.r.top < b.r.bottom && b.r.top < a.r.bottom;
+          return zz.flatMap((z, i) => [...tags.filter(t => t.of !== z.of && on(z, t)).map(t => `Zz of ${z.of} on the tag of ${t.of}`), ...zz.slice(i + 1).filter(o => on(z, o)).map(o => `Zz of ${z.of} on that of ${o.of}`)]);
+        }""")
+        assert not covered, covered
         each_theme(s, lambda theme: s.shot(scene, f'office3d-nap-{theme}-1440'))
         s.page.evaluate('() => { delete window.__AO_OFFICE3D_GESTURE_LOG__; delete window.__AO_OFFICE3D_IDLE_CLOCK__; }')
     run_scene(s, 'office3d-nap', body, console_ok=world_404)
@@ -3253,6 +3261,14 @@ def scene_t1_gallery(s, advice, browser):
         expect(tid(s, 'office3d-card')).to_have_count(0)
 
         open_profile(s, 'claude', 'form')
+        # The banner of the milestones reached on the way: 「还有 N 个。」 in one piece, never 「个。」 alone on the last line.
+        banner = tid(s, 'milestone-banner')
+        if banner.count():
+            banner_last_line(s, scene)
+            rest = banner.locator('p > span')
+            lines = rest.evaluate_all('els => els.map(e => [e.textContent, e.getClientRects().length])')
+            scene['banner_rest'] = lines
+            assert all(n == 1 for _, n in lines) and (lines or '还有' not in banner.inner_text()), (banner.inner_text(), lines)
         tri_shot(s, scene, 'member-profile')
         close_profile(s)
 
@@ -3324,6 +3340,195 @@ def scene_milestone_days(s):
         expect(tid(s, 'milestone-record')).to_have_count(0)
         s.page.unroute(s.kernel.url + 'api/world')
     run_scene(s, 'milestone-days', body)
+
+
+# Where the keyboard is, as it is drawn: the element with the focus (or what stands for it: the name tag of a member, the
+# box around the search of 换装), the ring around it, and the pixels of the ring against what is right inside and outside of it.
+FOCUS_AT = """() => {
+  const a = document.activeElement;
+  if (!a || a === document.body) return null;
+  const clear = (c) => /^rgba\\(.*, 0\\)$/.test(c) || c === 'transparent';
+  const outlined = (e) => { const c = getComputedStyle(e); return c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) > 0 && !clear(c.outlineColor); };
+  const tag = a.closest('[data-testid=office3d-member-key]') && document.querySelector('.o3d-tag[data-focused]');
+  const on = tag || [a, a.closest('.o3d-wardrobe__search')].find((e) => e && outlined(e)) || a;
+  const c = getComputedStyle(on), r = on.getBoundingClientRect();
+  // A name tag draws its ring as shadows: surface up to 2px, the ring up to 4px (both 4px further out on a chosen one).
+  const ring = tag ? { width: 2, offset: tag.matches('[data-selected]') ? 4 : 2, style: 'solid' }
+    : outlined(on) ? { width: parseFloat(c.outlineWidth), offset: parseFloat(c.outlineOffset), style: c.outlineStyle } : null;
+  return { name: (a.getAttribute('aria-label') || a.labels?.[0]?.innerText || a.innerText || a.title || a.tagName).trim().replace(/\\s+/g, ' ').slice(0, 24),
+    chosen: ['aria-pressed', 'aria-selected', 'aria-checked', 'aria-current'].some((k) => a.getAttribute(k) === 'true') || !!tag?.matches('[data-selected]'),
+    visible: a.matches(':focus-visible'), ring, x: r.x, y: r.y, w: r.width, h: r.height };
+}"""
+RING_PIXELS = """async ([png, at]) => {
+  const img = new Image(); img.src = 'data:image/png;base64,' + png; await img.decode();
+  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+  const px = (x, y) => (x < 0 || y < 0 || x >= c.width || y >= c.height ? null : [...g.getImageData(Math.floor(x), Math.floor(y), 1, 1).data.slice(0, 3)]);
+  const line = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+  const lum = (p) => 0.2126 * line(p[0]) + 0.7152 * line(p[1]) + 0.0722 * line(p[2]);
+  const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+  const grey = (p) => { const v = Math.round(0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]); return [v, v, v]; };
+  const probe = document.createElement('i'); probe.style.color = 'var(--ao-focus-ring)'; document.body.append(probe);
+  const blue = getComputedStyle(probe).color.match(/\\d+/g).slice(0, 3).map(Number); probe.remove();
+  const want = getComputedStyle(document.documentElement).filter.includes('grayscale') ? grey(blue) : blue;
+  const far = (p) => Math.max(...p.map((v, i) => Math.abs(v - want[i])));
+  const { x, y, w, h, ring } = at, mid = ring.offset + ring.width / 2;
+  const sides = { top: (o, f) => [x + w * f, y - o], bottom: (o, f) => [x + w * f, y + h + o], left: (o, f) => [x - o, y + h * f], right: (o, f) => [x + w + o, y + h * f] };
+  const mark = (values) => Math.round([...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] * 100) / 100;
+  const out = {};
+  for (const [side, point] of Object.entries(sides)) {
+    const seen = [];
+    for (const f of [0.35, 0.5, 0.65]) {
+      const line = [-1, -0.5, 0, 0.5, 1].map((d) => px(...point(mid + d, f))).filter(Boolean).sort((a, b) => far(a) - far(b))[0];
+      // Right beside the ring. The pixel between two colours is a mix of both when an edge is not on a whole pixel: of the
+      // first two pixels on each side, the one that is less of a mix.
+      const beside = (from, to) => [0.5, 1, 1.5, 2].map((d) => px(...point(from + to * d, f))).filter(Boolean).sort((a, b) => far(b) - far(a))[0];
+      const near = beside(ring.offset, -1), beyond = beside(ring.offset + ring.width, 1);
+      if (line && near && beyond && far(line) <= 40) seen.push({ in: ratio(line, near), out: ratio(line, beyond), greyIn: ratio(grey(line), grey(near)), greyOut: ratio(grey(line), grey(beyond)) });
+    }
+    if (seen.length >= 2) out[side] = Object.fromEntries(['in', 'out', 'greyIn', 'greyOut'].map((k) => [k, mark(seen.map((s) => s[k]))]));
+  }
+  return out;
+}"""
+
+
+def banner_last_line(s, scene):
+    """The milestone banner, when it is up: a last line of one or two characters (「西。」, 「个。」) reads as a slip."""
+    banner = tid(s, 'milestone-banner')
+    if not banner.count():
+        return
+    widths = banner.locator('p').evaluate("""(p) => {
+      const range = document.createRange(), em = parseFloat(getComputedStyle(p).fontSize), lines = {}; range.selectNodeContents(p);
+      for (const r of range.getClientRects()) { const l = lines[Math.round(r.top)] ??= [r.left, r.right]; l[0] = Math.min(l[0], r.left); l[1] = Math.max(l[1], r.right); }
+      return Object.keys(lines).map(Number).sort((a, b) => a - b).map((t) => Math.round((lines[t][1] - lines[t][0]) / em * 10) / 10);
+    }""")
+    scene.setdefault('banner_lines_em', []).append(widths)
+    assert len(widths) == 1 or widths[-1] >= 3, (banner.inner_text(), widths)
+
+
+def scene_focus_walk(s):
+    """The keyboard goes through the toolbar of the 3D view, a member's card, 换装, 布置, the shop and the editor of a position
+    with its colours. At every step there is a ring of 2px or more, seen on three sides or more (the edge of a list may cut
+    one), >= 3:1 against what is right inside and right outside of it, in colour and in grey; pictures in focus/."""
+    steps, folder = [], out / 'focus'
+    folder.mkdir(exist_ok=True)
+
+    def step(part, look, n):
+        at = s.page.evaluate(FOCUS_AT)
+        if at is None:
+            return None
+        # A field taller than what was left of the list is only shown as far as its caret: here the whole of it is looked at.
+        s.page.evaluate("() => document.activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' })")
+        s.page.wait_for_timeout(180)  # the edges of buttons change colour for 160 ms
+        at = s.page.evaluate(FOCUS_AT)
+        vp = s.page.viewport_size
+        left, top = max(0, min(at['x'] - 60, vp['width'] - 420)), max(0, min(at['y'] + at['h'] / 2 - 80, vp['height'] - 160))
+        file = f'{part}-{look}-{n:02d}.png'
+        s.page.screenshot(path=str(folder / file), clip={'x': left, 'y': top, 'width': max(420, min(at['w'] + 120, vp['width'] - left)), 'height': 160})
+        sides = s.page.evaluate(RING_PIXELS, [base64.b64encode(s.page.screenshot()).decode(), at]) if at['ring'] else {}
+        steps.append({'file': file, 'part': part, 'look': look, **at, 'sides': sides})
+        return at
+
+    def walk(part, look, inside, most):
+        """Tab from where the keyboard is until it leaves `inside`."""
+        seen = 0
+        s.page.evaluate('() => { window.__AO_WALKED__ = new Set(); }')  # a panel keeps the keyboard: it comes round again
+        while seen < most and s.page.evaluate('() => !window.__AO_WALKED__.has(document.activeElement) && !!window.__AO_WALKED__.add(document.activeElement)') and s.page.evaluate('q => !!document.activeElement?.closest(q)', inside):
+            seen += 1
+            step(part, look, seen)
+            s.page.keyboard.press('Tab')
+        assert seen, f'the keyboard was never in {part}'
+
+    def start(locator):
+        """The keyboard on it as after a Tab."""
+        locator.focus()
+        s.page.keyboard.press('Shift+Tab')
+        locator.focus()
+
+    def key(text, part, look, n):
+        s.page.keyboard.press(text)
+        step(part, look, n)
+
+    def body(scene):
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-focus', 'salaries': [
+            {'taskId': f'focus-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-focus'} for n in range(600)]})
+        free = [i for i in s.world.call('GET', '/api/world/catalog')['items'] if i['category'] == 'furniture'
+                and not any(i.get(k) for k in ('retired', 'reward', 'availability', 'requires'))]
+        names = [i['name'] for i in free[:2]]
+        for n, item in enumerate(free[:2]):
+            s.world.call('POST', '/api/world/purchases', {'itemId': item['id'], 'payer': {'kind': 'treasury'}, 'requestId': f'focus_item_{n}'})
+        s.pump()
+        for look in ('light', 'dark', 'gray', 'lightgray'):
+            s.set_theme('light' if look.startswith('light') else 'dark')
+            grey = s.page.add_style_tag(content='html { filter: grayscale(1); }') if 'gray' in look else None
+            open_3d(s)
+            start(tid(s, 'office3d').locator('.o3d-toolbar button:not(:disabled)').first)
+            walk('toolbar', look, '.o3d-toolbar', 30)
+            # A member: the ring is around the name tag, then also around the tag of who is chosen.
+            member = s.page.locator('[data-testid=office3d-member-key][data-member=codex]')
+            start(member)
+            step('tag', look, 1)
+            s.page.keyboard.press('Enter')
+            expect(tid(s, 'office3d-card')).to_be_visible()
+            start(tid(s, 'office3d-card').locator('button:not(:disabled)').first)
+            walk('card', look, '[data-testid=office3d-card]', 20)
+            member.focus()
+            step('tag', look, 2)
+            tid(s, 'office3d-card').get_by_role('button', name='关闭名片').click()
+            # 换装: its search, the filters, the icon tabs and the grid.
+            tid(s, 'office3d-wardrobe-btn').click()
+            expect(tid(s, 'wardrobe-panel')).to_be_visible()
+            start(tid(s, 'wardrobe-panel').locator('button:not(:disabled)').first)
+            walk('wardrobe', look, '[data-testid=wardrobe-panel]', 20)
+            s.page.get_by_role('button', name='关闭换装').click()
+            # 布置: a row, and the same row chosen.
+            tid(s, 'office3d-arrange-btn').click()
+            expect(tid(s, 'office3d-arrange')).to_be_visible()
+            piece = s.page.locator('[data-testid=office3d-arrange-piece][data-state=placed]')
+            if not piece.count():
+                tid(s, 'office3d-arrange-piece').filter(has_text=names[0]).get_by_role('button', name='摆上', exact=True).click()
+                expect(piece.first.locator('.o3d-grid-item__pick')).to_have_attribute('aria-pressed', 'true')  # what was put down is chosen
+                piece.first.locator('.o3d-grid-item__pick').press('Enter')
+            row = piece.first.locator('.o3d-grid-item__pick')
+            start(row)
+            step('arrange', look, 1)
+            key('Enter', 'arrange', look, 2)
+            expect(row).to_have_attribute('aria-pressed', 'true')
+            key('Tab', 'arrange', look, 3)
+            s.page.get_by_role('button', name='关闭布置').click()
+            tid(s, 'office3d-shop-btn').click()
+            expect(tid(s, 'shop-panel')).to_be_visible()
+            start(tid(s, 'shop-panel').locator('button:not(:disabled)').first)
+            walk('shop', look, '[data-testid=shop-panel]', 16)
+            s.page.get_by_role('button', name='关闭商店').click()
+            close_stage(s)
+            open_org(s)
+            tid(s, 'org-position-pos.staff').click()
+            start(tid(s, 'org-position-name'))
+            walk('position', look, '[data-testid=org-position-editor]', 60)
+            colour = s.page.get_by_role('group', name='职位颜色').get_by_role('button')
+            start(colour.first)
+            walk('colour', look, '[aria-label=职位颜色]', 11)
+            close_org(s)
+            if grey:
+                grey.evaluate('e => e.remove()')
+        s.set_theme('light')
+        scene['focus'] = steps
+        poor, least = [], {}
+        for at in steps:
+            values = [v for side in at['sides'].values() for v in side.values()]
+            where = f"{at['file']} {at['name']}"
+            if not at['ring'] or at['ring']['width'] < 2 or at['ring']['style'] != 'solid':
+                poor.append(f"{where}: ring {at['ring']}")
+            elif len(at['sides']) < 3 or min(values) < 3:
+                poor.append(f"{where}: {json.dumps(at['sides'])}")
+            if values:
+                k = (at['part'], at['look'])
+                least[k] = min(least.get(k, 99), min(values))
+        for (part, look), ratio in least.items():
+            print(f'focus-walk {part} {look}: {sum(1 for at in steps if (at["part"], at["look"]) == (part, look))} steps, least {ratio}')
+        assert not poor, f'{len(poor)} of {len(steps)} steps: ' + ' | '.join(poor)
+    run_scene(s, 'focus-walk', body, allow=[('PUT', '/api/world/layout/')])
 
 
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -3751,6 +3956,11 @@ with sync_playwright() as api:
             md = Shots(browser, advice, dated_world, clock + fixed_day(), 'milestone-days'); pages.append(md)
             scene_milestone_days(md)
             md.close()
+        if not only or 'focus-walk' in only:
+            walked = World(); worlds.append(walked)
+            fw = Shots(browser, advice, walked, clock + fixed_day() + "window.__AO_OFFICE3D_TEAM__ = 8;window.__AO_ORG_FIXTURE__ = 'demo';", 'focus-walk'); pages.append(fw)
+            scene_focus_walk(fw)
+            fw.close()
         if 't1-world-gallery' in only:
             gallery_world = World(sets=True); worlds.append(gallery_world)
             gl = Shots(browser, advice, gallery_world, clock + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 20;', 't1-world-gallery'); pages.append(gl)

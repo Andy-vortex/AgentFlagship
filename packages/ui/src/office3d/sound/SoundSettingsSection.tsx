@@ -22,7 +22,7 @@ export const SoundSettingsSection: React.FC = () => {
           checked={settings.on}
           aria-describedby={descId}
           onChange={(e) => setSoundSettings({ ...settings, on: e.target.checked })}
-          className="w-3 h-3 rounded accent-sky-500 cursor-pointer"
+          className="w-3 h-3 rounded accent-[var(--ao-accent)] cursor-pointer"
         />
         <span>打开办公室声音</span>
       </label>
@@ -42,7 +42,7 @@ export const SoundSettingsSection: React.FC = () => {
           data-testid="world-sound-volume"
           aria-valuetext={`${settings.volume}%`}
           onChange={(e) => setSoundSettings({ ...settings, volume: Number(e.target.value) })}
-          className="w-36 accent-sky-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          className="w-36 accent-[var(--ao-accent)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         />
         <span className="text-ao-body text-ao-secondary tabular-nums w-10">{settings.volume}%</span>
         <button

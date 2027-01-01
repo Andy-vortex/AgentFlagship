@@ -136,7 +136,7 @@ export const OrgTransfer: React.FC<{
           onChange={(e) => { const file = e.target.files?.[0]; e.currentTarget.value = ''; if (file) void onChoose(file); }}
         />
         <label className="flex items-center gap-1.5 text-ao-body text-ao-secondary cursor-pointer">
-          <input type="checkbox" data-testid="org-export-members" checked={members} onChange={(e) => setMembers(e.target.checked)} className="w-3 h-3 accent-sky-500 cursor-pointer" />
+          <input type="checkbox" data-testid="org-export-members" checked={members} onChange={(e) => setMembers(e.target.checked)} className="w-3 h-3 accent-[var(--ao-accent)] cursor-pointer" />
           导出时带上谁担任什么
         </label>
       </div>
@@ -199,7 +199,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
     <label className="flex items-start gap-2 text-ao-body text-ao-primary cursor-pointer">
       <input
         type="checkbox" data-testid={`org-import-seen-${key}`} checked={seen[key]} onChange={(e) => setSeen({ ...seen, [key]: e.target.checked })}
-        className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
+        className="mt-0.5 w-3 h-3 accent-[var(--ao-accent)] cursor-pointer shrink-0"
       />
       {text}
     </label>
@@ -223,7 +223,7 @@ const ImportBody: React.FC<ImportDialogProps & { pending: Pending; titleId: stri
           <label className="flex items-start gap-2 text-ao-body text-ao-secondary cursor-pointer">
             <input
               type="checkbox" data-testid="org-import-marked-only" checked={short} onChange={(e) => setShort(e.target.checked)}
-              className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
+              className="mt-0.5 w-3 h-3 accent-[var(--ao-accent)] cursor-pointer shrink-0"
             />
             {short ? `只看标出的 ${ask.wider} 处（其余改动没有显示，导入时一样会改）` : `只看标出的 ${ask.wider} 处`}
           </label>

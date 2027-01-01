@@ -37,7 +37,7 @@ export const PaySection: React.FC<PaySectionProps> = ({ pay, changes, accepted, 
       const lost = change ? limitsLost(change) : null;
       return (
         <label key={payKey(row)} data-testid={`${name}-${row.id}`} data-accepted={yes} className="flex items-start gap-2 rounded-lg border border-ao-hairline bg-ao-surface p-3 text-ao-body text-ao-primary cursor-pointer">
-          <input type="checkbox" checked={yes} disabled={busy} onChange={(e) => onTick(row, e.target.checked)} className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0" />
+          <input type="checkbox" checked={yes} disabled={busy} onChange={(e) => onTick(row, e.target.checked)} className="mt-0.5 w-3 h-3 accent-[var(--ao-accent)] cursor-pointer shrink-0" />
           <span className="min-w-0 flex-1 space-y-0.5">
             <span className="block font-medium break-words">{row.subject === 'member' ? `成员 ${nameOf(row.id)}` : `职位「${row.name}」`}</span>
             <span className="block">{payChangeText(row, words)}</span>

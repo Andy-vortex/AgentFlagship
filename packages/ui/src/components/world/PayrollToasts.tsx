@@ -28,6 +28,7 @@ import {
   milestoneSentence,
   nextPayrollTick,
   payItems,
+  restTogether,
   visibleBatches,
   whileVisible,
   liveText,
@@ -139,6 +140,7 @@ export const PayrollToasts: React.FC = () => {
   }, [batches, tick]);
 
   const banner = tellCompany(company, rewards);
+  const [bannerBefore, bannerRest, bannerAfter] = restTogether(banner);
 
   // The banner goes by itself, counting only the time the page can be seen; never while the pointer or the keyboard is on it.
   useEffect(() => {
@@ -220,7 +222,7 @@ export const PayrollToasts: React.FC = () => {
               className="pointer-events-auto rounded-xl border border-ao-hairline bg-ao-surface shadow-ao-drawer px-3 py-2 flex items-center gap-3 text-ao-body text-ao-primary"
             >
               <PartyPopper className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-300" aria-hidden="true" />
-              <p className="flex-1 m-0 [overflow-wrap:anywhere]">{banner}</p>
+              <p className="flex-1 m-0 [overflow-wrap:anywhere] [text-wrap:balance]">{bannerBefore}{bannerRest && <span className="whitespace-nowrap">{bannerRest}</span>}{bannerAfter}</p>
               <button
                 type="button"
                 onClick={() => { setCompany([]); setBannerHeld(false); }}

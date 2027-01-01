@@ -1063,6 +1063,48 @@ export function raisedPlace(
   return tries.find(clear) ?? tries[0];
 }
 
+/**
+ * Where the small chip of a mood stands at its member's own tag: on the upper right corner when it covers nobody there,
+ * else beside the tag, on its upper left corner or under it, where every other tag, control and chip (`taken`) stays
+ * whole. With no free place, where it covers the least.
+ */
+export function chipPlace(
+  tag: { left: number; top: number; width: number; height: number },
+  size: { width: number; height: number },
+  taken: readonly Rect[],
+  view: { width: number; height: number },
+): { left: number; top: number } {
+  const overlap = 6;
+  const margin = DEFAULT_MARGIN;
+  const right = tag.left + tag.width;
+  const above = tag.top - size.height + overlap;
+  const beside = tag.top + (tag.height - size.height) / 2;
+  const below = tag.top + tag.height + DEFAULT_GAP;
+  const tries = [
+    [right - size.width + overlap, above],
+    [right + DEFAULT_GAP, beside],
+    [tag.left - size.width - DEFAULT_GAP, beside],
+    [tag.left - overlap, above],
+    [right - size.width, below],
+    [tag.left, below],
+  ].map(([x, y]) => ({
+    left: Math.max(margin, Math.min(Math.max(margin, view.width - margin - size.width), Math.round(x))),
+    top: Math.max(margin, Math.min(Math.max(margin, view.height - margin - size.height), Math.round(y))),
+  }));
+  const own = { left: tag.left + overlap, top: tag.top + overlap, right: right - overlap, bottom: tag.top + tag.height - overlap };
+  let best = tries[0];
+  let least = Infinity;
+  for (const at of tries) {
+    const chip = { left: at.left, top: at.top, right: at.left + size.width, bottom: at.top + size.height };
+    // Pushed back from the edge of the view it may come to lie on its own tag: no better than on another.
+    const covered = [own, ...taken].reduce((sum, r) => sum
+      + Math.max(0, Math.min(chip.right, r.right) - Math.max(chip.left, r.left)) * Math.max(0, Math.min(chip.bottom, r.bottom) - Math.max(chip.top, r.top)), 0);
+    if (covered < least) { best = at; least = covered; }
+    if (covered === 0) break;
+  }
+  return best;
+}
+
 export interface BubbleBox {
   id: string;
   memberId: string;

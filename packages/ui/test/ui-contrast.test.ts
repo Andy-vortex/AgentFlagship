@@ -310,3 +310,64 @@ test('the line under the open tab of a profile is >= 3:1 on the panel, light and
     }
   }
 });
+
+// ── The accent: as text, as the edge of what is chosen, as the ring of the keyboard (K6B-3) ──
+
+/** Every ground something can lie on: the five backgrounds, each plain, pointed at, chosen, and tinted with the accent. */
+function grounds(block: string): [string, Rgb][] {
+  return ['canvas', 'rail', 'surface', 'elevated', 'subtle'].flatMap((name) => {
+    const bg = hexToRgb(token(block, `ao-bg-${name}`));
+    return [[name, bg] as [string, Rgb], ...['ao-bg-hover', 'ao-bg-active', 'ao-accent-soft'].map((tint): [string, Rgb] => [`${name} + ${tint}`, on(token(block, tint), bg)])];
+  });
+}
+
+/** The worst contrast of a colour of the theme on all of them, in colour and in grey, is no less than `least`. */
+function readsEverywhere(t: { diagnostic: (text: string) => void }, name: string, least: number) {
+  for (const [theme, block] of Object.entries(themes)) {
+    const seen = grounds(block).flatMap(([where, bg]) => {
+      const ink = on(token(block, name), bg);
+      return [[contrastRatio(ink, bg), `${where}, colour`], [contrastRatio(grey(ink), grey(bg)), `${where}, grey`]] as [number, string][];
+    }).sort((a, b) => a[0] - b[0]);
+    t.diagnostic(`${theme} --${name}: ${seen[0][0].toFixed(2)} on ${seen[0][1]}`);
+    assert.ok(seen[0][0] >= least, `${theme} --${name} on ${seen[0][1]}: ${seen[0][0].toFixed(2)}:1 < ${least}:1`);
+  }
+}
+
+test('the accent as text: >= 4.5:1 on every ground, light and dark, in colour and in grey', (t) => {
+  assert.match(css, /\.text-ao-accent\s*\{\s*color:\s*var\(--ao-accent\);/);
+  readsEverywhere(t, 'ao-accent', 4.5);
+});
+
+test('the accent edge of what is chosen: >= 3:1 on every ground, light and dark, in colour and in grey', (t) => {
+  assert.match(css, /\.border-ao-accent\s*\{\s*border-color:\s*var\(--ao-border-accent\);/);
+  readsEverywhere(t, 'ao-border-accent', 3);
+  // The organization, the small world and the 3D office take it, no blue of their own (sky-500 is 2.77:1 on white).
+  const src = new URL('../src/', import.meta.url);
+  for (const dir of ['components/org/', 'components/world/', 'office3d/']) {
+    for (const file of readdirSync(new URL(dir, src), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.tsx'))) {
+      assert.doesNotMatch(readFileSync(new URL(dir + file.replaceAll('\\', '/'), src), 'utf8'), /\b(?:border|accent|outline|ring)-sky-/, dir + file);
+    }
+  }
+});
+
+test('the ring of the keyboard: 2px, solid, its own colour, >= 3:1 on every ground, and a gap tells it from chosen', (t) => {
+  readsEverywhere(t, 'ao-focus-ring', 3);
+  const rules = [css, office].flatMap((sheet) => [...sheet.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{};]*:focus[^{}]*)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body] as const));
+  const outlined = rules.filter(([selector, body]) => /outline:/.test(body) && !/outline:\s*none/.test(body) && !selector.includes('[data-focus-landed]'));
+  assert.ok(outlined.length >= 6, `found only ${outlined.length} rules`);
+  for (const [selector, body] of outlined) assert.match(body, /outline:\s*2px solid var\(--ao-focus-ring\)/, selector);
+  assert.match(outlined.find(([selector]) => selector.includes('.o3d-wardrobe__search'))?.[1] ?? '', /outline-offset:\s*2px/, 'the box around the search of the wardrobe, whose field has no ring');
+
+  // A name tag lies over the room: its ring stands between two lines of the tag's own ground.
+  const halo = office.match(/--o3d-focus-halo:\s*([^;]+);/)?.[1];
+  assert.equal(halo, '0 0 0 2px var(--ao-bg-surface), 0 0 0 4px var(--ao-focus-ring), 0 0 0 5px var(--ao-bg-surface)');
+  for (const tag of ['.o3d-tag[data-focused]', ".o3d-tag[data-size='minimal'][data-focused]", '.o3d-pet-tag[data-focused]']) {
+    assert.ok(office.includes(`${tag} {`) && office.split(`${tag} {`)[1].split('}')[0].includes('var(--o3d-focus-halo)'), tag);
+  }
+  const shadow = (selector: string) => office.split(`${selector} {`)[1]?.match(/box-shadow:\s*([^;]+);/)?.[1];
+  const chosen = shadow('.o3d-tag[data-selected]')!;
+  const both = shadow(".o3d-tag[data-size='minimal'][data-selected][data-focused]")!;
+  assert.ok(chosen !== halo && both.startsWith(`${chosen}, `) && both.length > chosen.length, 'the frame of who is chosen stays inside the ring');
+  // A colour that is not there draws the fallback beside it, white in the dark theme too.
+  for (const [, name] of office.matchAll(/var\(--(ao-[a-z0-9-]+)/g)) assert.ok(css.includes(`--${name}:`), `--${name} is a colour of the theme`);
+});
