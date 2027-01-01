@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { describeFailure, type ActionId, type UiError } from '../api/errors.ts';
+import { describeFailure, unansweredHeadline, type ActionId, type UiError } from '../api/errors.ts';
 import { FormFailure } from './FormFailure';
 
 /**
@@ -32,7 +32,7 @@ export function useRefusal() {
     const { error } = refused;
     // Without an answer nobody knows whether it was done: neither 「失败」 nor 「还在」 would be true.
     const words = error.unsure
-      ? { headline: error.headline.replace('失败：', '没有等到结果：'), hint: '可能已经做完了。刷新页面看一眼，再决定要不要再来一次。' }
+      ? { headline: unansweredHeadline(error), hint: '可能已经做完了。刷新页面看一眼，再决定要不要再来一次。' }
       : { headline: error.headline, hint: error.raw.startsWith('HTTP 404') ? error.hint : `${kept}${error.hint}` };
     return <FormFailure testId="refusal" {...words} detail={error} className={className} />;
   };

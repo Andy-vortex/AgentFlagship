@@ -164,7 +164,7 @@ const GuardedCliReviewCheck: React.FC<{
       />
       <span>
         <GuardLabel label="允许 Claude CLI 主控只读复核此工作区。" cooling={cooling} />
-        {' '}候选 Diff、目标和验收证据会发送给 CLI 配置的模型服务，可能产生费用。复核与已授权检查通过后可自动合入。
+        {' '}候选代码改动、目标和验收证据会发送给 CLI 配置的模型服务，可能产生费用。复核与已授权检查通过后可自动合入。
       </span>
     </label>
   );
@@ -189,7 +189,7 @@ function CapabilityMatrix() {
           <td className="p-1">{tool.displayName}<br/>{tool.version || '—'}</td>
           {[caps.plan,caps.write,caps.check,caps.review].map((value,i)=><td key={i} className="p-1">{value}</td>)}
           <td className="p-1">{tool.scannedAt ? new Date(tool.scannedAt).toLocaleString() : '—'}<br/>{caps.reason}<br/>
-            本会话通过回执：{last ? new Date(last).toLocaleString() : '暂无'}</td>
+            本对话通过回执：{last ? new Date(last).toLocaleString() : '暂无'}</td>
         </tr>;
       })}</tbody>
     </table></div>
@@ -625,7 +625,7 @@ export const RoutingPolicyTab: React.FC = () => {
             <div>
               <div className="text-ao-body font-medium text-ao-primary">子任务怎么选模型</div>
               <div className="text-ao-caption text-ao-muted mt-0.5">
-                子 Agent 优先用便宜的模型，失败或被限流时自动换下一个
+                成员优先用便宜的模型，失败或被限流时自动换下一个
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-4 pt-0.5">
@@ -856,14 +856,14 @@ export const RoutingPolicyTab: React.FC = () => {
             <ChevronDown className="w-3 h-3 text-ao-muted shrink-0 transition-transform group-open:rotate-180" />
           </summary>
           <div className="border-t border-ao-hairline divide-y divide-ao-hairline">
-            {/* 子 Agent 并行数 */}
+            {/* 成员并行数 */}
             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-ao-body font-medium text-ao-primary">子 Agent 并行数</div>
+                <div className="text-ao-body font-medium text-ao-primary">成员并行数</div>
                 <div className="text-ao-caption text-ao-muted mt-0.5">同时执行的子任务数量，范围 1–6</div>
               </div>
               <input
-                aria-label="子 Agent 并行数"
+                aria-label="成员并行数"
                 type="number"
                 min={1}
                 max={6}
@@ -884,7 +884,7 @@ export const RoutingPolicyTab: React.FC = () => {
               <div className="min-w-0">
                 <div className="text-ao-body font-medium text-ao-primary">单任务超时保护</div>
                 <div className="text-ao-caption text-ao-muted mt-0.5">
-                  防止子 Agent 长时间无响应卡死整体编排进度
+                  防止成员长时间无响应卡死整体编排进度
                 </div>
               </div>
               <div className="inline-flex p-0.5 rounded-lg bg-ao-surface border border-ao-hairline shrink-0">
@@ -997,7 +997,7 @@ export const RoutingPolicyTab: React.FC = () => {
                         resetGuard,
                         (waited) => {
                           if (!waited || resetSecond.press(resetShowing, resetShowing, false, waited) !== 'agree') {
-                            setResetNotTaken(whyNot('just-changed', '没有恢复', '提示词内容', '恢复默认'));
+                            setResetNotTaken(whyNot('just-changed', '没有恢复', '指令内容', '恢复默认'));
                             return false;
                           }
                           setResetNotTaken('');
@@ -1005,7 +1005,7 @@ export const RoutingPolicyTab: React.FC = () => {
                           setWorkerDispatchPreface(DEFAULT_WORKER_DISPATCH_PREFACE);
                           return true;
                         },
-                        (why) => setResetNotTaken(whyNot(why, '没有恢复', '提示词内容', '恢复默认')),
+                        (why) => setResetNotTaken(whyNot(why, '没有恢复', '指令内容', '恢复默认')),
                       )}
                       className={`h-6 px-2 rounded-md text-ao-caption text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer ao-btn${
                         resetCooling ? ` ${GUARD_COOLING_CLASS}` : ''
@@ -1021,25 +1021,25 @@ export const RoutingPolicyTab: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="block text-ao-caption text-ao-secondary mb-1">
-                      主控系统提示词（Supervisor Prompt）
+                      主控系统指令
                     </label>
                     <textarea
                       rows={3}
                       value={supervisorSystemPrompt}
                       onChange={(e) => setSupervisorSystemPrompt(e.target.value)}
-                      placeholder="定义主控的架构统筹风格与任务拆解原则..."
+                      placeholder="定义主控的架构统筹风格与任务拆解原则…"
                       className="w-full p-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption leading-relaxed text-ao-primary resize-y"
                     />
                   </div>
                   <div>
                     <label className="block text-ao-caption text-ao-secondary mb-1">
-                      子 Agent 派单前置嘱托（Dispatch Preface）
+                      给成员的派单前置嘱托
                     </label>
                     <textarea
                       rows={3}
                       value={workerDispatchPreface}
                       onChange={(e) => setWorkerDispatchPreface(e.target.value)}
-                      placeholder="主控每次向子 Agent 派单时统一附在最前面的管理者嘱托..."
+                      placeholder="主控每次给成员派单时统一附在最前面的管理者嘱托…"
                       className="w-full p-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-caption leading-relaxed text-ao-primary resize-y"
                     />
                   </div>

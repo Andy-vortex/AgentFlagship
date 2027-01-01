@@ -468,6 +468,11 @@ export function asksAgain(err: unknown): { headline: string; why: string } | und
   return { headline: ERROR_COPY[err.code].reason!, why: err.serverMessage ?? '' };
 }
 
+/** The headline when no answer came (`unsure`): nobody knows whether it was done, so it does not say 「失败」. */
+export function unansweredHeadline({ headline }: Pick<UiError, 'headline'>): string {
+  return headline.replace('失败：', '没有等到结果：');
+}
+
 export function describeFailure(action: ActionId, err: unknown): UiError {
   const { reason, ...rest } = explainAny(err);
   return { headline: `${ACTION_LABELS[action]}失败：${reason}`, cause: reason, ...rest };
