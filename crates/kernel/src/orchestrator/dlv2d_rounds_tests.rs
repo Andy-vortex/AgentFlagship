@@ -254,8 +254,32 @@ impl Project {
         let (own, tip) = pin_kept_ref(&self.git, &base, "run_b", "att-own", NOTE, "kept of the second\n").await;
         live.lock().await.evidence.insert(carry_on::KEPT_REFS.into(), json!([{"attempt": 1, "ref": own, "sha": tip}]));
         drop(live);
+        let (sid, told) = (self.session.clone(), format!("另存在引用 `{own}`"));
+        let earlier = move |conn: &mut rusqlite::Connection| {
+            conn.execute(
+                "INSERT INTO messages (id, session_id, sender_id, sender_name, type, content, attachments_json, timestamp)
+                 VALUES ('told_own', ?1, 'system', '系统', 'SYSTEM_EVENT', ?2, '[]', 12)",
+                [&sid, &told],
+            )?;
+            Ok(())
+        };
+        self.e.state.db.call(earlier).await.unwrap();
+        let mut events = self.e.state.hub.tap_for_test();
         self.let_go("go-b");
         let run = self.over("b").await;
+        let mut order = Vec::new();
+        loop {
+            let event = tokio::time::timeout(LIMIT, events.recv()).await.expect("nobody told of the end").unwrap();
+            let id = &event["message"]["id"];
+            if *id == "told_own" {
+                assert!(event["message"]["content"].as_str().unwrap().contains("（已随合入清理"), "{event}");
+                order.push("cleared");
+            } else if event["type"] == "MESSAGE_ADDED" && *id == run["feedbackId"] {
+                order.push("told");
+                break;
+            }
+        }
+        assert_eq!(order, ["cleared", "told"], "who hears of the merge looks at once: what it clears has to be cleared by then");
         assert_eq!(run["phase"], "PUBLISHED", "{run}");
         assert_eq!(std::fs::read_to_string(self.folder.join(NOTE)).unwrap().replace("\r\n", "\n"), "第二轮\n");
         assert_eq!(run["targetKind"] == "localFolder", self.local);

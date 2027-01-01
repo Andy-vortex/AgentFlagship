@@ -688,14 +688,17 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     {
         logging::warn("REVIEW", "续做的候选工作树未清理", json!({"error": e.to_string()}));
     }
-    emit(state, "MESSAGE_ADDED", "message", message);
     let (session, run_id) = (run.session_id.clone(), run.run_id.clone());
-    recompute(state, &session, Some((&run_id, success))).await;
-    if success {
+    // Before the end is told: Git takes its time, and until the run is settled it can be seen as one that waits.
+    if phase == "PUBLISHED" {
         let ws = candidate.as_ref().map(|c| c.workspace.as_path()).unwrap_or_else(|| std::path::Path::new(&run.workspace));
-        if phase == "PUBLISHED" && !ws.as_os_str().is_empty() {
+        if !ws.as_os_str().is_empty() {
             super::kept_refs::merged(state, &session, &run_id, ws).await;
         }
+    }
+    emit(state, "MESSAGE_ADDED", "message", message);
+    recompute(state, &session, Some((&run_id, success))).await;
+    if success {
         if !run.aborted() {
             super::stages::offer_next(state, &session, &run_id, sha).await;
         }
