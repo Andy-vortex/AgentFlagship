@@ -17,6 +17,7 @@ use super::git_run::{self, Answers, Base, GitError, Held, RunIntegration};
 use super::graph::{self, GraphOptions};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{MAX_ATTEMPTS, attempt_limit};
+use super::position_limits::{self, Held as ByPosition};
 use super::runs;
 use super::stopping::has_ended_task;
 use super::take_back;
@@ -90,8 +91,9 @@ pub fn tries_of(attempts: &[Value], saved: Option<i64>) -> Tries {
 
 /// `recoveryVisible`: whether a stored run shows in the recovery list.
 pub fn visible(state: &Shared, run: &Value) -> bool {
+    let has_refused = s(run, "phase") == "INTERRUPTED" && position_limits::has_refused(run);
     // What never began waits on its card, not here.
-    if run["cancelled"] == true || run[take_back::NOT_BEGUN] == true || s(run, "runId").is_empty() {
+    if (run["cancelled"] == true && !has_refused) || run[take_back::NOT_BEGUN] == true || s(run, "runId").is_empty() {
         return false;
     }
     let live = state.orchestrator.registry().run(s(run, "runId")).map(|(_, ctl)| ctl);
@@ -100,7 +102,7 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
     let settled = run["settled"] == true;
     match s(run, "phase") {
         "RUNNING" => live.as_ref().is_some_and(|c| !c.is_finalizing()) && !live_cancelled && run["dismissed"] != true,
-        "INTERRUPTED" => live.is_none() || (settled && feedback && !live_cancelled),
+        "INTERRUPTED" => live.is_none() || (settled && feedback && (!live_cancelled || has_refused)),
         "REVIEWED" => (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER || held(run)) && (live.is_none() || settled),
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
         "BLOCKED" | "NEEDS_REWORK" => sent_back(run),
@@ -224,6 +226,10 @@ pub struct Inspection {
     pub(super) halted_by_task: HashMap<String, String>,
     /// Why positions could not be read (`ORG_UNREADABLE` / `ORG_NOT_READ`), when that is why nobody may take a task.
     pub(super) unread: Option<(String, Option<&'static str>)>,
+    /// Verified delivered `(task_id, member_id, files)` for re-computing `positionNotice` inside the publish claim tx.
+    pub(super) delivered: Vec<(String, String, Vec<String>)>,
+    /// Verified candidate HEAD SHA when an unrecorded recollect commit was detected ahead of `run["candidateSha"]`.
+    pub(super) unrecorded_head: Option<String>,
 }
 
 /// What `inspect` reads from the database before it touches Git.
@@ -231,8 +237,8 @@ struct Facts {
     approved: Result<Vec<Value>, String>,
     policy: Result<(), String>,
     threads: HashMap<String, Value>,
-    /// The digest of what is shown of a result that can be written into the user's folder.
-    shown: Option<String>,
+    /// The base parts of the write-back digest for a local folder run.
+    write_back_parts: Option<[Value; 3]>,
     crew: Crew,
 }
 
@@ -254,8 +260,14 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
                     threads.insert(id, t);
                 }
             }
-            let shown = if run["targetKind"] == LOCAL_FOLDER { Some(super::shown::write_back(conn, &run)?) } else { None };
-            Ok(Facts { approved: assert_approved(conn, &run).map(|(t, _)| t), policy: assert_policy(conn, &run), threads, shown, crew })
+            let write_back_parts = if run["targetKind"] == LOCAL_FOLDER { Some(super::shown::write_back_parts(conn, &run)?) } else { None };
+            Ok(Facts {
+                approved: assert_approved(conn, &run).map(|(t, _)| t),
+                policy: assert_policy(conn, &run),
+                threads,
+                write_back_parts,
+                crew,
+            })
         })
         .await
 }
@@ -408,12 +420,13 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             } else {
                 "pending"
             };
+            let saved = th.and_then(|t| t["maxAttempts"].as_i64());
+            let limit = position_limits::limit_for(&facts.crew, run, task, saved, lineup::lock_of(&locks, id), last);
             let agent = locks.get(id).cloned().or_else(|| last.map(|l| l["agentId"].clone())).unwrap_or_else(|| task["agentId"].clone());
             let reason = if active { th.and_then(|t| t["latestLine"].as_str()).unwrap_or("等待派发") } else { "尚未启动" };
-            let saved = th.and_then(|t| t["maxAttempts"].as_i64());
             let mut row = json!({"id": id, "title": task["title"], "status": status, "agentId": agent, "attempts": attempts.len(),
-                "remaining": retries_left(&attempts, saved), "files": [], "reason": reason});
-            let tries = tries_of(&attempts, saved);
+                "remaining": retries_left(&attempts, limit), "files": [], "reason": reason});
+            let tries = tries_of(&attempts, limit);
             if tries.least < tries.most {
                 row["remainingRange"] = json!([tries.least, tries.most]);
             }
@@ -437,6 +450,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     }
     let mut actions: Vec<&str> = vec![];
     let mut integration: Option<Arc<RunIntegration>> = None;
+    let mut unrecorded_head: Option<String> = None;
     let unread = facts.crew.positions.unread_info().map(|(why, code)| (why.to_string(), code));
     let finish = |mut preview: Value,
                   rows: Vec<Value>,
@@ -444,23 +458,35 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                   integration,
                   resume_refused: Option<String>,
                   halted_by_task: HashMap<String, String>,
-                  unread: Option<(String, Option<&'static str>)>| {
+                  unread: Option<(String, Option<&'static str>)>,
+                  delivered: Vec<(String, String, Vec<String>)>,
+                  unrecorded_head: Option<String>| {
         preview["tasks"] = json!(rows);
         preview["actions"] = json!(actions);
-        Ok(Inspection { preview, integration, resume_refused, halted_by_task, unread })
+        Ok(Inspection { preview, integration, resume_refused, halted_by_task, unread, delivered, unrecorded_head })
     };
-    if run["cancelled"] == true || !present(run, "planId") || run["schemaVersion"] != 1 {
+    let has_refused = s(run, "phase") == "INTERRUPTED" && position_limits::has_refused(run);
+    if (run["cancelled"] == true && !has_refused) || run["schemaVersion"] != 1 {
         for row in &mut rows {
             set(row, "blocked", "仅有历史记录");
         }
-        return finish(preview, rows, actions, None, None, HashMap::new(), None);
+        return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![], None);
+    }
+    if !present(run, "planId") {
+        if !has_refused || active {
+            for row in &mut rows {
+                set(row, "blocked", "仅有历史记录");
+            }
+            return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![], None);
+        }
+        return inspect_planless_refused(run, &facts, answers, preview, rows, unread).await;
     }
     if run[take_back::NOT_BEGUN] == true {
         for row in &mut rows {
             set(row, "blocked", "没有开始");
         }
         preview["reason"] = json!(format!("这一轮没有开始，没有交给任何成员，项目没有任何改动。原因：{}", s(run, "summary")));
-        return finish(preview, rows, vec![], None, None, HashMap::new(), None);
+        return finish(preview, rows, vec![], None, None, HashMap::new(), None, vec![], None);
     }
     let phase = s(run, "phase");
     let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
@@ -473,12 +499,15 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         for row in rows.iter_mut().filter(|r| arr(&run["endedTasks"]).contains(&r["id"])) {
             set(row, "blocked", "你已经中止了这个任务，不会重做");
         }
-        if !active {
+        if !active && !has_refused {
             preview["reason"] = json!("你中止了其中的任务，这一轮不会再继续，也不会合入。可以结束这一轮。");
-            return finish(preview, rows, actions, None, None, HashMap::new(), None);
+            return finish(preview, rows, actions, None, None, HashMap::new(), None, vec![], None);
         }
     }
     let mut invalidated: Vec<String> = vec![];
+    // Tasks their member's position holds, those another member has by now, and what only has to be said.
+    let (mut held, mut moved, mut to_tell): (Vec<ByPosition>, Vec<String>, Vec<ByPosition>) = (vec![], vec![], vec![]);
+    let mut delivered: Vec<(String, String, Vec<String>)> = vec![];
     let mut exit_models: HashMap<String, String> = HashMap::new();
     // The first task positions let nobody go on with, and why.
     let mut halted: Option<(String, String)> = None;
@@ -539,9 +568,44 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             }
             let (branch, path, sha) = (s(run, "candidateBranch"), s(run, "candidatePath"), s(run, "candidateSha"));
             if !branch.is_empty() && !path.is_empty() && !sha.is_empty() {
-                integration = Some(Arc::new(
-                    RunIntegration::reconnect_in(answers, &base, Path::new(path), branch, sha).await.map_err(|e| e.to_string())?,
-                ));
+                let reconnected = match RunIntegration::reconnect_in(answers, &base, Path::new(path), branch, sha).await {
+                    Ok(r) => Ok(r),
+                    Err(e @ GitError::NoAnswer(_)) => Err(e),
+                    Err(first_err) if has_refused => {
+                        let pending: Vec<(std::path::PathBuf, String, String, Option<super::readback::Blobs>)> =
+                            position_limits::refused_tasks(run)
+                                .into_iter()
+                                .filter_map(|id| last_attempt(run, &id))
+                                .filter_map(|a| {
+                                    let blobs = match a[position_limits::REFUSED].get("blobs") {
+                                        None | Some(Value::Null) => None,
+                                        Some(v) => Some(serde_json::from_value(v.clone()).ok()?),
+                                    };
+                                    Some((
+                                        std::path::PathBuf::from(s(&a, "path")),
+                                        s(&a, "branch").to_string(),
+                                        s(&a, "input").to_string(),
+                                        blobs,
+                                    ))
+                                })
+                                .collect();
+                        match git_run::unrecorded_recollect_head(answers, &base, Path::new(path), branch, sha, &pending).await {
+                            Ok(Some(actual_sha)) => {
+                                unrecorded_head = Some(actual_sha.clone());
+                                RunIntegration::reconnect_in(answers, &base, Path::new(path), branch, &actual_sha).await
+                            }
+                            Ok(None) => Err(first_err),
+                            Err(e @ GitError::NoAnswer(_)) => Err(e),
+                            Err(GitError::Failed(_))
+                            | Err(GitError::NoStart(_))
+                            | Err(GitError::DeliveryChanged(_))
+                            | Err(GitError::OutOfScope { .. })
+                            | Err(GitError::Unclean { .. }) => Err(first_err),
+                        }
+                    }
+                    Err(first_err) => Err(first_err),
+                };
+                integration = Some(Arc::new(reconnected.map_err(|e| e.to_string())?));
             } else if run["interruptedPhase"] != "PREPARING"
                 || !branch.is_empty()
                 || !path.is_empty()
@@ -564,6 +628,9 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             }
             for row in rows.iter_mut() {
                 let id = s(row, "id").to_string();
+                if has_ended_task(run) && arr(&run["endedTasks"]).contains(&row["id"]) {
+                    continue;
+                }
                 let task = approved.iter().find(|t| t["id"] == id.as_str()).cloned().unwrap_or(Value::Null);
                 let tid = s(&run["taskThreads"], &id).to_string();
                 let th = thread(&tid);
@@ -571,6 +638,10 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     return Err("原执行线程缺失".into());
                 }
                 let Some(attempt) = last_attempt(run, &id) else { continue };
+                if attempt["invalidated"] == true && present(&attempt, "exitedAt") {
+                    invalidated.push(id);
+                    continue;
+                }
                 let attempts = row["attempts"].as_i64().unwrap_or(0);
                 let queued = !tid.is_empty()
                     && th.is_some_and(|t| {
@@ -618,22 +689,47 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     && th["receipt"]["status"] == "PASSED"
                     && attempt["exitCode"] == 0
                 {
-                    let scope: Option<Vec<String>> =
-                        task["writeScope"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
-                    let mut files = integ
-                        .verify_delivery(answers, s(&attempt, "input"), s(&attempt, "before"), s(&attempt, "after"), scope.as_deref())
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    let merging = phase == "REVIEWED"
+                        || run["interruptedPhase"] == "PUBLISHING"
+                        || (phase == "INTERRUPTED" && run["blockReason"] == position_limits::SCOPE_REFUSED);
+                    let (mut files, mut refused) = position_limits::verify(&facts.crew, &integ, answers, &attempt, &task, merging).await?;
+                    let mut delivered_member = s(&attempt, "agentId").to_string();
                     // Left as it was by the member that went on with it: what it stands for is the delivery before.
                     let earlier = |a: &Value| a["receipt"] == "PASSED" && present(a, "after") && a["before"] != a["after"];
-                    if files.is_empty()
+                    if refused.is_none()
+                        && files.is_empty()
                         && attempt["before"] == attempt["after"]
                         && let Some(a) = attempts_of(run, &id).into_iter().rfind(earlier)
                     {
-                        files = integ
-                            .verify_delivery(answers, s(&a, "input"), s(&a, "before"), s(&a, "after"), scope.as_deref())
-                            .await
-                            .map_err(|e| e.to_string())?;
+                        delivered_member = s(&a, "agentId").to_string();
+                        (files, refused) = position_limits::verify(&facts.crew, &integ, answers, &a, &task, merging).await?;
+                    }
+                    if merging {
+                        let mut all = files.clone();
+                        if let Some(ref r) = refused {
+                            for f in &r.files {
+                                if !all.contains(f) {
+                                    all.push(f.clone());
+                                }
+                            }
+                        }
+                        delivered.push((id.clone(), delivered_member, all));
+                    }
+                    match refused {
+                        Some(refused) if merging => to_tell.push(refused),
+                        Some(refused) => {
+                            let lock = lineup::lock_of(&locks, &id).filter(|lock| attempt["agentId"] != *lock);
+                            if lock.is_some_and(|lock| position_limits::takes_on(&facts.crew, &task, &refused, lock)) {
+                                moved.push(id.clone());
+                                invalidated.push(id);
+                            } else {
+                                set(row, "blocked", &refused.reason());
+                                row["files"] = json!(files);
+                                held.push(refused);
+                            }
+                            continue;
+                        }
+                        None => {}
                     }
                     let stale = arr(&task["dependsOn"]).iter().any(|dep| {
                         let dep = dep.as_str().unwrap_or_default();
@@ -665,6 +761,28 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     .map_err(|e| e.to_string())?;
                     row["files"] = json!(files);
                     row["diff"] = json!(diff);
+                    if attempt[position_limits::REFUSED].is_object() {
+                        match position_limits::verify_refused(&facts.crew, &attempt, &task, &files) {
+                            Some(refused) => {
+                                let lock = lineup::lock_of(&locks, &id).filter(|lock| attempt["agentId"] != *lock);
+                                if run["cancelled"] != true
+                                    && !has_ended_task(run)
+                                    && lock.is_some_and(|lock| position_limits::takes_on(&facts.crew, &task, &refused, lock))
+                                {
+                                    moved.push(id.clone());
+                                    invalidated.push(id);
+                                } else {
+                                    set(row, "blocked", &refused.reason());
+                                    held.push(refused);
+                                }
+                            }
+                            None if run["cancelled"] == true || has_ended_task(run) => {
+                                set(row, "blocked", "这一轮已被中止，不会重收；成果目录仍保留");
+                            }
+                            None => set(row, "retry", "职位限制已放宽，可以继续重新收下保留的工作目录内容"),
+                        }
+                        continue;
+                    }
                     set(row, "retry", "已退出，保留旧工作树并另开一次尝试");
                     let cp = &attempt["checkpoint"];
                     if cp.is_object() {
@@ -703,11 +821,22 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 }
                 if hit.contains(&id) && !row["checkpoint"].is_object() {
                     let status = if row["attempts"].as_i64().unwrap_or(0) > 0 { "retry" } else { "waiting" };
-                    set(row, status, "前置或验收输入已变化，需重新执行");
+                    let changed = "前置或验收输入已变化，需重新执行";
+                    set(row, status, if moved.contains(&id) { "已改派，由新的成员在现有内容上重做" } else { changed });
                     row.as_object_mut().map(|m| m.remove("sha"));
                 }
                 if row["status"] != "reuse" && row["remaining"].as_i64().unwrap_or(0) == 0 {
-                    let reason = format!("已用尽 {} 次尝试", row["attempts"]);
+                    let task = tasks.iter().find(|t| t["id"] == id.as_str()).unwrap_or(&Value::Null);
+                    let last = last_attempt(run, &id);
+                    let made = row["attempts"].as_i64().unwrap_or(0);
+                    let reason = match ByPosition::spent(&facts.crew, task, lineup::lock_of(&locks, &id), last.as_ref(), made) {
+                        Some(spent) => {
+                            let reason = spent.reason();
+                            held.push(spent);
+                            reason
+                        }
+                        None => format!("已用尽 {} 次尝试", row["attempts"]),
+                    };
                     set(row, "blocked", &reason);
                 }
                 let task = tasks.iter().find(|t| t["id"] == id.as_str());
@@ -721,7 +850,37 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 statuses.insert(id, s(row, "status").to_string());
             }
             let all_reuse = rows.iter().all(|r| r["status"] == "reuse");
-            if rows.iter().any(|r| r["status"] == "blocked") {
+            let stopped = run["cancelled"] == true || has_ended_task(run);
+            if let Some(first) = held.first() {
+                // Its own reason and its own way out. With another task in the way nobody can go on after that either.
+                let alone = !stopped && rows.iter().all(|r| r["status"] != "blocked" || held.iter().any(|h| r["id"] == h.task.as_str()));
+                let suggestion = position_limits::way_out(&facts.crew, run, agents, &rows, &exit_models, first, alone && !prepare);
+                if !actions.contains(&"end") {
+                    actions.push("end");
+                }
+                if !arr(&suggestion["alternatives"]).is_empty() {
+                    actions.push("reassign");
+                }
+                // A task that waits for these and that nobody may take either is told as it is without them.
+                let waits = |id: &str| rows.iter().any(|r| r["id"] == id && r["status"] != "reuse" && r["status"] != "blocked");
+                let next = lineup::resumed(&facts.crew, run).into_iter().find(|(id, next)| next.entries.is_empty() && waits(id));
+                let barred = if stopped {
+                    None
+                } else {
+                    next.and_then(|(id, _)| {
+                        let task = tasks.iter().find(|t| t["id"] == id.as_str())?;
+                        let why = facts.crew.barred(task, lineup::lock_of(&locks, &id))?;
+                        Some(format!("现在继续不了：“{}”按组织架构不能派工。{why}", s(task, "title")))
+                    })
+                };
+                preview["reason"] = json!(format!("{}{}", barred.unwrap_or_default(), s(&suggestion, "reason")));
+                preview["suggestion"] = suggestion;
+            } else if stopped {
+                if !actions.contains(&"end") {
+                    actions.push("end");
+                }
+                preview["reason"] = json!("这一轮已被中止，不会再继续，也不会合入。可以结束这一轮。");
+            } else if rows.iter().any(|r| r["status"] == "blocked") {
                 preview["reason"] = json!("有任务无法安全续做，请核对现场");
             } else if tasks.iter().any(|t| {
                 exit_models.get(s(t, "id")).is_some_and(|m| {
@@ -736,20 +895,39 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 }
                 actions.push("prepare");
                 preview["reason"] = json!("离线准备并只重验原提交，不重新派工、不自动合入");
-            } else if phase == "REVIEWED" || (phase == "INTERRUPTED" && run["interruptedPhase"] == "PUBLISHING") {
-                if !all_reuse || !has_review(run) || (run["resumed"] != true && !held(run) && run["publishIntent"] != run["candidateSha"]) {
+            } else if phase == "REVIEWED"
+                || (phase == "INTERRUPTED"
+                    && (run["interruptedPhase"] == "PUBLISHING" || run["blockReason"] == position_limits::SCOPE_REFUSED))
+            {
+                if !all_reuse
+                    || !has_review(run)
+                    || (run["resumed"] != true
+                        && !super::delivery::held(run)
+                        && run["publishIntent"] != run["candidateSha"]
+                        && run["blockReason"] != position_limits::SCOPE_REFUSED)
+                {
                     return Err("缺少与候选一致的验收记录".into());
                 }
                 actions.push("publish");
                 preview["reason"] = json!("已通过复核，等待确认合入");
+                let notices = position_limits::notices(&to_tell);
                 if local {
-                    preview["shown"] = json!(facts.shown);
+                    if let Some(parts) = &facts.write_back_parts {
+                        preview["shown"] = json!(super::shown::write_back_from_parts(parts, &notices));
+                    }
                     let record = &run["writeBack"];
                     preview["reason"] =
                         json!(record["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("已通过复核，等你确认写回文件夹"));
                     if record["state"] == "conflict" && record["conflicts"].as_array().is_some_and(|c| !c.is_empty()) {
                         actions.push("overwrite");
                     }
+                } else if !notices.is_empty() {
+                    preview["shown"] = json!(super::shown::publish_git(run, &notices));
+                }
+                if !notices.is_empty() {
+                    preview["positionNotice"] = json!(notices);
+                    preview["reason"] =
+                        json!(format!("{}。{}", s(&preview, "reason").trim_end_matches('。'), position_limits::notice(&to_tell)));
                 }
             } else {
                 // Who would go on, and with what: agreed to with the click.
@@ -879,7 +1057,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     match checked {
         Ok(Some(_)) => {
             preview["reason"] = json!(format!("{LANDED}，只需补记"));
-            return finish(preview, rows, vec![], integration, None, HashMap::new(), None);
+            return finish(preview, rows, vec![], integration, None, HashMap::new(), None, vec![], None);
         }
         Ok(None) => {}
         Err(message) => {
@@ -890,7 +1068,129 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             }
         }
     }
-    finish(preview, rows, actions, integration, halted.map(|(_, why)| why), halted_by_task, unread)
+    finish(preview, rows, actions, integration, halted.map(|(_, why)| why), halted_by_task, unread, delivered, unrecorded_head)
+}
+
+/// Inspects a run without a `planId` (e.g. `@member` direct dispatch or MCP `dispatch_worker`) that has
+/// unhandled position-refused deliveries: shows real refusal reasons/files/worktree and offers `end` only
+/// (no `reassign`, no `resume`, and no mention of "改派").
+async fn inspect_planless_refused(
+    run: &Value,
+    facts: &Facts,
+    answers: &Answers,
+    mut preview: Value,
+    mut rows: Vec<Value>,
+    unread: Option<(String, Option<&'static str>)>,
+) -> ApiResult<Inspection> {
+    let mut tasks = arr(&run["tasks"]);
+    let refused_ids = position_limits::refused_tasks(run);
+    // Planless runs (`@member` / MCP) do not persist `run["tasks"]` (which `approve.rs` writes);
+    // reconstruct task rows from `taskThreads` + `thread_nodes` + `refused_ids` so every refused task is shown.
+    if rows.is_empty() {
+        let mut ids: Vec<String> = Vec::new();
+        if let Some(map) = run["taskThreads"].as_object() {
+            for k in map.keys() {
+                if !ids.contains(k) {
+                    ids.push(k.clone());
+                }
+            }
+        }
+        for id in &refused_ids {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        let locks = run["lockedAgentIds"].as_object().cloned().unwrap_or_default();
+        for id in ids {
+            let tid = s(&run["taskThreads"], &id);
+            let th = facts.threads.get(tid);
+            let attempts = attempts_of(run, &id);
+            let last = attempts.last();
+            let title = th
+                .and_then(|t| t["title"].as_str())
+                .filter(|t| !t.is_empty())
+                .or_else(|| run["goal"].as_str().filter(|g| !g.is_empty()))
+                .unwrap_or(&id)
+                .to_string();
+            let agent = locks
+                .get(&id)
+                .cloned()
+                .or_else(|| last.map(|l| l["agentId"].clone()))
+                .or_else(|| th.map(|t| t["agentId"].clone()))
+                .filter(|v| v.is_string())
+                .unwrap_or_else(|| json!(""));
+            let target_files = th.and_then(|t| t.get("targetFiles")).cloned().unwrap_or_else(|| json!([]));
+            tasks.push(json!({"id": id, "title": title, "agentId": agent, "targetFiles": target_files}));
+            rows.push(json!({
+                "id": id, "title": title, "status": "blocked", "agentId": agent,
+                "attempts": attempts.len(), "remaining": 0, "files": [], "reason": ""
+            }));
+        }
+    }
+    let base = git_base(run).ok();
+    let mut held: Vec<ByPosition> = Vec::new();
+    for row in rows.iter_mut() {
+        let id = s(row, "id").to_string();
+        if has_ended_task(run) && arr(&run["endedTasks"]).contains(&row["id"]) {
+            set(row, "blocked", "你已经中止了这个任务，不会重做");
+            continue;
+        }
+        if refused_ids.contains(&id)
+            && let Some(attempt) = last_attempt(run, &id)
+        {
+            row["worktree"] = attempt["path"].clone();
+            let recorded_files: Vec<String> =
+                arr(&attempt[position_limits::REFUSED]["files"]).into_iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+            let (files, inspect_note) = if let Some(ref base) = base {
+                match git_run::inspect_attempt(answers, base, Path::new(s(&attempt, "path")), s(&attempt, "branch"), s(&attempt, "input"))
+                    .await
+                {
+                    Ok((files, diff)) => {
+                        row["diff"] = json!(diff);
+                        (if files.is_empty() { recorded_files } else { files }, None)
+                    }
+                    Err(error) => (recorded_files, Some(format!("（工作树核对未完成：{error}）"))),
+                }
+            } else {
+                (recorded_files, Some("（未核对工作树：缺少 Git 基线信息）".to_string()))
+            };
+            row["files"] = json!(files);
+            let by_pos = ByPosition::recorded(
+                id.clone(),
+                files.clone(),
+                position_limits::planless_why(s(&attempt[position_limits::REFUSED], "why")),
+            );
+            let row_reason = match inspect_note {
+                Some(note) => format!("{}{note}", by_pos.reason()),
+                None => by_pos.reason(),
+            };
+            set(row, "blocked", &row_reason);
+            held.push(by_pos);
+        } else {
+            set(row, "blocked", "未交付，不会继续");
+        }
+    }
+    let reasons: Vec<String> = held
+        .iter()
+        .map(|h| {
+            let title = tasks.iter().find(|t| t["id"] == h.task.as_str()).map_or(h.task.as_str(), |t| s(t, "title"));
+            format!("“{title}”：{}", h.reason())
+        })
+        .collect();
+    let way = position_limits::way_out_text(position_limits::Reassign::Disallowed, false, false, !held.is_empty(), false);
+    let lead = if run["cancelled"] == true { "你中止了这一轮，但有交付被职位限制拦下，未合入。" } else { "" };
+    preview["reason"] = json!(format!("{lead}{}{way}", reasons.join("；")));
+    preview["tasks"] = json!(rows);
+    preview["actions"] = json!(["end"]);
+    Ok(Inspection {
+        preview,
+        integration: None,
+        resume_refused: None,
+        halted_by_task: HashMap::new(),
+        unread,
+        delivered: vec![],
+        unrecorded_head: None,
+    })
 }
 
 /// `recoveryAgents`: busy members show as running.

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::delivery::{self, Reason, Verdict};
 use super::git_run::{Merge, RunIntegration};
 use super::managed::{Run, get_thread, persist_logged};
+use super::position_limits;
 use super::preflight::Unprepared;
 use super::review::{self, ReviewInput};
 use super::stopping::{self, Late};
@@ -41,6 +42,24 @@ pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunI
         return ("REVIEWED", told.into());
     }
     persist_logged(state, run, "PUBLISHING").await;
+    // Same pre-landing position scope gate as Git auto-merge (`merge`): never write out-of-scope
+    // files into the user's folder automatically; stop at INTERRUPTED and let the user decide in recovery.
+    if let Err(why) = position_limits::before_merge(
+        state,
+        run,
+        integration.execution_path.clone(),
+        super::git_run::Answers::of_one_check(super::git_run::GIT_TIME_LIMIT),
+    )
+    .await
+    {
+        run.evidence.insert("publishIntent".into(), json!(""));
+        run.evidence.insert("blockReason".into(), json!(position_limits::SCOPE_REFUSED));
+        if run.aborted() || run.stops.stopped() {
+            run.cancelled = true;
+            return ("INTERRUPTED", format!("本轮已取消，未写回你的文件夹。{why}"));
+        }
+        return ("INTERRUPTED", format!("写回前又核对了一次职位写入范围，候选已保留，未写回你的文件夹。{why}"));
+    }
     let mut stored = run.snapshot("PUBLISHING", None);
     stored["runId"] = json!(run.run_id);
     // Taken with the project's lock in hand, as the last thing before the folder is touched: from there a
@@ -108,7 +127,8 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
         run.cancelled = true;
         return ("INTERRUPTED", true, "本轮已取消，未合入。".into());
     }
-    let merge = integration.merge(sha).await;
+    let merge =
+        integration.merge_checked(sha, |candidate_path, answers| position_limits::before_merge(state, run, candidate_path, answers)).await;
     match merge.leaves() {
         Some(true) => drop(run.evidence.insert(MERGE_LEFT.into(), json!(true))),
         Some(false) => drop(run.evidence.insert(MERGE_LEFT.into(), Value::Null)),
@@ -120,6 +140,15 @@ pub(super) async fn merge(state: &Shared, run: &mut Run, integration: &RunIntegr
         Merge::Unknown { why, .. } => {
             landing.unsure();
             return ("REVIEWED", true, format!("主控验收通过，但{}", unconfirmed(&why)));
+        }
+        Merge::ScopeRefused(why) => {
+            run.evidence.insert("publishIntent".into(), json!(""));
+            run.evidence.insert("blockReason".into(), json!(position_limits::SCOPE_REFUSED));
+            if landing.done(false) {
+                run.cancelled = true;
+                return ("INTERRUPTED", true, format!("本轮已取消，未合入。{why}"));
+            }
+            return ("INTERRUPTED", true, format!("合入前又核对了一次职位写入范围，候选已保留，未合入。{why}"));
         }
         Merge::Refused { why, .. } | Merge::Half(why) => return not_merged(run, landing, &why),
     };
@@ -763,7 +792,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
             if let Some(th) = get_thread(state, run.thread_of(s(t, "id")).unwrap_or_default()).await
                 && th["attempt"].as_i64() >= th["maxAttempts"].as_i64()
             {
-                exhausted.push(format!("{} {}/{}", s(t, "id"), th["attempt"], th["maxAttempts"]));
+                let spent = position_limits::before_rework(state, &run.run_id, s(t, "id"), &th).await.and_then(|k| k.spent);
+                let why = spent.map_or(String::new(), |why| format!("（{why}）"));
+                exhausted.push(format!("{} {}/{}{why}", s(t, "id"), th["attempt"], th["maxAttempts"]));
             }
         }
         result = if verdict.verdict == "NEEDS_REWORK" {

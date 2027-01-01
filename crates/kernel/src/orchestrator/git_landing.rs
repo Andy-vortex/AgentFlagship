@@ -185,6 +185,8 @@ pub enum Merge {
     Half(String),
     /// Git did not say whether the branch has it. `begun`: the merge was, so files may be half done.
     Unknown { why: String, begun: bool },
+    /// Refused by the pre-merge position scope re-check after taking the merge lock; nothing in the user branch moved.
+    ScopeRefused(String),
 }
 
 impl Merge {
@@ -194,7 +196,7 @@ impl Merge {
         match self {
             Merge::Merged { .. } | Merge::Refused { looked: true, .. } => Some(false),
             Merge::Half(_) | Merge::Unknown { begun: true, .. } => Some(true),
-            Merge::Refused { looked: false, .. } | Merge::Unknown { begun: false, .. } => None,
+            Merge::Refused { looked: false, .. } | Merge::Unknown { begun: false, .. } | Merge::ScopeRefused(_) => None,
         }
     }
 }
@@ -234,6 +236,15 @@ impl RunIntegration {
 
     /// Fast-forwards the original branch to the verified candidate and looks at what came of it.
     pub async fn merge(&self, expected: &str) -> Merge {
+        self.merge_checked(expected, |_, _| async { Ok(()) }).await
+    }
+
+    /// [`RunIntegration::merge`], running `check` after taking the merge lock and before touching the target branch.
+    pub async fn merge_checked<F, Fut>(&self, expected: &str, check: F) -> Merge
+    where
+        F: FnOnce(PathBuf, Answers) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
         let state = self.state.lock().await;
         let why = |e: &GitError| format!("{e} ({})", self.candidate_branch);
         if expected != state.integrated {
@@ -254,6 +265,9 @@ impl RunIntegration {
                 };
             }
         };
+        if let Err(reason) = check(self.execution_path.clone(), anew()).await {
+            return Merge::ScopeRefused(reason);
+        }
         let args = ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", expected];
         let ran = act_within(ws, &args, self.merge_limit).await;
         // Whatever Git said of the merge, the branch decides.
@@ -308,7 +322,7 @@ impl RunIntegration {
     pub async fn publish(&self, expected: &str) -> (bool, Option<String>) {
         match self.merge(expected).await {
             Merge::Merged { .. } => (true, None),
-            Merge::Refused { why, .. } | Merge::Half(why) | Merge::Unknown { why, .. } => (false, Some(why)),
+            Merge::Refused { why, .. } | Merge::Half(why) | Merge::Unknown { why, .. } | Merge::ScopeRefused(why) => (false, Some(why)),
         }
     }
 }

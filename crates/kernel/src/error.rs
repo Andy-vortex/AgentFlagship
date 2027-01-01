@@ -66,6 +66,10 @@ impl ApiError {
         // `retold` has words for the user, whatever is behind them.
         if self.status == StatusCode::INTERNAL_SERVER_ERROR { format!("{doing}时出错") } else { self.message }
     }
+    /// Internal detail for server-side logs only; never sent to clients.
+    pub fn log_detail(&self) -> &str {
+        self.detail.as_deref().unwrap_or(&self.message)
+    }
     pub fn unavailable() -> Self {
         Self::internal("database thread is not running")
     }

@@ -719,7 +719,7 @@ async fn verify_delivery_distinguishes_parallel_merges_and_rejects_changed_or_re
     );
     let scope_err =
         edited.verify_delivery(&Answers::never_reused(), &f.initial, &f.initial, &first, Some(&["two".into()])).await.unwrap_err();
-    assert!(matches!(scope_err, GitError::Failed(_)), "{scope_err:?}");
+    assert_eq!(scope_err, GitError::OutOfScope { files: vec!["one".into()], merging: None });
 
     // Restoring `one` to its original bytes still counts as modified after delivery.
     let restored = commit_file(&orig_run.execution_path, "one", "first").await;
@@ -1191,4 +1191,38 @@ async fn every_one_of_several_commits_is_looked_at() {
             assert_eq!(assert_commits(answers, ws, set).await.is_ok(), all, "{set:?}");
         }
     }
+}
+
+/// All files outside are named, however they came to be outside, and the text names the first as it always did (R7).
+#[tokio::test]
+async fn every_file_outside_of_the_scope_is_told() {
+    let f = GitFixture::new("st3-outside").await;
+    let run = RunIntegration::open(&f.workspace, "outside").await.unwrap();
+    let _guard = CleanupDir(run.scratch.clone());
+    let scope: &[String] = &["src".into()];
+    let files = |e: GitError| match e {
+        GitError::OutOfScope { files, merging: None } => files,
+        e => panic!("{e:?}"),
+    };
+    // Renamed into the scope: where it was lies outside.
+    let moved = f.child("moved", None).await;
+    std::fs::create_dir_all(moved.execution_path.join("src")).unwrap();
+    git(&moved.execution_path, &["mv", "base.txt", "src/base.txt"]).await.unwrap();
+    std::fs::write(moved.execution_path.join("z.txt"), "z\n").unwrap();
+    let error = run.stage(&moved, &f.initial, Some(scope), None).await.unwrap_err();
+    assert_eq!(error.to_string(), "改动超出了写入范围：\"base.txt\"");
+    assert_eq!(files(error), ["base.txt", "z.txt"]);
+    // Another repository recorded as a file.
+    let module = f.child("module", None).await;
+    git(&module.execution_path, &["update-index", "--add", "--cacheinfo", &format!("160000,{},mod", f.initial)]).await.unwrap();
+    assert_eq!(files(run.stage(&module, &f.initial, Some(scope), None).await.unwrap_err()), ["mod"]);
+    // Nothing allowed is not "no limit", and nothing delivered is within it.
+    let none = f.child("none", None).await;
+    assert_eq!(run.stage(&none, &f.initial, Some(&[]), None).await.unwrap().files, Vec::<String>::new());
+    std::fs::write(none.execution_path.join("one.txt"), "1\n").unwrap();
+    assert_eq!(files(run.stage(&none, &f.initial, Some(&[]), None).await.unwrap_err()), ["one.txt"]);
+    assert_eq!(run.source_ref().await, f.initial);
+    let merging = GitError::OutOfScope { files: vec!["a".into(), "b".into()], merging: Some("mine".into()) };
+    assert_eq!(merging.to_string(), "mine 的成果没能收进来：改动超出了写入范围：\"a\"");
+    run.close(false).await.unwrap();
 }

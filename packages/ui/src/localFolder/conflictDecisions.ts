@@ -1,7 +1,7 @@
 // Pure state machine and helpers for per-file write-back conflict resolution (L9C-UI).
 // Keep this file free of React/DOM imports so unit tests can load it directly.
 import type { ConflictContentResponse, OverwriteDecision, WriteBack } from '@agent-office/shared';
-import { shownPath, wholePath } from './model.ts';
+import { countText, shownPath, wholePath } from './model.ts';
 
 export type ConflictEntry = NonNullable<WriteBack['conflicts']>[number];
 export type ConflictChoice = 'undecided' | 'useMember' | 'keepMine';
@@ -49,6 +49,7 @@ export const MISMATCH_NOTE = '名单变了，请重新看一遍';
 export const UNSURE_SUBMIT_NOTE = '不知道写没写成，已重新核对，请以当前卡片和交付回执为准。';
 export const UNSURE_READ_NOTE = '不知道读没读到，请点「重新读取」再试一次。';
 export const NOT_SUBMITTED_NOTE = '这一下没有提交，卡片刚刚更新过或连接断开了，请核对后再按一次';
+export const INVALID_SUBMIT_NOTE = '当前还有文件正在读取或表态未完成，这次没有提交，请核对后再确认。';
 export const SENT_UNTRACKED_NOTE =
   '这一下已经发出去了，但当前状态已切换，这边不再跟进结果；请以当前卡片和交付回执为准，不要直接再按一次。';
 
@@ -275,27 +276,108 @@ export interface DecisionSummary {
   useMemberCount: number;
   keepMineCount: number;
   undecidedCount: number;
+  loadingCount: number;
   allDecided: boolean;
+  canConfirm: boolean;
+  confirmBlockedReason: string | null;
+}
+
+function hasValidUseMemberSeen(row: ConflictRowState): boolean {
+  return (
+    row.content.status === 'loaded' &&
+    row.content.data.canUseMember &&
+    Boolean(row.content.data.seen) &&
+    row.seenForChoice === row.content.data.seen
+  );
 }
 
 export function summarizeDecisions(state: ConflictDecideState): DecisionSummary {
   let useMemberCount = 0;
   let keepMineCount = 0;
+  const loadingRows: ConflictRowState[] = [];
+  const failedUndecidedRows: ConflictRowState[] = [];
+  const staleUndecidedRows: ConflictRowState[] = [];
+  const invalidUseMemberRows: ConflictRowState[] = [];
+
   for (const row of state.rows) {
-    if (row.choice === 'useMember') useMemberCount += 1;
-    else if (row.choice === 'keepMine') keepMineCount += 1;
+    if (row.content.status === 'loading') loadingRows.push(row);
+    if (row.choice === 'useMember') {
+      useMemberCount += 1;
+      if (row.content.status !== 'loading' && !hasValidUseMemberSeen(row)) {
+        invalidUseMemberRows.push(row);
+      }
+    } else if (row.choice === 'keepMine') {
+      keepMineCount += 1;
+    } else {
+      if (row.content.status === 'error') failedUndecidedRows.push(row);
+      else if (row.notice) staleUndecidedRows.push(row);
+    }
   }
   const total = state.rows.length;
   const decided = useMemberCount + keepMineCount;
   const undecidedCount = total - decided;
+  const allDecided = total > 0 && undecidedCount === 0;
+
+  let confirmBlockedReason: string | null = null;
+  if (total === 0) {
+    confirmBlockedReason = '当前没有需要处理的冲突文件。';
+  } else if (loadingRows.length > 0) {
+    confirmBlockedReason =
+      loadingRows.length === 1
+        ? `${shownPath(loadingRows[0].path)} 正在重新读取，读完后再确认。`
+        : `${shownPath(loadingRows[0].path)} 等 ${countText(loadingRows.length)} 个文件正在重新读取，读完后再确认。`;
+  } else if (invalidUseMemberRows.length > 0) {
+    confirmBlockedReason = `${shownPath(invalidUseMemberRows[0].path)} 的表态已失效，请重新查看两边内容并决定后再确认。`;
+  } else if (undecidedCount > 0) {
+    if (failedUndecidedRows.length > 0) {
+      const first = failedUndecidedRows[0];
+      const unsure = first.content.status === 'error' && first.content.unsure;
+      const reason = unsure ? '还没读到内容' : '读取失败';
+      confirmBlockedReason =
+        undecidedCount === 1
+          ? `${shownPath(first.path)} ${reason}，请重新读取或改选「留我的」后再确认。`
+          : `${shownPath(first.path)} ${reason}，且共有 ${countText(undecidedCount)} 个文件还没决定，全部表态后才能确认。`;
+    } else if (staleUndecidedRows.length > 0) {
+      confirmBlockedReason =
+        undecidedCount === 1
+          ? `${shownPath(staleUndecidedRows[0].path)} 的表态已失效，请重新决定后再确认。`
+          : `还有 ${countText(undecidedCount)} 个文件还没决定（含 ${shownPath(staleUndecidedRows[0].path)} 表态已失效），全部表态后才能确认。`;
+    } else {
+      confirmBlockedReason = `还有 ${countText(undecidedCount)} 个文件还没决定，全部表态后才能确认。`;
+    }
+  }
+
   return {
     total,
     decided,
     useMemberCount,
     keepMineCount,
     undecidedCount,
-    allDecided: total > 0 && undecidedCount === 0,
+    loadingCount: loadingRows.length,
+    allDecided,
+    canConfirm: confirmBlockedReason === null,
+    confirmBlockedReason,
   };
+}
+
+/**
+ * Returns `null` if and only if `buildOverwriteDecisions(conflicts, state)` will return a valid payload;
+ * otherwise returns the truthful reason why confirmation is currently disabled.
+ */
+export function confirmBlocker(
+  conflicts: readonly ConflictEntry[],
+  state: ConflictDecideState,
+): string | null {
+  if (conflicts.length === 0 || state.rows.length !== conflicts.length) {
+    return '冲突名单正在更新，请重新核对后再确认。';
+  }
+  const byPath = new Map(state.rows.map((row) => [row.path, row]));
+  for (const conflict of conflicts) {
+    if (!byPath.has(conflict.path)) {
+      return '冲突名单正在更新，请重新核对后再确认。';
+    }
+  }
+  return summarizeDecisions(state).confirmBlockedReason;
 }
 
 export function confirmSummaryText(useMemberCount: number, keepMineCount: number): string {
@@ -308,13 +390,14 @@ export function confirmSummaryText(useMemberCount: number, keepMineCount: number
 /**
  * Builds the `decisions` payload with paths taken byte-for-byte from `conflicts` (same count and order),
  * and `seen` taken exclusively from the currently displayed content response.
- * Returns `null` if any file is undecided or missing a valid current `seen`.
+ * Returns `null` if any file is loading, undecided, or missing a valid current `seen`.
  */
 export function buildOverwriteDecisions(
   conflicts: readonly ConflictEntry[],
   state: ConflictDecideState,
 ): OverwriteDecision[] | null {
   if (conflicts.length === 0 || state.rows.length !== conflicts.length) return null;
+  if (state.rows.some((row) => row.content.status === 'loading')) return null;
   const byPath = new Map(state.rows.map((row) => [row.path, row]));
   const decisions: OverwriteDecision[] = [];
   for (const conflict of conflicts) {
@@ -324,10 +407,7 @@ export function buildOverwriteDecisions(
       decisions.push({ path: conflict.path, choice: 'keepMine' });
       continue;
     }
-    if (row.content.status !== 'loaded' || !row.content.data.canUseMember || !row.content.data.seen) {
-      return null;
-    }
-    if (row.seenForChoice !== row.content.data.seen) {
+    if (!hasValidUseMemberSeen(row) || row.content.status !== 'loaded' || !row.content.data.seen) {
       return null;
     }
     decisions.push({

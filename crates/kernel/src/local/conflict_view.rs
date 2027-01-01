@@ -15,7 +15,7 @@ use super::drift;
 use super::journal::is_absent;
 use super::mirror::out::{self, Recorded};
 use super::mirror::{MirrorError, Source};
-use super::publish::{AWAY, SHOWN_IN_MESSAGE, blocking, row_can_use_member, target};
+use super::publish::{AWAY, OPT_KEEP_MINE, SHOWN_IN_MESSAGE, blocking, row_can_use_member, target};
 use super::registry;
 use super::said;
 use super::scan::{CLOUD_ATTRIBUTES, Native};
@@ -530,9 +530,9 @@ pub async fn prepare_overwrite(
             let reason = row["text"].as_str().unwrap_or_default();
             let safe = said::name(rel);
             let msg = if reason.is_empty() {
-                format!("“{safe}”不能改用成员的版本，可以改选“保留我的版本”。")
+                format!("“{safe}”不能改用成员的版本，可以改选“{OPT_KEEP_MINE}”。")
             } else {
-                format!("“{safe}”不能改用成员的版本：{reason}。可以改选“保留我的版本”，或处理好后再试。")
+                format!("“{safe}”不能改用成员的版本：{reason}。可以改选“{OPT_KEEP_MINE}”，或处理好后再试。")
             };
             return Err(ApiError::conflict(msg, Some("OVERWRITE_NOT_ALLOWED_FOR_FILE")));
         }

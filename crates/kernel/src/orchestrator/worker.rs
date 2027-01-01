@@ -19,6 +19,7 @@ use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
 use super::lineup::Pinned;
 use super::managed::{RunRef, emit, get_thread, persist_logged, update_thread};
+use super::position_limits;
 use super::receipt::{Exit, ReceiptInput, ReceiptMeta, prompt, prompt_too_long_message, receipt_with, worker_args};
 use super::stopping::{self, Decision};
 use super::text::{js_head, js_len, js_tail};
@@ -677,6 +678,9 @@ where
     if resumed {
         integration.assert_ready().await.map_err(|e| e.to_string())?;
     }
+    // The limits of the member's position, as they are now.
+    let kept = position_limits::begin(state, run_ref, job, thread).await?;
+    let thread = &kept.thread;
     let worktrees = Worktrees::new(&state.data_dir);
     let ctx = worktrees
         .prepare(&state.db, std::path::Path::new(&workspace), &session_id, tid, Some(&job.base))
@@ -757,6 +761,7 @@ where
     let started_at = util::now_ms();
     let timeout_s =
         state.db.call(|c| super::store::read_policy(c)).await.ok().and_then(|p| p["workerTimeoutSeconds"].as_i64()).unwrap_or(600).max(0);
+    let timeout_s = kept.applied.time_limit(s(&job.agent, "id"), timeout_s);
     let (goal, prerequisites_disabled, revision) = {
         let run = run_ref.lock().await;
         let writing =
@@ -854,8 +859,12 @@ where
         s(&job.agent, "kind") == "cli" && exit.started && exit.code.is_some_and(|c| c != 0) && !aborted && !exit.timed_out && !cancelled;
     let checkpoint = crashed && plan_id.is_some_and(|p| p.as_str().is_some_and(|p| !p.is_empty()));
     let log = rt.log();
-    let current = get_thread(state, tid).await.unwrap_or_else(|| thread.clone());
-    let (prior, kept, going_on) = {
+    let mut current = get_thread(state, tid).await.unwrap_or_else(|| thread.clone());
+    let kept = position_limits::after(state, run_ref, job, &current, attempt_no).await;
+    if let Ok(kept) = &kept {
+        current = kept.thread.clone();
+    }
+    let (prior, carry_kept, going_on) = {
         let run = run_ref.lock().await;
         (super::readback::prior_files(&run, &task_id), carry_on::kept(&run, &job.task), carry_on::going_on(&run))
     };
@@ -882,10 +891,11 @@ where
         setup_failed: run_outcome.setup_failed,
         prompt_chars: run_outcome.prompt_chars,
         too_long: run_outcome.too_long,
-        kept,
+        kept: carry_kept,
         going_on,
     };
     let mut rec = receipt_with(input, &worktrees, meta).await;
+    position_limits::explain(&mut rec, &kept);
     if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
         return Ok(None);
     }
@@ -893,7 +903,7 @@ where
     state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::HandedIn).await;
     let attempts_max = current["maxAttempts"].as_i64().unwrap_or(3);
     // One click on "go on" is one start.
-    let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max && !going_on;
+    let again = rec["status"] == "NEEDS_REWORK" && attempt_no < attempts_max && kept.is_ok() && !going_on;
     // The result was collected meanwhile. Whether it counts is decided here, once: a task the user ended by
     // now delivers nothing and is not tried again; one that is settled can no longer be ended alone.
     if !aborted && (if again { rt.ended() } else { !rt.settle() }) {
@@ -949,21 +959,7 @@ where
     if status == "PASSED" && !aborted {
         #[cfg(test)]
         state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Settled).await;
-        let scope: Option<Vec<String>> =
-            job.task["writeScope"].as_array().map(|w| w.iter().filter_map(Value::as_str).map(str::to_string).collect());
-        let staged = match integration.stage(&ctx, &job.base, scope.as_deref(), super::readback::take_blobs(tid)).await {
-            Ok(staged) => staged,
-            Err(e) => {
-                if going_on {
-                    let why = carry_on::why_refused(&integration, &e).await;
-                    let mut run = run_ref.lock().await;
-                    if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
-                        a[carry_on::REFUSED] = json!(why);
-                    }
-                }
-                return Err(e.to_string());
-            }
-        };
+        let staged = position_limits::stage(state, run_ref, job, &attempt_id, &rec, &integration, &ctx, going_on).await?;
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }
