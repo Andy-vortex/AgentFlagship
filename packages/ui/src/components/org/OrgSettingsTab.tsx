@@ -489,7 +489,7 @@ const OrgPage: React.FC<{ org: OrgSnapshot }> = ({ org }) => {
           <label key={key} className="flex items-start gap-2 py-1.5 cursor-pointer">
             <input
               type="checkbox" data-testid={`org-rule-${key}`} checked={draft.rules[key]} onChange={(e) => edit({ ...draft, rules: { ...draft.rules, [key]: e.target.checked } })}
-              className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
+              className="mt-0.5 w-3 h-3 accent-[var(--ao-accent)] cursor-pointer shrink-0"
             />
             <span className="min-w-0 flex-1 text-ao-body text-ao-primary">{label}<span className="block text-ao-caption text-ao-muted">{note}</span></span>
             {!org.enforced && <span className="shrink-0 px-1.5 rounded border border-ao-hairline text-ao-caption text-ao-muted">{ORG_TEXT.inactiveTag}</span>}

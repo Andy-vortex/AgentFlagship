@@ -247,9 +247,12 @@ async fn start(
         level: Some(assessment.level),
         disable_prerequisites: directive.disable_prerequisites,
         way: Some(WAY),
+        caller: super::stopping::Caller::Background,
         ..Default::default()
     };
-    match super::dispatch::dispatch_direct(state, &session_id, &[task], &directive.clean_content, opts).await {
+    // In a `Box`: inside of this future and its callers' it overflows the stack of a thread (debug build).
+    let task = [task];
+    match Box::pin(super::dispatch::dispatch_direct(state, &session_id, &task, &directive.clean_content, opts)).await {
         Ok(()) => Ok(()),
         Err(super::dispatch::DispatchError::Refused(refused)) => {
             skill_use::undo_use(state, &workspace, &recorded).await;

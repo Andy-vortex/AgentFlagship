@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { kernelCommand, makeBin, startKernel } from '../src/kernel.js';
+import { startWritesDone } from '../src/start-writes.js';
 
 const EXIT_ALREADY_RUNNING = 20;
 const EXPECTED_MESSAGE = '这个数据目录已经有一个 AgentFlagship 内核在运行';
@@ -81,6 +82,8 @@ describe('single kernel per data directory (DB2)', () => {
     const created = await first.api<any>('POST /api/sessions', { body: { title: '第一个内核仍在服务' } });
     assert.equal(created.status, 201);
 
+    // Whatever differs afterwards is then the second kernel's doing: the first writes nothing more by itself.
+    await startWritesDone(first);
     const before = snapshotDataDir(dataDir);
     const logPath = path.join(dataDir, 'logs', 'kernel.log');
     const logLenBefore = existsSync(logPath) ? readFileSync(logPath, 'utf8').length : 0;

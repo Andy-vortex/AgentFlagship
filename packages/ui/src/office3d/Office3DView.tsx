@@ -65,6 +65,7 @@ import { ShortcutHelp } from './ui/ShortcutHelp';
 import { WardrobePanel } from './ui/WardrobePanel';
 import { OutfitNotice } from './ui/OutfitNotice';
 import { dressingWork, type DressingWork } from './logic/wardrobe.ts';
+import { webglAvailable } from './logic/webgl.ts';
 import { ShopPanel } from '../components/world/ShopPanel';
 import { closeShop, openShop, tellEquipFailure, useShopEntry, useShopHost } from '../components/world/shopEntry.ts';
 import { ROOM_BESIDE_WIDE, SHOP_WIDE } from '../components/world/shopFilter.ts';
@@ -113,15 +114,6 @@ const BROKEN_NOTE: Record<Exclude<Broken, null>, string> = {
   lost: '3D 画面断开了，先用列表看大家在做什么。',
   error: '3D 办公室出了点问题，先用列表看大家在做什么。',
 };
-
-function webglAvailable(): boolean {
-  try {
-    const c = document.createElement('canvas');
-    return !!(c.getContext('webgl2') || c.getContext('webgl'));
-  } catch {
-    return false;
-  }
-}
 
 export interface Office3DViewProps {
   /** Opens the profile editor of a member. Without it the card has no 「改资料」 button. */
@@ -265,7 +257,7 @@ export function Office3DView({ onEditProfile }: Office3DViewProps = {}) {
       ownSeat: wheeled.has(d.memberId),
       chairBack: chairsBack.includes(d.memberId),
       screen: m ? screenToneFor(m) : 'off',
-      color: getCliTheme(`${d.memberId} ${profile?.toolName ?? ''}`).brandColor,
+      color: getCliTheme(profile?.avatar.brand ?? d.memberId).brandColor,
     };
   }), [layout, members, profiles, chairsBack, wheeled]);
 

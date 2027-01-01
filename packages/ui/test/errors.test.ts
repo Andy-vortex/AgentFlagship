@@ -34,6 +34,8 @@ const KERNEL_CODES: Array<[string, number, string]> = [
   ['MEMBER_UNAVAILABLE', 409, '没有派工：成员“小码”已不在当前团队中。'],
   ['DISPATCH_NOT_CHECKED', 409, '数据库正忙，没能核对职位并开始这次派工，没有派工，请过一会儿再试一次。'],
   ['DISPATCH_NOT_SAVED', 409, '没能保存这次派工记录，没有派工，可以再试一次。'],
+  ['REVIEW_NOT_PERMITTED', 409, '没有派工：这一轮做完要由主控复核，而“小码”的职位“组长”不允许复核。可以在“设置 → 团队 → 组织架构”里改。'],
+  ['REVIEW_RANK', 409, '没有派工：这一轮做完要由主控复核，而“小码”职级没有高过这一轮所有干活的人，不能由他复核。可以在“设置 → 团队 → 组织架构”里改。'],
   // The INVALID_* / MISSING_* family: the kernel's own sentence is the reason.
   ['INVALID_PROVIDER', 400, '服务商名称与 Base URL 不能为空'], ['MISSING_PATH', 400, '缺少文件路径参数 path'],
   ['INVALID_EXTERNAL_SOURCE_CONSENT', 400, '请说明是否同意'], ['INVALID_WORKSPACE_COMMAND_DECISION', 400, '请选择执行或不执行'],

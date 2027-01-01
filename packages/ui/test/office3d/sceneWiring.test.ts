@@ -23,7 +23,7 @@ Object.assign(globalThis, {
   window: globalThis, IS_REACT_ACT_ENVIRONMENT: true, location: new URL('http://127.0.0.1/'), devicePixelRatio: 1,
   addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
   // Only asked whether the page can draw in 3D.
-  document: { createElement: () => ({ getContext: () => ({}) }), documentElement: { dataset: {}, style: {}, classList: { add: () => {}, remove: () => {}, toggle: () => {} } }, visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} },
+  document: { createElement: () => ({ getContext: () => ({ getExtension: () => null }) }), documentElement: { dataset: {}, style: {}, classList: { add: () => {}, remove: () => {}, toggle: () => {} } }, visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} },
 });
 const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
 const STUBS: Record<string, string> = {

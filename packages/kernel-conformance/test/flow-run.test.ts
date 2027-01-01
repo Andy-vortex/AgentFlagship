@@ -142,6 +142,9 @@ describe('supervised run: plan → dispatch → workers → consent gate → rev
     assert.equal(deliveries.integration, 'merged');
     assert.equal(deliveries.review, 'passed');
     assert.deepEqual(deliveries.verified, ['test']);
+    // The receipt says merged from the moment that is stored; the run is over a little later, and the insights count it then.
+    await until(async () => (await kernel.api<any>('GET /api/sessions/{id}/project-insights', { params: { id: sessionId } }))
+      .body.excluded.unfinished === 0, 'the merged run is over');
     const check = await kernel.api<any>('POST /api/sessions/{id}/deliveries/{runId}/check', {
       params: { id: sessionId, runId: secondRun }, body: { revision: deliveries.revision, candidate: deliveries.candidate } });
     assert.equal(check.status, 200);

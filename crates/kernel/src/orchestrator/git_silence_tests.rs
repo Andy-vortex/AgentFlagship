@@ -1220,6 +1220,8 @@ async fn a_project_that_can_never_say_no_is_not_approved() {
     std::fs::write(dir.join(".git/config"), plain).unwrap();
     f.card("plan_a", json!({})).await;
     f.approve("plan_a").await.unwrap();
+    // While git warns nobody can tell what is in the candidate, and it would stay.
+    git(&dir, &["config", "--unset", "core.fsyncMethod"]).await;
     f.end().await;
 }
 

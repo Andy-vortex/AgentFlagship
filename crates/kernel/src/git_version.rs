@@ -116,6 +116,10 @@ pub async fn installed(folder: &Path) -> Installed {
     };
     // No answer this time takes nothing back.
     if !matches!(found, Installed::Unknown(_)) {
+        #[cfg(test)]
+        if pretend::remember(folder, matches!(found, Installed::Ready(_))) {
+            return found;
+        }
         ENOUGH.store(matches!(found, Installed::Ready(_)), Ordering::Relaxed);
     }
     found
@@ -126,6 +130,10 @@ pub async fn need(folder: &Path) -> Result<(), String> {
     #[cfg(test)]
     if pretend::answer(folder).is_some() {
         return installed(folder).await.enough();
+    }
+    #[cfg(test)]
+    if let Some(known) = pretend::known(folder) {
+        return if known { Ok(()) } else { installed(folder).await.enough() };
     }
     if ENOUGH.load(Ordering::Relaxed) {
         return Ok(());
@@ -140,6 +148,8 @@ pub(crate) mod pretend {
     use std::sync::Mutex;
 
     static ANSWERS: Mutex<Vec<(PathBuf, Option<String>)>> = Mutex::new(Vec::new());
+    /// The data folders that remember for themselves, and whether git is known to be enough there.
+    static OWN: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
 
     /// In force until it is dropped.
     pub(crate) struct Pretended(PathBuf);
@@ -154,6 +164,24 @@ pub(crate) mod pretend {
     pub(crate) fn git(folder: &Path, output: Option<&str>) -> Pretended {
         ANSWERS.lock().unwrap_or_else(|p| p.into_inner()).push((folder.into(), output.map(str::to_string)));
         Pretended(folder.into())
+    }
+
+    /// As in a kernel that was just started: nothing is known yet. From here on this data folder remembers for
+    /// itself, like a process of its own: what the tests beside it asked does not count here, nor this for them.
+    pub(crate) fn just_started(folder: &Path) {
+        let mut own = OWN.lock().unwrap_or_else(|p| p.into_inner());
+        own.retain(|o| o.0 != folder);
+        own.push((folder.into(), false));
+    }
+
+    pub(super) fn known(folder: &Path) -> Option<bool> {
+        OWN.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|o| o.0 == folder).map(|o| o.1)
+    }
+
+    /// Whether this data folder remembers for itself.
+    pub(super) fn remember(folder: &Path, enough: bool) -> bool {
+        let mut own = OWN.lock().unwrap_or_else(|p| p.into_inner());
+        own.iter_mut().find(|o| o.0 == folder).map(|o| o.1 = enough).is_some()
     }
 
     pub(super) fn answer(folder: &Path) -> Option<Option<String>> {

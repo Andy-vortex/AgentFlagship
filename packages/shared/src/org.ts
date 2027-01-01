@@ -572,7 +572,9 @@ export const ORG_ERROR_CODES = [
   'ORG_SWITCH_NOT_MENDED',     // 409 of `?repair=true`: that did not work, and nothing was changed; `error` says what is in the way
   'ORG_POSITION_LOST',         // 409, a plan is approved whose run needs a member whose position is not there any more; the card still waits
   'MEMBER_NOT_FOUND',          // 404, GET effective for an unknown id
-  'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again
+  'SUPERVISOR_NOT_PERMITTED',  // 409, a member without P1 would lead a session: create it, take it over, plan again; or a plan is approved that he leads (the card still waits)
+  'REVIEW_NOT_PERMITTED',      // 409, a plan is approved whose run its supervisor could not review (P2); nobody was started and the card still waits
+  'REVIEW_RANK',               // 409, the same because he does not rank above everybody who would work on it (G2)
   'ORG_NO_WORKERS',            // 409, plan/revise when no member may be given a task of the plan; plan approval when nobody may do one of its tasks
   'ORG_ASSIGNMENT_REFUSED',    // 409, with `refusals`: plan approval assigns a task against a position
 ] as const;

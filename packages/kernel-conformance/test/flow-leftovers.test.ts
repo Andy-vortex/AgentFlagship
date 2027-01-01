@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER } from '../src/flow.js';
 import { kernelFeatures } from '../src/kernel.js';
+import { leftoversListed } from '../src/start-writes.js';
 import { dbPath } from '../src/world-db.js';
 
 // Nothing that happens without the user's yes may delete a member's folder, its registration in the project or its
@@ -138,6 +139,8 @@ describe('folders of members that nobody uses', { skip }, () => {
     const kernel = await startFlowKernel(t, { script: { plan: { tasks: [] }, workers: [] } });
     const data = path.join(kernel.home, '.agenthub');
     const gonePath = path.join(data, 'worktrees', 'gone', 'thr_strike_ws');
+    // The start writes this file, too, and sends the same event for it.
+    await leftoversListed(kernel);
     writeFileSync(
       path.join(data, 'worktree-leftovers.json'),
       JSON.stringify({

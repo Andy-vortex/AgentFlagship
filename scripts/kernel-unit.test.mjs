@@ -27,9 +27,9 @@ const workflow = withoutScope(readFileSync(path.join(root, '.github', 'workflows
 const NAMES = [...SHARDS.flatMap(s => s.owns.map(p => p + (p.endsWith('_') ? 'x_tests::' : 'tests::') + 'works')), 'full_cycle'];
 const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `local::writeback::tests::${m}::`);
 // Written out here too: a module that is taken off the list goes back to core, whose job has no time for it.
-const RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
-const CARRY = ['orchestrator::carry_on::'];
-const POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::'].map(m => 'orchestrator::' + m);
+const RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'dlv2d_rounds_tests::', 'dlv2d_tests::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
+const CARRY = ['orchestrator::accdlv2c2_tests::', 'orchestrator::carry_on::', 'orchestrator::dlv2e_tests::', 'orchestrator::kept_refs::'];
+const POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::', 'supervisor_fit_tests::'].map(m => 'orchestrator::' + m);
 const GIT = ['orchestrator::git_'];
 const WORKTREES = ['orchestrator::take_back', 'worktree::', 'worktree_quarantine::'];
 const KEPT = ['away', 'in_use', 'kept', 'left'].map(m => `orchestrator::local_${m}_tests::`);

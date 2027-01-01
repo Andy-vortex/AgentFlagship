@@ -46,6 +46,8 @@ pub enum Kind {
     /// The kernel stopped while the worker's exit was still unconfirmed.
     #[allow(dead_code)] // Written by the exit confirmation's shutdown step (K5).
     Shutdown,
+    /// Something is in the folder that nothing else has, or nobody can tell.
+    Unsaved,
 }
 
 impl Kind {
@@ -54,6 +56,7 @@ impl Kind {
             Kind::Unconfirmed => "unconfirmed",
             Kind::Outsider => "outsider",
             Kind::Shutdown => "shutdown",
+            Kind::Unsaved => "unsaved",
         }
     }
 }
@@ -801,6 +804,11 @@ async fn guard(list: &Quarantine, worktrees: Option<&Path>, target: &Target, act
         logging::warn("WORKTREE", &format!("工作树处于隔离中，跳过{action}"), json!({ "path": text(&target.path) }));
         return true;
     }
+    occupied(list, worktrees, target, action).await
+}
+
+/// The second half of [`guard`]: whether somebody is in the folder now.
+async fn occupied(list: &Quarantine, worktrees: Option<&Path>, target: &Target, action: &str) -> bool {
     let (reason, pids) = match occupancy(&target.path).await {
         Occupancy::Missing | Occupancy::Idle => return false,
         Occupancy::InUse(pids) => (format!("{action}前发现进程仍停留在工作树内"), pids),
@@ -812,10 +820,45 @@ async fn guard(list: &Quarantine, worktrees: Option<&Path>, target: &Target, act
 }
 
 /// The check `RunIntegration::close` makes before removing its candidate (TS
-/// `guardCandidateRemoval`). `true`: the candidate is quarantined or occupied and must stay.
+/// `guardCandidateRemoval`). `true`: the candidate is quarantined or occupied and must stay. That it is on the list only
+/// for what was in it ([`keep_candidate`]) is no reason: `close` looks again.
 pub async fn guard_candidate(execution_path: &Path, workspace_path: &Path) -> bool {
     let target = Target { path: execution_path.into(), workspace_path: workspace_path.into(), ..Target::default() };
-    guard(&Quarantine::global(), None, &target, "移除候选工作树").await
+    let (list, action) = (Quarantine::global(), "移除候选工作树");
+    match kept_unsaved(&list, execution_path).await {
+        true => occupied(&list, None, &target, action).await,
+        false => guard(&list, None, &target, action).await,
+    }
+}
+
+async fn kept_unsaved(list: &Quarantine, path: &Path) -> bool {
+    let key = path_key(path);
+    list.list().await.iter().any(|e| path_key(Path::new(e.path())) == key && e.str("kind") == Kind::Unsaved.as_str())
+}
+
+/// Takes a candidate that [`keep_candidate`] put on the list off it again: `close` has removed it after all.
+pub async fn candidate_removed(execution_path: &Path) {
+    let list = Quarantine::global();
+    if kept_unsaved(&list, execution_path).await
+        && let Err(error) = list.remove(execution_path).await
+    {
+        logging::warn(
+            "WORKTREE",
+            "候选工作树已经收掉，隔离清单里的那一条没能划掉",
+            json!({ "path": text(execution_path), "error": error }),
+        );
+    }
+}
+
+/// Puts a candidate that `RunIntegration::close` did not remove on the list, and why. `false` as of [`quarantine`]. One
+/// that is on it for another reason, like a program in it, stays on it for that.
+pub async fn keep_candidate(execution_path: &Path, workspace_path: &Path, reason: &str) -> bool {
+    let target = Target { path: execution_path.into(), workspace_path: workspace_path.into(), ..Target::default() };
+    let list = Quarantine::global();
+    if list.contains(execution_path).await && !kept_unsaved(&list, execution_path).await {
+        return true;
+    }
+    add(&list, None, &target, Kind::Unsaved, reason, &[]).await
 }
 
 /// Quarantines a worker's folder (for the exit confirmation: `Unconfirmed`, `Shutdown`, or

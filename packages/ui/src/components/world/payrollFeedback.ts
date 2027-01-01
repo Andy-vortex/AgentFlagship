@@ -165,6 +165,12 @@ export function milestoneSentence(
   ].join('');
 }
 
+/** The sentence in two or three parts, the middle one being 「还有 N 个。」, which stays on one line: a last line of only 「个。」 says nothing. */
+export function restTogether(sentence: string): [before: string, rest: string, after: string] {
+  const at = /还有 \d+ 个。/.exec(sentence);
+  return at ? [sentence.slice(0, at.index), at[0], sentence.slice(at.index + at[0].length)] : [sentence, '', ''];
+}
+
 /** The badge toast's sentence: who got which badge, or how many people did. */
 export function badgeSentence(badges: readonly WorldMilestone[], nameOf: (agentId: string) => string): string {
   if (!badges.length) return '';

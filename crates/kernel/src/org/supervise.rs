@@ -9,10 +9,11 @@
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
-use super::effective::{self, Applied, Way};
+use super::effective::{self, Applied, Code, Rule, Way};
 use super::unreadable;
 use crate::error::{ApiError, ApiResult};
 use crate::orchestrator::planner::find_agent;
+use crate::orchestrator::runs;
 use crate::server::AppState;
 
 /// 409 when a plan cannot begin because no member may be given a task of it.
@@ -23,9 +24,14 @@ pub const NO_WORKERS: &str = "组织架构里没有可以接活的成员。可�
 /// 409 when a run cannot begin because the position of somebody it needs cannot be found.
 pub const POSITION_LOST_CODE: &str = "ORG_POSITION_LOST";
 
+/// How a sentence begins that tells why nobody was given anything.
+pub const NOT_GIVEN: &str = "没有派工：";
+
 /// Whether the organization is why nothing was begun: the user is told its sentence and its code.
 pub fn is_refusal(error: &ApiError) -> bool {
-    error.code.is_some_and(|code| [unreadable::CODE, unreadable::NOT_READ_CODE, POSITION_LOST_CODE].contains(&code))
+    let unfit = [Code::SupervisorNotPermitted, Code::ReviewNotPermitted, Code::ReviewRank].map(Code::as_str);
+    let known = |code| [unreadable::CODE, unreadable::NOT_READ_CODE, POSITION_LOST_CODE].contains(&code) || unfit.contains(&code);
+    error.code.is_some_and(known)
 }
 
 /// The id of the member the orchestrator would use for `id`.
@@ -64,29 +70,89 @@ pub struct Needed<'a> {
     pub routes: Value,
 }
 
+impl Needed<'_> {
+    /// Whom the user named, then the first on the list of each task. A task with an empty list falls to whom the card
+    /// names.
+    fn workers(&self) -> Vec<String> {
+        let first = self.tasks.iter().filter_map(|t| {
+            let listed = t["id"].as_str().and_then(|id| self.routes[id][0]["agentId"].as_str());
+            listed.or_else(|| t["agentId"].as_str())
+        });
+        self.locked.values().filter_map(Value::as_str).chain(first).map(str::to_string).collect()
+    }
+
+    /// The lists without those `org` keeps from going on in somebody's place: whose position cannot be found, and whom
+    /// the supervisor does not rank above, as he could not review the run then.
+    fn lists(self, org: &Applied, agents: &[Value]) -> Value {
+        let Needed { supervisor, mut routes, .. } = self;
+        let lead = member(agents, supervisor);
+        let out = |id: &str| {
+            let id = member(agents, id);
+            org.is_lost(id) || org.may_review(lead, &[id]).is_err_and(|refusal| refusal.rule == Rule::G2)
+        };
+        for list in routes.as_object_mut().into_iter().flat_map(Map::values_mut).filter_map(Value::as_array_mut) {
+            list.retain(|entry| !entry["agentId"].as_str().is_some_and(out));
+        }
+        routes
+    }
+}
+
 /// The only way to begin a run: what its record says for good (`effective::facts_of`), and who may do each
 /// task. 409 when the position of somebody the run needs cannot be found (only after an edit by hand): he
 /// may do nothing, so the run would work and then be stuck. The first on the list of a task is needed; one
-/// who would only take over is not, and is taken off the list instead. Nobody is looked up while nothing is
+/// who would only take over is not, and is taken off the list instead. So it is with G2. 409 also when the
+/// supervisor could not see the run through ([`sees_through`]). Nobody is looked up while nothing is
 /// enforced, and the lists stay as they are.
 pub fn start_facts(state: &AppState, conn: &Connection, ways: &[(String, Way)], needed: Needed) -> ApiResult<(Map<String, Value>, Value)> {
     let org = Applied::now(conn)?;
-    let Needed { supervisor, locked, tasks, mut routes } = needed;
-    if org.in_force() {
-        let agents = state.agents_in(conn, None)?;
-        let lost = |id: &str| org.is_lost(member(&agents, id));
-        // A task with an empty list falls to whom the card names.
-        let first = tasks.iter().filter_map(|t| {
-            let listed = t["id"].as_str().and_then(|id| routes[id][0]["agentId"].as_str());
-            listed.or_else(|| t["agentId"].as_str())
-        });
-        let named = locked.values().filter_map(Value::as_str);
-        found(&org, &agents, &[supervisor].into_iter().chain(named).chain(first).collect::<Vec<_>>())?;
-        for list in routes.as_object_mut().into_iter().flat_map(Map::values_mut).filter_map(Value::as_array_mut) {
-            list.retain(|entry| !entry["agentId"].as_str().is_some_and(lost));
-        }
+    if !org.in_force() {
+        return Ok((effective::facts_of(&org, ways), needed.routes));
     }
-    Ok((effective::facts_of(&org, ways), routes))
+    let agents = state.agents_in(conn, None)?;
+    let workers = needed.workers();
+    let workers: Vec<&str> = workers.iter().map(String::as_str).collect();
+    found(&org, &agents, &[needed.supervisor].into_iter().chain(workers.iter().copied()).collect::<Vec<_>>())?;
+    sees_through(&org, &agents, needed.supervisor, &workers)?;
+    Ok((effective::facts_of(&org, ways), needed.lists(&org, &agents)))
+}
+
+/// The same of a run that has a record, where it is registered: the organization may have changed since the record was
+/// written, or since the run was cut off. Everybody who worked on it counts too, and what it began under, as the review
+/// asks at its end (`batch_review`). `needed`: of the tasks that are still to be done. The lists it goes on with; `None`
+/// while nothing is enforced. To be asked in the transaction that stores the start.
+pub fn still_begins(state: &AppState, conn: &Connection, run_id: &str, needed: Needed) -> ApiResult<Option<Value>> {
+    if !Applied::now(conn)?.in_force() {
+        return Ok(None);
+    }
+    let run = runs::get_run(conn, run_id)?.unwrap_or(Value::Null);
+    let org = Applied::for_run(conn, &run)?;
+    let agents = state.agents_in(conn, None)?;
+    let mut workers = needed.workers();
+    workers.extend(run["attempts"].as_array().into_iter().flatten().filter_map(|a| a["agentId"].as_str()).map(str::to_string));
+    let workers: Vec<&str> = workers.iter().map(|id| member(&agents, id)).collect();
+    let everybody: Vec<&str> = [member(&agents, needed.supervisor)].into_iter().chain(workers.iter().copied()).collect();
+    if let Some(why) = held_up(&org, &agents, &everybody) {
+        return Err(ApiError::conflict(format!("{NOT_GIVEN}{why}"), Some(POSITION_LOST_CODE)));
+    }
+    sees_through(&org, &agents, needed.supervisor, &workers)?;
+    Ok(Some(needed.lists(&org, &agents)))
+}
+
+/// 409 before any member is started, when `supervisor` could not review what `workers` are about to do: he may not lead
+/// (P1), not review (P2), or does not rank above all of them (G2). It would be paid for and then be stuck. The review
+/// asks the same again, as it may be taken from him meanwhile.
+pub fn sees_through(org: &Applied, agents: &[Value], supervisor: &str, workers: &[&str]) -> ApiResult<()> {
+    let lead = member(agents, supervisor);
+    let workers: Vec<&str> = workers.iter().map(|id| member(agents, id)).collect();
+    let Err(refusal) = org.may_review(lead, &workers) else { return Ok(()) };
+    let code = match refusal.rule {
+        Rule::P1 => Code::SupervisorNotPermitted,
+        // Nobody works, so nothing is paid for; "not above all of them" would be no true word.
+        Rule::G2 if workers.is_empty() => return Ok(()),
+        _ => refusal.code,
+    };
+    let said = refusal.naming(|id| name_of(agents, id)).message(&name_of(agents, lead));
+    Err(ApiError::conflict(format!("{NOT_GIVEN}这一轮做完要由主控复核，而{said}"), Some(code.as_str())))
 }
 
 /// 409 `ORG_POSITION_LOST` when the position of one of `ids`, whom a run that is about to begin needs, cannot be found.

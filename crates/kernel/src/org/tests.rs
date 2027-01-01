@@ -754,7 +754,7 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 51] = [
+    const READERS: [&str; 54] = [
         "db.rs",
         "local/acc_lkr1r_tests.rs", // LKR1r: a dispatch by `@` while others read the folder; says its way only, reads no position
         "local/acclkr1s_tests.rs",  // ACCLKR1s: the same, checked by somebody else; says its way only, reads no position
@@ -770,6 +770,8 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/approve.rs",       // R3b
         "orchestrator/ask_again_tests.rs",
         "orchestrator/batch_review.rs", // R6: P1, P2 and G2 before the review and before the merge; R6b2: under the lock
+        "orchestrator/control_stop2d_tests.rs", // a stop before a task of the supervisor's tool: names that way in, reads no position
+        "orchestrator/control_stop_tests.rs", // a stop before the task of a member named with `@`: names that way in, reads no position
         "orchestrator/direct_late_refusal_tests.rs", // K16: positions that narrow between the first check and the first save
         "orchestrator/dispatch.rs",     // R3b
         "orchestrator/entry_limits_tests.rs",
@@ -795,11 +797,12 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/review_gate_tests.rs",
         "orchestrator/shown.rs", // R5a: what of them a yes is for, and the refusal
         "orchestrator/skill_gate_tests.rs",
-        "orchestrator/skill_use.rs",           // R9: P14
-        "orchestrator/stages.rs",              // R4: P1 before the next stage's card
-        "orchestrator/teams.rs",               // R5b: whom the advice may suggest, and a template before its approval
-        "orchestrator/worker_limits_tests.rs", // R7: with nothing enforced a delivery, its time and its tries are as before
-        "orchestrator/worker_prompt.rs",       // R8b: a member's own duties
+        "orchestrator/skill_use.rs",            // R9: P14
+        "orchestrator/stages.rs",               // R4: P1 before the next stage's card
+        "orchestrator/supervisor_fit_tests.rs", // OPEN-1: nobody is started for a supervisor who could not review it
+        "orchestrator/teams.rs",                // R5b: whom the advice may suggest, and a template before its approval
+        "orchestrator/worker_limits_tests.rs",  // R7: with nothing enforced a delivery, its time and its tries are as before
+        "orchestrator/worker_prompt.rs",        // R8b: a member's own duties
         "orchestrator/worker_prompt_duty_tests.rs",
         "plan_routes.rs",    // R4: the pool and the rehearsal
         "repo/providers.rs", // R9: a new member whose id is another's but for case is refused; looks at the member list only

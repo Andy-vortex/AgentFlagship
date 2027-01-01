@@ -23,11 +23,11 @@ const CRASH_MATRICES = [
 // The modules of the orchestrator are named one by one, in one of the lists below or by `local_`: a new one
 // is in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one.
 // Each is known by the start of its name. The slowest, whole runs, are the first three lists.
-const ORCHESTRATOR_RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
-// Those that go on after a stop or a restart.
-const ORCHESTRATOR_CARRY = ['carry_on::'].map(m => 'orchestrator::' + m);
+const ORCHESTRATOR_RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'dlv2d_rounds_tests::', 'dlv2d_tests::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
+// Those that go on after a stop or a restart, and what is kept of a try that is done again.
+const ORCHESTRATOR_CARRY = ['accdlv2c2_tests::', 'carry_on::', 'dlv2e_tests::', 'kept_refs::'].map(m => 'orchestrator::' + m);
 // Those held to what a position allows, with the review of a batch and with work that comes late.
-const ORCHESTRATOR_POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::'].map(m => 'orchestrator::' + m);
+const ORCHESTRATOR_POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::', 'supervisor_fit_tests::'].map(m => 'orchestrator::' + m);
 // What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
 const ORCHESTRATOR_GIT = ['git_'].map(m => 'orchestrator::' + m);
 // The work trees, and a run whose work is taken back.
@@ -54,11 +54,11 @@ const LOCAL_UNDO = [
 ].map(m => 'orchestrator::local_' + m);
 // The others, each of which takes little time. All are in core-modules: core has every other step of its job to do.
 const ORCHESTRATOR_CORE = [
-  'abort_tests::', 'adjustment::', 'api_model::', 'api_worker::', 'approve::', 'budget::', 'chat::',
+  'abort_tests::', 'accdlv2b_tests::', 'adjustment::', 'api_model::', 'api_worker::', 'approve::', 'budget::', 'chat::',
   'claude_quota::', 'claude_stream::', 'cleaner::', 'compact::', 'complexity::', 'control::', 'coverage::', 'degraded::', 'delivery::',
-  'delivery_check::', 'direct::', 'dispatch::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
+  'delivery_check::', 'direct::', 'dispatch::', 'dlv2c_tests::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
   'given::', 'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
-  'mention::', 'nested::', 'org_stamp_tests::', 'orphans::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
+  'mention::', 'nested::', 'org_stamp_tests::', 'orphans::', 'own_stash::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
   'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
   'plans::', 'plugins::', 'position_limits::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
   'routing::', 'runs::', 'say::', 'scheduled_turn::', 'shown::', 'shown_tests::', 'skill_gate_tests::', 'skill_use::', 'stages::',
