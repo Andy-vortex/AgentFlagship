@@ -230,7 +230,7 @@ async fn approve_card(
     let notice = stopping::notice_of_approval(&run_id);
     if stopping::overtaken(state) {
         if caller == stopping::Caller::Background {
-            let mark = take_back::to_mark(&card, stopping::NOT_STARTED, &approval, hold.is_some());
+            let mark = take_back::to_mark(&card, stopping::NOT_STARTED, &approval);
             stopping::tell_card_not_started(state, session_id, notice, mark).await;
         }
         return Err(stopping::NOT_STARTED.into());

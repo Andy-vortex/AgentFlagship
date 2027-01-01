@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use super::*;
 
-async fn test_session_with_repo(state: &Shared, title: &str, require_plan_approval: Option<bool>) -> String {
+/// A session on a Git project of its own, which is there as long as the first of the two is kept.
+async fn test_session_with_repo(state: &Shared, title: &str, require_plan_approval: Option<bool>) -> (crate::util::TestDir, String) {
     state.cli_store.write().unwrap().push(json!({
         "id": "claude",
         "displayName": "Claude",
@@ -17,10 +18,10 @@ async fn test_session_with_repo(state: &Shared, title: &str, require_plan_approv
         "kind": "cli",
         "availableModels": ["claude-sonnet-4-5"]
     }));
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_string_lossy().into_owned();
-    let ws = repo_root.clone();
+    let project = super::super::local_run_tests::git_repo("stop2e-project").await;
+    let ws = project.to_string_lossy().into_owned();
     let title = title.to_string();
-    state
+    let sid = state
         .db
         .call(move |conn| {
             let session = crate::repo::create_session(
@@ -37,7 +38,8 @@ async fn test_session_with_repo(state: &Shared, title: &str, require_plan_approv
             Ok(session["id"].as_str().unwrap().to_string())
         })
         .await
-        .unwrap()
+        .unwrap();
+    (project, sid)
 }
 
 pub(super) async fn seed_pending_card(state: &Shared, sid: &str, plan_id: &str) -> (String, String) {
@@ -109,7 +111,7 @@ fn unstarted_run(run_id: &str) -> super::super::stopping::Unstarted {
 #[tokio::test(flavor = "multi_thread")]
 async fn typed_confirm_plan_overtaken_at_dispatch_persists_one_notice_and_takes_back_card() {
     let (_dir, state) = super::super::exit_confirm::test_state("stop2e-typed-dispatch-224");
-    let sid = test_session_with_repo(&state, "typed-224", None).await;
+    let (_project, sid) = test_session_with_repo(&state, "typed-224", None).await;
     let (card_id, shown) = seed_pending_card(&state, &sid, "plan-typed-224").await;
 
     let pause = Arc::new(super::super::wrap_up::Pause {
@@ -167,7 +169,7 @@ async fn button_approval_sync_caller_overtaken_at_216_and_224_writes_zero_conver
     // Point 216: before `record_approval`
     {
         let (_dir, state) = super::super::exit_confirm::test_state("stop2e-btn-216");
-        let sid = test_session_with_repo(&state, "btn-216", None).await;
+        let (_project, sid) = test_session_with_repo(&state, "btn-216", None).await;
         let (card_id, shown) = seed_pending_card(&state, &sid, "plan-btn-216").await;
 
         let asked = super::super::stopping::Asked::now(&state, &sid);
@@ -188,7 +190,7 @@ async fn button_approval_sync_caller_overtaken_at_216_and_224_writes_zero_conver
     // Point 224: after `record_approval` (paused at `At::Approved`)
     {
         let (_dir, state) = super::super::exit_confirm::test_state("stop2e-btn-224");
-        let sid = test_session_with_repo(&state, "btn-224", None).await;
+        let (_project, sid) = test_session_with_repo(&state, "btn-224", None).await;
         let (card_id, shown) = seed_pending_card(&state, &sid, "plan-btn-224").await;
 
         let pause = Arc::new(super::super::wrap_up::Pause {
@@ -235,7 +237,7 @@ async fn real_entries_mention_mcp_and_recovery_confirm_respect_caller_mode_when_
     // 1. Real `@member` via `chat::orchestrate` -> `mention::dispatch` -> `dispatch.rs:224` (Background)
     {
         let (_dir, state) = super::super::exit_confirm::test_state("stop2e-real-mention");
-        let sid = test_session_with_repo(&state, "real-mention", None).await;
+        let (_project, sid) = test_session_with_repo(&state, "real-mention", None).await;
         let asked = super::super::stopping::Asked::now(&state, &sid);
         let _ = stop_session(&state, &sid).await.unwrap();
         let mut events = state.hub.tap_for_test();
@@ -254,7 +256,7 @@ async fn real_entries_mention_mcp_and_recovery_confirm_respect_caller_mode_when_
     // 2. Real `mcp::tools::dispatch_worker` (Sync) -> 0 conversation messages
     {
         let (_dir, state) = super::super::exit_confirm::test_state("stop2e-real-mcp");
-        let sid = test_session_with_repo(&state, "real-mcp", Some(false)).await;
+        let (_project, sid) = test_session_with_repo(&state, "real-mcp", Some(false)).await;
         let asked = super::super::stopping::Asked::now(&state, &sid);
         let _ = stop_session(&state, &sid).await.unwrap();
         let mut events = state.hub.tap_for_test();
@@ -389,7 +391,7 @@ async fn real_entries_mention_mcp_and_recovery_confirm_respect_caller_mode_when_
 async fn not_started_busy_vs_non_busy_outcomes_match_item_for_item() {
     async fn run_case(tag: &str, busy: bool) -> (Vec<(String, String, String, String)>, (Value, Value, Value, Value), String) {
         let (data, state) = super::super::exit_confirm::test_state(tag);
-        let sid = test_session_with_repo(&state, tag, Some(false)).await;
+        let (_project, sid) = test_session_with_repo(&state, tag, Some(false)).await;
         let run_id = "run-parity-auto";
         let sid_db = sid.clone();
         state
@@ -479,7 +481,7 @@ async fn stop_and_not_started_combinations_restart_double_replay_and_real_stop_i
     // (1) Reverse arrival order: `tell_not_started` first, then real stop click while DB busy
     {
         let (data, state) = super::super::exit_confirm::test_state("stop2e-combo-reverse");
-        let sid = test_session_with_repo(&state, "combo-reverse", None).await;
+        let (_project, sid) = test_session_with_repo(&state, "combo-reverse", None).await;
         let sid_db = sid.clone();
         state
             .db
@@ -521,9 +523,9 @@ async fn stop_and_not_started_combinations_restart_double_replay_and_real_stop_i
     // (2) Restart replay from disk (`late::at_start`)
     {
         let dir = crate::util::test_dir("stop2e-combo-restart");
-        let sid = {
+        let (_project, sid) = {
             let state = super::super::exit_confirm::test_state_in(&dir, crate::pty::PtyManager::new);
-            let sid = test_session_with_repo(&state, "combo-restart", None).await;
+            let (project, sid) = test_session_with_repo(&state, "combo-restart", None).await;
             let sid_db = sid.clone();
             state
                 .db
@@ -552,7 +554,7 @@ async fn stop_and_not_started_combinations_restart_double_replay_and_real_stop_i
             std::fs::write(&path, serde_json::to_vec(&rec).unwrap()).unwrap();
             super::super::exit_confirm::clear_for_test(&state);
             state.db.close();
-            sid
+            (project, sid)
         };
         let restarted = super::super::exit_confirm::test_state_in(&dir, crate::pty::PtyManager::new);
         let _waiting = super::super::late::at_start(&dir, &restarted.db).await.unwrap();
@@ -569,7 +571,7 @@ async fn stop_and_not_started_combinations_restart_double_replay_and_real_stop_i
     // (3) Double replay (crash before file delete): second `put_live` writes 0 new messages
     {
         let (_dir, state) = super::super::exit_confirm::test_state("stop2e-combo-double");
-        let sid = test_session_with_repo(&state, "combo-double", None).await;
+        let (_project, sid) = test_session_with_repo(&state, "combo-double", None).await;
         let sid_db = sid.clone();
         state
             .db
@@ -600,7 +602,7 @@ async fn stop_and_not_started_combinations_restart_double_replay_and_real_stop_i
     // (4) Real stop with `runs: [real_run]` STILL triggers `later()` -> `interrupt` -> recovery message
     {
         let (data, state) = super::super::exit_confirm::test_state("stop2e-combo-real-interrupt");
-        let sid = test_session_with_repo(&state, "combo-real-int", None).await;
+        let (_project, sid) = test_session_with_repo(&state, "combo-real-int", None).await;
         let sid_db = sid.clone();
         state
             .db
@@ -772,7 +774,7 @@ async fn replayed(state: &Shared, sid: &str) {
 async fn typed_outcome(point: Point, database: Database, real: bool) -> Outcome {
     let dir = crate::util::test_dir("stop2e-typed");
     let state = super::super::exit_confirm::test_state_in(&dir, crate::pty::PtyManager::new);
-    let sid = test_session_with_repo(&state, "typed", None).await;
+    let (_project, sid) = test_session_with_repo(&state, "typed", None).await;
     let (card_id, _) = seed_pending_card(&state, &sid, PLAN).await;
     state.db.call(|conn| Ok(conn.busy_timeout(Duration::ZERO)?)).await.unwrap();
     let _working = real.then(|| insert_open_run_for_test(&state, &sid, "run-at-work"));
@@ -844,7 +846,7 @@ async fn each_typed_confirmation_that_is_overtaken_is_told() {
         (Point::BeforeRegister, Point::BeforeRecord),
     ] {
         let (_dir, state) = super::super::exit_confirm::test_state("stop2e-typed-again");
-        let sid = test_session_with_repo(&state, "typed-again", None).await;
+        let (_project, sid) = test_session_with_repo(&state, "typed-again", None).await;
         let (card_id, _) = seed_pending_card(&state, &sid, PLAN).await;
         for (count, point) in [first, second].into_iter().enumerate() {
             typed_and_stopped(&state, &sid, &card_id, point, async {
@@ -867,7 +869,7 @@ async fn a_late_notice_leaves_the_next_approval_of_the_card_alone() {
     for point in [Point::BeforeRecord, Point::BeforeRegister] {
         let dir = crate::util::test_dir("stop2e-typed-next");
         let state = super::super::exit_confirm::test_state_in(&dir, crate::pty::PtyManager::new);
-        let sid = test_session_with_repo(&state, "typed-next", None).await;
+        let (_project, sid) = test_session_with_repo(&state, "typed-next", None).await;
         let (card_id, _) = seed_pending_card(&state, &sid, PLAN).await;
         state.db.call(|conn| Ok(conn.busy_timeout(Duration::ZERO)?)).await.unwrap();
         let path = super::super::late::file_named(&dir, &format!("stop:{sid}"));

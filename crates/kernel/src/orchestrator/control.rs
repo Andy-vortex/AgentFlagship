@@ -1248,3 +1248,7 @@ mod stop2e_tests;
 #[cfg(test)]
 #[path = "control_stop2e_entries_tests.rs"]
 mod stop2e_entries_tests;
+
+#[cfg(test)]
+#[path = "accstop2e_tests.rs"]
+mod accstop2e_tests;

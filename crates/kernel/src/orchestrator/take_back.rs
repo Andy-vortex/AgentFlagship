@@ -165,10 +165,11 @@ pub fn make_room(conn: &Connection, run_id: &str, never: &Value) -> ApiResult<()
     Ok(())
 }
 
-/// What a card says of an approval that came to nothing, with where the project was then: `facts` of the approval.
-/// Nothing of a place for a local folder (`local`): that would be the program's own copy.
-fn why_not(why: &str, facts: &Value, local: bool) -> Value {
+/// What a card says of an approval that came to nothing, with where the project was then: `facts` of the approval, or
+/// the record they are in. Nothing of a place for a local folder: that would be the program's own copy.
+fn why_not(why: &str, facts: &Value) -> Value {
     let mut told = json!({"why": why});
+    let local = facts["targetKind"] == work::LOCAL_FOLDER;
     if let (false, Some(branch), Some(commit)) = (local, facts["originalBranch"].as_str(), facts["originalSha"].as_str()) {
         told["branch"] = json!(branch.strip_prefix("refs/heads/").unwrap_or(branch));
         told["commit"] = json!(commit);
@@ -177,11 +178,11 @@ fn why_not(why: &str, facts: &Value, local: bool) -> Value {
 }
 
 /// What [`mark_card`] needs for a `card` whose confirmation came to nothing before it was recorded.
-pub fn to_mark(card: &Value, why: &str, approval: &Map<String, Value>, local: bool) -> Value {
+pub fn to_mark(card: &Value, why: &str, approval: &Map<String, Value>) -> Value {
     let plan = &card["planPayload"];
     json!({
         "id": card["id"], "planId": plan["planId"], "revisionCount": plan["revisionCount"], "before": plan[NOT_BEGUN],
-        NOT_BEGUN: why_not(why, &json!(approval), local),
+        NOT_BEGUN: why_not(why, &json!(approval)),
     })
 }
 
@@ -203,7 +204,7 @@ pub fn mark_card(conn: &Connection, mark: &Value) -> ApiResult<Option<Value>> {
 pub fn put_back_at(conn: &Connection, run: &Value, why: &str) -> ApiResult<Option<Value>> {
     let Some(card) = put_back(conn, text(run, "runId"), why)? else { return Ok(None) };
     let mut plan = card["planPayload"].clone();
-    plan[NOT_BEGUN] = why_not(why, run, run["userApproved"] == true);
+    plan[NOT_BEGUN] = why_not(why, run);
     store::update_message(conn, text(&card, "id"), MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() })
 }
 

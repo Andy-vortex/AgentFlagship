@@ -601,8 +601,8 @@ async fn typed_confirm_plan_overtaken_before_record_persists_one_notice_and_mark
         "kind": "cli",
         "availableModels": ["claude-sonnet-4-5"]
     }));
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_string_lossy().into_owned();
-    let ws = repo_root.clone();
+    let project = super::super::local_run_tests::git_repo("stop2d-project").await;
+    let ws = project.to_string_lossy().into_owned();
     let sid = state
         .db
         .call(move |conn| {
