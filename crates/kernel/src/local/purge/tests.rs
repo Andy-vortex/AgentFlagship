@@ -170,6 +170,7 @@ fn purge_module_has_no_way_to_write_or_delete() {
     let sources = [
         ("mod.rs", include_str!("mod.rs")),
         ("git_dir.rs", include_str!("git_dir.rs")),
+        ("keep.rs", include_str!("keep.rs")),
         ("plan.rs", include_str!("plan.rs")),
         ("scan_places.rs", include_str!("scan_places.rs")),
         ("verify.rs", include_str!("verify.rs")),
@@ -181,12 +182,14 @@ fn purge_module_has_no_way_to_write_or_delete() {
         "super::super::drift",
         "super::super::files",
         "super::super::journal",
+        "super::super::names::is_spelling",
         "super::super::publish",
         "super::super::registry",
         "super::super::rules",
         "super::super::scan",
         "super::super::unmerged",
         "super::super::watch",
+        "super::super::writeback::volume_ignores_case",
         "crate::util",
     ];
     let allowed_external_calls: &[(&str, &[&str])] = &[
@@ -198,6 +201,8 @@ fn purge_module_has_no_way_to_write_or_delete() {
         ("util::", &["hex"]),
         ("Watch::", &["alone"]),
         ("publish::", &["HISTORY", "REPLACED"]),
+        ("names::", &["is_spelling"]),
+        ("writeback::", &["volume_ignores_case"]),
     ];
     let allowed_git_subcommands = [
         "for-each-ref",
