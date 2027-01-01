@@ -29,11 +29,18 @@ function makeTempDir(prefix = 'af-app-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function cleanupDir(dir) {
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+/** Windows may hold a program for a moment after it has ended. `fs.rmSync` gives up at once then, whatever its
+ *  `maxRetries` (node 24: "permission denied" is not among the errors it retries); `fs.promises.rm` does retry, but anew
+ *  at every level of a tree, which multiplies. So one entry at a time, what is inside first: each has these retries
+ *  once, and the first that cannot be removed is the error. */
+async function cleanupDir(dir) {
+  const inside = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).map((entry) => path.join(entry.parentPath, entry.name));
+  for (const entry of [dir, ...inside].reverse()) {
+    await fs.promises.rm(entry, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 }
 
-test('resolvePackagedAppExecutable: Windows、macOS、Linux 三平台路径解析与缺失报错', () => {
+test('resolvePackagedAppExecutable: Windows、macOS、Linux 三平台路径解析与缺失报错', async () => {
   const root = makeTempDir();
   try {
     // Windows
@@ -88,7 +95,7 @@ test('resolvePackagedAppExecutable: Windows、macOS、Linux 三平台路径解�
     assert.throws(() => resolvePackagedAppExecutable(emptyDir, { platform: 'darwin' }), /未在 macOS 解包目录中找到/);
     assert.throws(() => resolvePackagedAppExecutable(emptyDir, { platform: 'linux' }), /未在 Linux 解包目录中找到/);
   } finally {
-    cleanupDir(root);
+    await cleanupDir(root);
   }
 });
 
@@ -320,7 +327,7 @@ test('verifyPackagedApp: 超时后结束假子进程树、报出卡住步骤并�
     assert.equal(summary.ok, false);
     assert.equal(summary.step, 'wait-devtools-port');
   } finally {
-    cleanupDir(root);
+    await cleanupDir(root);
   }
 });
 
@@ -607,7 +614,7 @@ test('verifyPackagedApp: 模拟完整冒烟链路（DevTools -> 断言 a-e -> Ta
     assert.ok(fs.existsSync(path.join(logDir, 'desktop-main.log')));
     assert.ok(fs.existsSync(path.join(logDir, 'desktop-kernel.log')));
   } finally {
-    cleanupDir(root);
+    await cleanupDir(root);
   }
 });
 
@@ -647,7 +654,7 @@ test('verifyPackagedApp: macOS 路径通过 SIGTERM 触发退出并校验正常�
     assert.equal(result.stopRecord, 'self-exit (exited) code=0 signal=null in 25 ms');
     assert.equal(result.kernelShutdown, `reason=StdinClosed pid=${fakeKernelPid}`);
   } finally {
-    cleanupDir(root);
+    await cleanupDir(root);
   }
 });
 
@@ -684,7 +691,7 @@ test('verifyPackagedApp: 退出痕迹缺失或内核被强杀时在 assert-shutd
         `场景 ${tc.name} 应明确失败`,
       );
     } finally {
-      cleanupDir(root);
+      await cleanupDir(root);
     }
   }
 });
@@ -805,7 +812,7 @@ async function runWithPage(answer, { listFrom = (processes) => processes, packag
     }).then((result) => ({ result }), (error) => ({ error }));
     return { ...outcome, summary: JSON.parse(fs.readFileSync(path.join(logDir, 'smoke-summary.json'), 'utf8')) };
   } finally {
-    cleanupDir(root);
+    await cleanupDir(root);
   }
 }
 const pageIsFine = (_method, _params, _timeoutMs, next) => next();
@@ -1038,8 +1045,23 @@ test('替身程序起不来，或起来后就没了，要照实说是它没起�
     // It never gets as far as to say that it is up.
     await assert.rejects(startStandIn(path.join(root, 'b', path.basename(file)), '}'), /替身没起来：.*退出码 1，信号 null：[^]*SyntaxError/);
   } finally {
-    cleanupDir(root);
+    await cleanupDir(root);
   }
+});
+
+test('cleanupDir: 程序还占着就等它放开，一直不放就报错', { skip: process.platform !== 'win32' && '只有 Windows 不让删正在运行的程序' }, async () => {
+  const root = makeTempDir('af-app-held-');
+  const file = path.join(root, 'a', 'b', 'stand-in.exe');
+  const { child, ended } = await startStandIn(file);
+  try {
+    await assert.rejects(cleanupDir(root), { code: 'EPERM', path: file });
+  } finally {
+    // Asked for while the program is still running, which ends only now.
+    const cleaned = cleanupDir(root);
+    child.kill('SIGKILL');
+    await Promise.all([cleaned, ended]);
+  }
+  assert.equal(fs.existsSync(root), false);
 });
 
 test('locateKernel: 在 CI 的每个平台上真起一个包内的和一个包外的同名程序，从真的进程列表里认对', async () => {
@@ -1066,7 +1088,7 @@ test('locateKernel: 在 CI 的每个平台上真起一个包内的和一个包�
   } finally {
     for (const { child } of standIns) child.kill('SIGKILL');
     await Promise.all(standIns.map(({ ended }) => ended));
-    cleanupDir(root);
+    await cleanupDir(root);
   }
 });
 
@@ -1334,7 +1356,7 @@ test('verifyPackagedApp: 失败时带上隔离日志末尾（最多 40 行、脱
     assert.equal(kDiag?.status, 'ok');
     assert.deepEqual(kDiag?.lines, ['{"message":"kernel-log-tail-line"}']);
   } finally {
-    cleanupDir(root);
+    await cleanupDir(root);
   }
 });
 
@@ -1396,7 +1418,7 @@ test('verifyPackagedApp: 失败时隔离日志不存在写明没有、读不了�
     assert.equal(summary.diagnostics?.appLogs?.['kernel.log']?.status, 'error');
     assert.match(summary.diagnostics?.appLogs?.['kernel.log']?.reason ?? '', /^读取失败:/);
   } finally {
-    cleanupDir(root);
+    await cleanupDir(root);
   }
 });
 
@@ -1510,7 +1532,7 @@ test('verifyPackagedApp: 只加测量不改判定——默认不等待；--idle-
       assert.equal(kernelMs, null);
       assert.ok(result.size.files > 0);
     } finally {
-      cleanupDir(root);
+      await cleanupDir(root);
     }
   }
 });
