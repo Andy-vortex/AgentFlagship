@@ -232,8 +232,8 @@ async fn a_local_folder_is_not_approved_without_an_answer_either() {
     assert_told(&refused);
     assert_nothing_started(&f, "plan_a").await;
     // A planning needs the copy to be up to date, not the facts: no false note about an old copy.
-    let planning = work::planning(&f.state, &f.user.to_string_lossy()).await.unwrap();
-    assert_eq!(planning.note, None);
+    // It is over before the next click: as long as it reads the copy, an approval waits for it.
+    assert_eq!(work::planning(&f.state, &f.user.to_string_lossy()).await.unwrap().note, None);
     drop(silence);
     f.approve("plan_a").await.unwrap();
     assert_eq!(f.run("run_plan_a").await.unwrap()["phase"], "RUNNING");
@@ -1035,10 +1035,12 @@ async fn begun_by_itself(f: &Fixture) -> String {
     runs[0]["runId"].as_str().unwrap().to_string()
 }
 
+/// The end of a run that is stored and given back: until then the recovery list does not show it, and refuses a click.
 async fn stored_end(f: &Fixture, id: &str) -> Value {
     for _ in 0..600 {
         let run = f.run(id).await.unwrap();
-        if run["settled"] == true {
+        let over = f.state.orchestrator.registry().run(id).is_none_or(|(_, c)| c.feedback.load(Ordering::SeqCst));
+        if over && run["settled"] == true {
             return run;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1388,8 +1390,8 @@ async fn a_copy_git_was_silent_about_before_a_dispatch_loses_nothing() {
     std::fs::write(f.user.join("别的.txt"), "用户刚改的\n").unwrap();
     for word in ["config", "status", "add", "commit"] {
         let silence = pretend(End::TimedOut, in_dir(&f.mirror, &[word]));
-        let planning = work::planning(&f.state, &folder).await.unwrap();
-        let note = planning.note.expect("a plan from an old copy, without a word");
+        // The planning is over before the click: as long as it reads the copy, an approval waits for it.
+        let note = work::planning(&f.state, &folder).await.unwrap().note.expect("a plan from an old copy, without a word");
         assert!(note.contains(SILENT) && note.contains("规划时看不到"), "{word}: {note}");
         let refused = f.approve("plan_a").await.unwrap_err();
         assert!(silence.hits() > 1, "{word}");

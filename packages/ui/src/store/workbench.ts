@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { Workbench, WorkbenchAction } from '@agent-office/shared';
 import { apiClient } from '../api/client';
-import { describeFailure } from '../api/errors';
+import { describeFailure, unansweredHeadline } from '../api/errors';
 
 type State = { board?: Workbench; error?: string };
 export const useWorkbench = create<State>(() => ({}));
@@ -18,7 +18,7 @@ export function updateBoard(action?: WorkbenchAction) {
     } catch (err) {
       const f = describeFailure(action ? 'updateWorkbench' : 'refreshWorkbench', err);
       const error = f.unsure
-        ? `${f.headline.replace('失败：', '没有等到结果：')}${action ? '（不确定有没有生效）' : ''}`
+        ? `${unansweredHeadline(f)}${action ? '（不确定有没有生效）' : ''}`
         : f.headline;
       useWorkbench.setState({ error });
     }

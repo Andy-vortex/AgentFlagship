@@ -232,7 +232,7 @@ pub(in crate::local) fn code(answer: &(u16, Value)) -> (u16, &str) {
     (answer.0, answer.1["code"].as_str().unwrap_or(""))
 }
 
-fn limit(root: &Path, direct: u64, confirm: u64) {
+pub fn limit(root: &Path, direct: u64, confirm: u64) {
     LIMITS.lock().unwrap().insert(root.to_path_buf(), Thresholds { direct_files: direct, confirm_files: confirm, ..Thresholds::V1 });
 }
 

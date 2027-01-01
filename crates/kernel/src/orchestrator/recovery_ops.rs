@@ -286,7 +286,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     }
     // It goes on from the copy as it is; that something is wrong with the folder is not to be found out at its end.
     if matches!(action.as_str(), "prepare" | "resume") && run["targetKind"] == LOCAL_FOLDER {
-        let known = crate::local::work::nothing_unknown(state, s(&run, "workspaceKey")).await;
+        let known = crate::local::work::check_can_resume(state, s(&run, "workspaceKey")).await;
         known.map_err(|why| conflict(format!("{why}这一轮还停着的时候不能撤销，要撤销的话请先结束这一轮。")))?;
     }
     if (publishing || matches!(action.as_str(), "prepare" | "resume"))

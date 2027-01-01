@@ -451,12 +451,11 @@ async fn acc_r9_compact_lock_failure_records_zero_quota_and_disk_unchanged() {
     let mem_before = w.state.quotas.quota("claude");
     let disk_before = fs::read(&quota_file).unwrap();
 
-    // Block `<data>/local-locks` so `hold_direct_cli_in` fails.
-    let locks_dir = w.data.join("local-locks");
-    if locks_dir.is_dir() {
-        fs::remove_dir_all(&locks_dir).unwrap();
-    }
-    fs::write(&locks_dir, b"block-locks-dir").unwrap();
+    // Block `<project>.cli.lock` alone so `hold_direct_cli_in` fails: the compaction takes `<project>.reading.lock` in the
+    // same folder first, and must get as far as the lock this is about.
+    let cli_lock = w.data.join("local-locks").join(format!("{id}.cli.lock"));
+    let _ = fs::remove_file(&cli_lock);
+    fs::create_dir_all(&cli_lock).unwrap();
 
     let res = crate::orchestrator::compact::fast_inference(
         &w.state,
@@ -472,5 +471,5 @@ async fn acc_r9_compact_lock_failure_records_zero_quota_and_disk_unchanged() {
     assert_eq!(w.state.quotas.quota("claude"), mem_before, "Invariant 丙 (compact): in-memory quota must stay identical");
     assert_eq!(fs::read(&quota_file).unwrap(), disk_before, "Invariant 丙 (compact): quota-usage.json must stay byte-for-byte identical");
 
-    let _ = fs::remove_file(&locks_dir);
+    let _ = fs::remove_dir(&cli_lock);
 }

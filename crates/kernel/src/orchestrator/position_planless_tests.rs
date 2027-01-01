@@ -3,15 +3,20 @@
 //! non-position-refused planless runs unchanged.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::params;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use super::position_accept_tests::{Env, LIMIT, has, row};
+use super::wrap_up::{At, Pause};
 use super::{complexity, intent, mention, position_limits, recovery, recovery_ops, runs};
 
-async fn wait_first_settled(e: &Env) -> Value {
+/// The first run once its end is stored and it is given back. Only then the recovery list shows it and takes a click:
+/// `settled` alone is stored a moment earlier.
+pub(super) async fn wait_first_settled(e: &Env) -> Value {
     let began = Instant::now();
     loop {
         let all = e.state.db.call(|conn| crate::repo::list_managed_runs(conn, None)).await.unwrap();
@@ -31,6 +36,11 @@ async fn wait_first_settled(e: &Env) -> Value {
 }
 
 async fn run_mention(e: &Env, files: &[&str], exit: i64) -> Value {
+    start_mention(e, files, exit).await;
+    wait_first_settled(e).await
+}
+
+async fn start_mention(e: &Env, files: &[&str], exit: i64) {
     e.write_script(&[("direct", files, exit)], "PASS");
     let sid = e.f.session_id.clone();
     let session = e.state.db.call(move |conn| crate::repo::get_session(conn, &sid)).await.unwrap().unwrap();
@@ -45,10 +55,14 @@ async fn run_mention(e: &Env, files: &[&str], exit: i64) -> Value {
     };
     let assess = complexity::Assessment { mode: "auto".into(), level: complexity::Level::Low, reasons: vec![], score: 1 };
     mention::dispatch(&e.state, &session, &dir, &assess, vec![], "m0").await.unwrap();
-    wait_first_settled(e).await
 }
 
 async fn run_mcp(e: &Env, files: &[&str], exit: i64) -> Value {
+    start_mcp(e, files, exit).await;
+    wait_first_settled(e).await
+}
+
+async fn start_mcp(e: &Env, files: &[&str], exit: i64) {
     e.write_script(&[("task_1", files, exit)], "PASS");
     let sid = e.f.session_id.clone();
     e.state
@@ -58,7 +72,6 @@ async fn run_mcp(e: &Env, files: &[&str], exit: i64) -> Value {
         .unwrap();
     let args = json!({"agent_id": "codex", "task_title": "写文件", "execution_spec": "写 a1.txt", "target_files": ["a1.txt"]});
     crate::mcp::tools::dispatch_worker(&e.state, &args, &e.f.session_id).await.unwrap();
-    wait_first_settled(e).await
 }
 
 async fn assert_planless_refused_card_and_end(e: &Env, run: &Value, task_id: &str, key: &str) {
@@ -103,6 +116,64 @@ async fn assert_planless_refused_card_and_end(e: &Env, run: &Value, task_id: &st
     assert_eq!(ended["cancelled"], true, "{ended}");
     assert!(!recovery::visible(&e.state, &ended), "card must disappear after end: {ended}");
     assert!(Path::new(wt).join("a1.txt").is_file(), "existing end rule preserves worktree");
+}
+
+/// What the recovery list of the session shows, as its route asks for it.
+async fn listed(e: &Env) -> Vec<Value> {
+    let sid = e.f.session_id.clone();
+    let read = move |conn: &mut rusqlite::Connection| {
+        Ok((crate::repo::get_session(conn, &sid)?.unwrap(), crate::repo::list_managed_runs(conn, Some(&sid))?))
+    };
+    let (session, all) = e.state.db.call(read).await.unwrap();
+    recovery::previews(&e.state, &session, &all).await.map_err(|e| e.message).unwrap()
+}
+
+// The end of a run is stored a moment before the run is given back. In between the recovery list shows no button and a
+// click is refused; from the moment the list shows "end", the click is taken. The test holds the run in that moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_button_of_the_recovery_list_is_there_only_when_its_click_is_taken() {
+    for by_mcp in [false, true] {
+        let mut e = Env::new().await;
+        e.organize(true, &[("codex", json!({"writeScope": ["docs/"]}))]).await;
+        let pause = Arc::new(Pause { at: At::Stored, reached: Notify::new(), go: Notify::new() });
+        *e.state.orchestrator.registry().wrap_ups.pause.lock().unwrap() = Some(pause.clone());
+        if by_mcp {
+            start_mcp(&e, &["a1.txt"], 0).await
+        } else {
+            start_mention(&e, &["a1.txt"], 0).await
+        }
+        tokio::time::timeout(LIMIT, pause.reached.notified()).await.expect("the end of the run is not stored");
+
+        let run = e.state.db.call(|conn| crate::repo::list_managed_runs(conn, None)).await.unwrap().remove(0);
+        assert_eq!((&run["phase"], &run["settled"]), (&json!("INTERRUPTED"), &json!(true)), "{by_mcp}: {run}");
+        let id = run["runId"].as_str().unwrap().to_string();
+        let click = |seen: &Value, key: &str| {
+            let end = json!({"action": "end", "revision": seen["revision"], "expectedSha": seen["expectedSha"], "idempotencyKey": key});
+            let (state, sid, id) = (e.state.clone(), e.f.session_id.clone(), id.clone());
+            async move { recovery_ops::confirm(&state, &sid, &id, &end).await }
+        };
+        // Looked at past the list, it has its button already: that is no sign that it can be clicked.
+        let past_the_list = e.preview(&run).await;
+        assert_eq!(past_the_list["actions"], json!(["end"]), "{by_mcp}: {past_the_list}");
+        assert_eq!(listed(&e).await, Vec::<Value>::new(), "{by_mcp}: shown before it can be clicked");
+        // Whoever waits for the end of the run goes on waiting. Its look at the database is asked for before those of
+        // the click, and is answered before them.
+        let early = tokio::select! {
+            biased;
+            run = wait_first_settled(&e) => panic!("{by_mcp}: taken for over while it is not given back: {run}"),
+            refused = click(&past_the_list, "k-early") => refused.unwrap_err(),
+        };
+        assert_eq!((early.status.as_u16(), early.code), (409, Some("RECOVERY_CONFLICT")), "{by_mcp}: {}", early.message);
+
+        pause.go.notify_one();
+        let over = wait_first_settled(&e).await;
+        assert_eq!(over, run, "{by_mcp}: the refused click changed nothing");
+        let shown = listed(&e).await;
+        assert_eq!((shown.len(), &shown[0]["runId"], &shown[0]["actions"]), (1, &json!(id), &json!(["end"])), "{by_mcp}: {shown:?}");
+        click(&shown[0], "k-shown").await.unwrap();
+        assert_eq!(listed(&e).await, Vec::<Value>::new(), "{by_mcp}: an ended run is still shown");
+        e.f.shutdown_current().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
