@@ -245,7 +245,7 @@ describe('a delivery cut off by the usage limit of its account', () => {
       const seen = await waits(session, run, 'more.txt');
       assert.deepEqual([starts('more.txt'), reviews.length, seen.expectedSha], [2, 1, before.expectedSha], 'nobody reviews another half');
       const last = (await messages(session)).at(-1) ?? '';
-      const [, copy, branch] = /改动没有丢[^`]*(?:内部副本 `([^`]+)` 的)?分支 `([^`]+)`/.exec(last) ?? [];
+      const [, copy, branch] = /没做成的续做留下的改动没有算进这份交付，在这些地方：(?:内部副本 `([^`]+)` 的)?分支 `([^`]+)`/.exec(last) ?? [];
       assert.ok(branch && !!copy === (kind === 'local') && seen.reason.includes(branch), last + seen.reason);
       const kept = execFileSync('git', ['show', `${branch}:more.txt`], { cwd: copy ?? folder, encoding: 'utf8', windowsHide: true });
       assert.equal(kept, 'more of it\n');

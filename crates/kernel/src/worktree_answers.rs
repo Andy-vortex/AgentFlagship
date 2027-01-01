@@ -47,8 +47,12 @@
 //! | `is_tracked` | not in the index | c | nothing at all, and `:0:<file> missing` | `HEAD` |
 //! | `patch` | no difference | a | nothing at all | the commit is compared with, or it fails |
 //! | `patch_of` | no difference | a | nothing at all | the commit is compared with, or it fails |
+//! | `patch_of_from` | no difference | a | nothing at all | the commit is compared with, or it fails |
 //! | `line_counts` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `line_counts_from` | no such file | a | nothing at all | the commit is compared with, or it fails |
 //! | `kinds` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `kinds_from` | no such file | a | nothing at all | the commit is compared with, or it fails |
+//! | `refs_under` | no such ref | c | nothing at all, and `<prefix> missing` | `HEAD` |
 //! | `raw_changes` | no difference | a | nothing at all | both commits are compared, or it fails |
 //! | `entry` | nothing at that path | c | nothing at all, and `<commit>:<file> missing` | the commit that was asked about |
 //! | `root` | an empty commit | a | nothing at all | the commit is listed, or it fails |
@@ -58,7 +62,7 @@
 //!
 //! "Nothing at all" is the only sign Git has for an empty list; "or it fails" are commands that exit with another code
 //! when they cannot read that, which the tests prove with damaged repositories. The others (`top`, `head`,
-//! `common_ancestor`, `exclude_file`, `version`) can only say what is there.
+//! `common_ancestor`, `stashes`, `exclude_file`, `hash_object`, `version`) can only say what is there.
 //!
 //! The fields of a raw result ([`Git`]) are private to `worktree.rs` and this file, so nobody else can read an
 //! exit code; `scripts/git-answers.test.mjs` guards what the compiler does not see. `worktree_answers_tests.rs`
@@ -870,6 +874,84 @@ impl Answers {
             return Err(garbled(&out));
         }
         Ok(fields.chunks(2).map(|pair| (pair[1].clone(), pair[0].clone())).collect())
+    }
+
+    /// The blob object id Git would store for `data` at `path` (applying `core.autocrlf`, `.gitattributes`,
+    /// and clean filters), without writing to the object database.
+    pub async fn hash_object(&self, cwd: &Path, path: &str, data: &[u8]) -> Said<String> {
+        let out = self.raw(cwd, &["--no-optional-locks", "hash-object", "--stdin", "--path", path], Some(data)).await.heard()?;
+        let id = line(&out.text);
+        if is_id(id) { Ok(id.to_string()) } else { Err(garbled(&out.text)) }
+    }
+
+    /// As [`Answers::patch_of`], comparing against `from` instead of `HEAD`.
+    pub async fn patch_of_from(&self, cwd: &Path, from: &str, file: &str) -> Said<String> {
+        let plain = ["--no-ext-diff", "--no-textconv", "--no-color", "--unified=3"];
+        let args = [&["--no-optional-locks", "--literal-pathspecs", "diff"][..], &plain, &[from, "--", file]].concat();
+        let out = self.raw(cwd, &args, None).await;
+        if out.code == Some(0) && !out.stdout.is_empty() {
+            return Ok(out.stdout);
+        }
+        let heard = out.heard()?;
+        self.no(cwd, &heard, heard.text.clone()).await
+    }
+
+    /// As [`Answers::line_counts`], comparing against `from` instead of `HEAD`.
+    pub async fn line_counts_from(&self, cwd: &Path, from: &str) -> Said<Vec<(Option<i64>, Option<i64>, String)>> {
+        let args = ["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", from];
+        let out = self.text(cwd, &args).await?;
+        let row = |row: String| {
+            let mut parts = row.splitn(3, '\t');
+            let (Some(more), Some(less), Some(file)) = (parts.next(), parts.next(), parts.next()) else { return Err(garbled(&out)) };
+            Ok((more.parse().ok(), less.parse().ok(), file.to_string()))
+        };
+        names(&out).into_iter().map(row).collect()
+    }
+
+    /// As [`Answers::kinds`], comparing against `from` instead of `HEAD`.
+    pub async fn kinds_from(&self, cwd: &Path, from: &str) -> Said<HashMap<String, String>> {
+        let args = ["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", from];
+        let out = self.text(cwd, &args).await?;
+        let fields = names(&out);
+        if fields.len() % 2 == 1 {
+            return Err(garbled(&out));
+        }
+        Ok(fields.chunks(2).map(|pair| (pair[1].clone(), pair[0].clone())).collect())
+    }
+
+    /// The entries of the stash, the newest first: the id of each and the first line of its commit. For who knows that there
+    /// is one: that none is listed is no answer.
+    pub async fn stashes(&self, cwd: &Path) -> Said<Vec<(String, String)>> {
+        let format = "--format=%H%x09%s";
+        let args = ["log", "--walk-reflogs", "--no-patch", "--no-show-signature", "-z", format, "refs/stash", "--"];
+        let out = self.anew(cwd, &args).await?.text;
+        let row = |row: String| match row.split_once('\t') {
+            Some((id, said)) if is_id(id) => Ok((id.to_string(), said.to_string())),
+            _ => Err(garbled(&out)),
+        };
+        let found = names(&out).into_iter().map(row).collect::<Said<Vec<_>>>()?;
+        if found.is_empty() { Err(garbled(&out)) } else { Ok(found) }
+    }
+
+    /// Every ref name under `prefix` (e.g. `refs/agentoffice/kept/<run>/`).
+    pub async fn refs_under(&self, cwd: &Path, prefix: &str) -> Said<Vec<String>> {
+        let out = self.anew(cwd, &["--no-optional-locks", "for-each-ref", "--format=%(refname)", prefix]).await?;
+        let mut found = Vec::new();
+        for row in out.text.lines() {
+            if row.starts_with("refs/") {
+                found.push(row.to_string());
+            } else {
+                return Err(garbled(&out.text));
+            }
+        }
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        if self.beside(cwd, &[prefix], HEAD).await? == [None] {
+            self.no_about(cwd, &out, About::Ref(prefix.trim_end_matches('/')), found).await
+        } else {
+            Err(garbled(&out.text))
+        }
     }
 
     /// `git diff --raw -z` between two commits.

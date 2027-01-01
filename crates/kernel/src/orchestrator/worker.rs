@@ -17,6 +17,7 @@ use super::Overlay;
 use super::carry_on;
 use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
+use super::kept_refs;
 use super::lineup::Pinned;
 use super::managed::{RunRef, emit, get_thread, persist_logged, update_thread};
 use super::position_limits;
@@ -26,7 +27,7 @@ use super::text::{js_head, js_len, js_tail};
 use crate::process::cmdline::TooLong;
 use crate::pty::{Confirmation, PtyError, PtySpec};
 use crate::server::Shared;
-use crate::worktree::{Context, Worktrees};
+use crate::worktree::{Context, Preserved, Worktrees};
 use crate::worktree_quarantine::{self, Kind, Target};
 use crate::{logging, repo, util};
 
@@ -34,12 +35,12 @@ use crate::{logging, repo, util};
 /// and persists the last 16 000).
 const LOG_CHARS: usize = 40_000;
 
-struct RunOutcome {
-    exit: Exit,
-    abandoned: Option<AbandonedInfo>,
-    setup_failed: Option<String>,
-    prompt_chars: usize,
-    too_long: Option<TooLong>,
+pub(super) struct RunOutcome {
+    pub(super) exit: Exit,
+    pub(super) abandoned: Option<AbandonedInfo>,
+    pub(super) setup_failed: Option<String>,
+    pub(super) prompt_chars: usize,
+    pub(super) too_long: Option<TooLong>,
 }
 
 /// Bounds a spawn error message written to the worker terminal so a giant command line or OS
@@ -574,7 +575,7 @@ async fn never_came(run: &RunRef, task: &Value, why: &str) {
     run.lock().await.note_unstarted(s(task, "id"), why);
 }
 
-async fn lifecycle_with<F, Fut>(state: &Shared, run_ref: RunRef, job: Job, mut exec: F)
+pub(super) async fn lifecycle_with<F, Fut>(state: &Shared, run_ref: RunRef, job: Job, mut exec: F)
 where
     F: FnMut(Shared, Arc<Runtime>, Job, Value, Context, i64, PromptInput) -> Fut,
     Fut: std::future::Future<Output = RunOutcome>,
@@ -791,6 +792,17 @@ where
         base: job.base.clone(),
         level: job.level,
     };
+    let stash_before = if ctx.is_git_worktree {
+        match crate::worktree::Answers::never_reused().tip(&ctx.execution_path, "refs/stash").await {
+            Ok(tip) => Some(tip),
+            Err(silent) => {
+                logging::warn("WORKTREE", "派工前没能核对 refs/stash 状态", json!({"error": silent.to_string()}));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let run_outcome = exec(state.clone(), rt.clone(), job_clone, thread.clone(), ctx.clone(), timeout_s, prompt_input).await;
     let exit = run_outcome.exit;
     let mut aborted = rt.ended();
@@ -893,6 +905,7 @@ where
         too_long: run_outcome.too_long,
         kept: carry_kept,
         going_on,
+        stash_before,
     };
     let mut rec = receipt_with(input, &worktrees, meta).await;
     position_limits::explain(&mut rec, &kept);
@@ -942,19 +955,46 @@ where
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }
-        let summary = rec["summary"].clone();
-        let retry = update_thread(
-            state,
-            tid,
-            json!({"attempt": attempt_no + 1, "status": "REWORKING", "progress": 20, "logSnapshot": "", "receipt": rec, "reworkReason": summary, "latestLine": summary}),
-        )
-        .await;
-        if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
-            return Ok(None);
+        let run_id = run_ref.lock().await.run_id.clone();
+        let preserved = worktrees.cleanup_preserving(&ctx, &run_id, &attempt_id).await;
+        let pinned = preserved.pinned();
+        let in_place = matches!(preserved, Preserved::KeptInPlace { .. });
+        let local = {
+            let mut run = run_ref.lock().await;
+            if let Some((reference, tip)) = &pinned {
+                let one = json!({"attempt": attempt_no, "attemptId": attempt_id, "taskId": task_id, "ref": reference, "sha": tip});
+                kept_refs::note(&mut run, one);
+            }
+            if in_place && let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
+                a["receipt"] = json!("FAILED");
+            }
+            if in_place || pinned.is_some() {
+                persist_logged(state, &run, "RUNNING").await;
+            }
+            run.evidence.get("targetKind").is_some_and(|kind| kind == crate::local::work::LOCAL_FOLDER)
+        };
+        if let Preserved::KeptInPlace { why, left, .. } = &preserved {
+            rec["status"] = json!("FAILED");
+            rec["summary"] = json!(kept_refs::not_put_away(&ctx, why, pinned.as_ref(), *left, local));
+        } else {
+            if pinned.is_some() {
+                let said = s(&rec, "summary");
+                let said = if said.is_empty() { String::new() } else { format!("{said}。") };
+                rec["summary"] = json!(format!("{said}{}", carry_on::REWORK_NOTE));
+            }
+            let summary = rec["summary"].clone();
+            let retry = update_thread(
+                state,
+                tid,
+                json!({"attempt": attempt_no + 1, "status": "REWORKING", "progress": 20, "logSnapshot": "", "receipt": rec, "reworkReason": summary, "latestLine": summary}),
+            )
+            .await;
+            if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+                return Ok(None);
+            }
+            *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
+            return Ok(Some(retry.unwrap_or(current)));
         }
-        worktrees.cleanup(&ctx).await;
-        *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
-        return Ok(Some(retry.unwrap_or(current)));
     }
     if status == "PASSED" && !aborted {
         #[cfg(test)]
