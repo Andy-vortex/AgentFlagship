@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { DeliveryBoard } from './DeliveryBoard';
+import { ConflictDecide } from './ConflictDecide';
 import { AlertCircle, History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { ERROR_COPY } from '../api/errors';
@@ -29,11 +30,11 @@ const statusLabels = {
   reuse: '可复用', pending: '待执行', retry: '另开尝试', blocked: '需检查', waiting: '等待前置', running: '执行中',
 };
 const actionLabels = {
-  prepare:'准备依赖并仅重验', resume: '继续剩余任务', publish: '合入候选提交', overwrite: '用成员的版本', end: '保留现场并结束',
+  prepare:'准备依赖并仅重验', resume: '继续剩余任务', publish: '合入候选提交', overwrite: '处理冲突的文件', end: '保留现场并结束',
   reassign: '改派成员', dismiss: '不采纳建议',
 };
 const confirmations = {
-  prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', overwrite: '确认用成员的版本', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
+  prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', overwrite: '确认按以上选择处理冲突', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
 };
 /** A run on a local folder ends in the user's files, not in a Git branch. */
 function actionText(preview: RecoveryPreview, action: RecoveryAction, confirming = false): string {
@@ -133,6 +134,10 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
   useEffect(() => {
     if (action === 'resume') cancel.current?.focus({ preventScroll: true });
   }, [action]);
+  if (action === 'overwrite') {
+    return <ConflictDecide preview={preview} disabled={disabled} onClose={onCancel} unfinishedNote={preview.unfinished} />;
+  }
+  const publishUnfinished = action === 'publish' ? preview.unfinished : undefined;
   return (
     <section aria-label={actionText(preview, action, true)} className="rounded-lg bg-ao-subtle p-3 space-y-2">
       <strong className="text-ao-primary">{actionText(preview, action)} · {preview.goal}</strong>
@@ -167,15 +172,9 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
         </>
       )}
       {action === 'publish' && preview.targetKind === 'localFolder' && <p>把成员改好的内容写进你的文件夹。你也改过的文件不会被覆盖，遇到就停下来告诉你；写回以后可以撤销。</p>}
-      {action === 'overwrite' && (
-        <>
-          <p>下面这些文件会换成成员的版本。你现在的版本会先存一份，撤销这次写回就能恢复。</p>
-          <ul className="max-h-36 overflow-auto select-text">{preview.writeBack?.conflicts?.map(c => <li key={c.path}>{c.path} · {c.text}</li>)}</ul>
-        </>
-      )}
       {action === 'publish' && preview.targetKind !== 'localFolder' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
-      {(action === 'publish' || action === 'overwrite') && <PositionNotice notices={preview.positionNotice} />}
-      {(action === 'publish' || action === 'overwrite') && preview.unfinished && <p data-testid="unfinished" className="whitespace-pre-line font-medium text-ao-primary">{preview.unfinished}</p>}
+      {action === 'publish' && <PositionNotice notices={preview.positionNotice} />}
+      {publishUnfinished && <p data-testid="unfinished" className="whitespace-pre-line font-medium text-ao-primary">{publishUnfinished}</p>}
       {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。{preview.writeBack?.state === 'unfinished' && !preview.writeBack.unconfirmed && '写到一半的文件，会先把内容恢复成写回之前的。'}</p>}
       {action === 'reassign' && target && member && (
         <p>
@@ -257,7 +256,9 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
           <PositionRefusals heading="被职位挡住，不能接手" reasons={suggestion.refused?.map(r => r.message)} />
         </section>
       )}
-      {pending === preview ? <p role="status">正在提交确认…</p> : decision?.preview === preview ? (
+      {pending === preview && decision?.action !== 'overwrite' ? <p role="status">正在提交确认…</p> : decision?.action === 'overwrite' && decision.preview.runId === preview.runId && preview.actions.includes('overwrite') ? (
+        <RecoveryConfirmation preview={preview} action="overwrite" disabled={disabled} onCancel={() => setDecision(null)} />
+      ) : decision?.preview === preview ? (
         <RecoveryConfirmation {...decision} disabled={disabled} onCancel={() => setDecision(null)} />
       ) : actions.length > 0 ? (
         <div className="flex flex-wrap gap-2">

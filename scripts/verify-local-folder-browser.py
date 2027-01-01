@@ -139,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
               // What only turns (a waiting icon) never rests, and has no place of its own to compare.
               const turning = new Set(document.getAnimations().filter(a => a.effect?.getComputedTiming().endTime === Infinity).map(a => a.effect.target));
               const places = () => JSON.stringify([...document.querySelectorAll('body *')].filter(e => { for (let n = e; n; n = n.parentElement) if (turning.has(n)) return false; return true; })
-                .map(e => { const { x, y, width, height } = e.getBoundingClientRect(); return [x, y, width, height, getComputedStyle(e).opacity]; }));
+                .map(e => { const { x, y, width, height } = e.getBoundingClientRect(); const cs = getComputedStyle(e); return [x, y, width, height, cs.opacity, cs.color, cs.backgroundColor]; }));
               const end = performance.now() + 30000;
               await document.fonts.ready;
               for (let same = 0, last = ''; same < 3;) {
@@ -668,6 +668,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                         expect(question).to_contain_text('这可能是这些文件的最后一份')
                         expect(question).to_contain_text(branch['text'])
                         expect(question).not_to_contain_text('不会动')
+                        still()
                         assert not (faint := question.evaluate(LUMA)), f'{name} {theme}: too faint: {faint}'
                         page.screenshot(path=out / f'state-{name}-remove-{theme}-{width}.png')
                         page.get_by_test_id('local-folder-keep').click()
@@ -968,7 +969,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             """Light, dark, and without any colour."""
             for theme in ('light', 'dark'):
                 page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
-                page.wait_for_timeout(200)
+                still()
                 (at or page).screenshot(path=out / f'r2-{name}-{theme}.png')
             page.evaluate("document.documentElement.style.filter = 'grayscale(1)'")
             (at or page).screenshot(path=out / f'r2-{name}-grey.png')
@@ -1054,7 +1055,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         both('leftovers', listed)
         for theme in ('light', 'dark'):
             page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
-            page.wait_for_timeout(200)
+            still()
             assert not (faint := listed.evaluate(LUMA)), f'leftovers {theme}: too faint: {faint}'
         yes = page.get_by_test_id('leftover-remove-yes')
         delete = page.get_by_test_id('leftover-remove').first
@@ -1067,7 +1068,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         both('leftover-question')
         for theme in ('light', 'dark'):
             page.evaluate("""t => { const d = document.documentElement; d.dataset.theme = t; d.classList.toggle('dark', t === 'dark'); }""", theme)
-            page.wait_for_timeout(200)
+            still()
             assert not (faint := question.evaluate(LUMA)), f'leftover question {theme}: too faint: {faint}'
         # The no comes first for the Tab key.
         expect(page.get_by_test_id('leftover-keep')).to_be_focused()
@@ -1330,8 +1331,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             at=1798000000000,
             message='没有写回，你的文件夹保持原样。',
             conflicts=[
-                dict(path='a.txt', text='你也改了它'),
-                dict(path='b.txt', text='你已经把它删掉或改名了'),
+                dict(path='a.txt', text='你也改了它', canUseMember=True),
+                dict(path='b.txt', text='你已经把它删掉或改名了', canUseMember=True),
             ],
             canOverwrite=True,
         )
@@ -1353,7 +1354,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             dict(
                 sessionId=small_session['id'], workspace=str(small), runId='run-l9b-conflict',
                 goal='冲突演示', phase='REVIEWED', revision=2, expectedSha='a' * 40,
-                reason='写回遇到冲突', tasks=[], actions=['overwrite', 'end'],
+                reason='写回遇到冲突', tasks=[], actions=['end', 'publish', 'overwrite'],
                 targetKind='localFolder', writeBack=l9b_wb_conflict, shown='shown-digest-1',
             ),
         ]

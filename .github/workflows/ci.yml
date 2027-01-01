@@ -129,12 +129,13 @@ jobs:
   # The Rust kernel (crates/kernel) is the sole kernel implementation.
   #
   # Its checks run as two kinds of job, so that no job comes near the 30-minute limit (one job
-  # doing all of them was cancelled at 30 minutes on windows-2025 again and again, and a cancelled
-  # job is neither a pass nor a failure):
-  #   rust-kernel (<os>[, <shard>])               fmt, clippy, the unit tests of crates/kernel and
-  #                                               crates/contain. One job on ubuntu;
-  #                                               windows-2025 runs the tests of crates/kernel in
-  #                                               shards, and everything else in its core shard.
+  # doing all of them was cancelled at 30 minutes on windows-2025 again and again, and on a slow
+  # machine of ubuntu-24.04 on 2026-12-31 before any test failed; a cancelled job is neither a pass
+  # nor a failure):
+  #   rust-kernel (<os>, <shard>)                 fmt, clippy, the unit tests of crates/kernel and
+  #                                               crates/contain. Both systems run the tests of
+  #                                               crates/kernel in the same shards, and everything
+  #                                               else in their core shard.
   #                                               SHARDS in scripts/kernel-unit.mjs says what each
   #                                               shard holds; every test must be in exactly one.
   #   rust-kernel-conformance (<os>, <i>/<n>)     builds the release binary and runs part i of n of
@@ -154,6 +155,25 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            shard: core
+          - os: ubuntu-24.04
+            shard: local
+          - os: ubuntu-24.04
+            shard: local-crash
+          - os: ubuntu-24.04
+            shard: local-states
+          - os: ubuntu-24.04
+            shard: local-runs
+          - os: ubuntu-24.04
+            shard: core-runs
+          - os: ubuntu-24.04
+            shard: core-git
+          - os: ubuntu-24.04
+            shard: local-undo
+          - os: ubuntu-24.04
+            shard: core-carry
+          - os: ubuntu-24.04
+            shard: core-positions
           - os: windows-2025
             shard: core
           - os: windows-2025
@@ -170,6 +190,10 @@ jobs:
             shard: core-git
           - os: windows-2025
             shard: local-undo
+          - os: windows-2025
+            shard: core-carry
+          - os: windows-2025
+            shard: core-positions
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -265,8 +289,9 @@ jobs:
         id: clippy-fault
         run: cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings
       - name: Check that every kernel test is in exactly one shard
-        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Linux')
+        if: steps.scope.outputs.skip != 'true' && (runner.os == 'Linux' && (!matrix.shard || matrix.shard == 'core'))
         run: node scripts/kernel-unit.mjs --check
+      # For a system whose tests are one job. There is none now; the step after this one runs them in shards.
       - if: ${{ steps.scope.outputs.skip != 'true' && (!matrix.shard) }}
         run: cargo test --locked -p agentflagship-kernel
       # Makes the same check on the tests of this system first.
@@ -630,7 +655,7 @@ jobs:
     # workflow runs in the settings of the repository; see docs/CI-GATES.md.)
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.macos == 'self-hosted' && fromJSON('["self-hosted", "macOS", "ARM64", "af-ci"]') || github.event_name == 'workflow_dispatch' && inputs.macos == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
     # 40 + 6 * 30 + 45 + 30: the limits of the four jobs. rust-kernel counts once for each shard of the kernel
-    # tests, as on Windows, where each shard is a job with 30 minutes; core-runs, core-git and local-undo are one here.
+    # tests, as on Windows, where each shard is a job with 30 minutes; the three of whole runs, core-git and local-undo are one here.
     timeout-minutes: 295
     env:
       GIT_AUTHOR_NAME: AgentFlagship CI
@@ -989,9 +1014,9 @@ jobs:
       # One step for each shard of rust-kernel on Windows (scripts/kernel-unit.mjs), whatever became of the others.
       # The first gets the minutes that are left, as every step after "Time left", and the clock then goes back
       # for each of the others: it has the time that the first one had, no more. "core" is the last, as on Windows
-      # the job of that shard is the one that goes on with the steps after it. Only "core-git" and
-      # "local-undo" have no step of their own: with "core-runs" they take a few minutes here, and the job as a whole
-      # gets no longer.
+      # the job of that shard is the one that goes on with the steps after it. Only "core-carry",
+      # "core-positions", "core-git" and "local-undo" have no step of their own: with "core-runs" they take a few
+      # minutes here, and the job as a whole gets no longer.
       - name: '[2/4 rust-kernel] Time left'
         id: kernel-test-local-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
@@ -1058,11 +1083,11 @@ jobs:
         env:
           RESERVE: 6
         run: *shard-minutes
-      - name: '[2/4 rust-kernel] Kernel tests (core-runs, core-git, local-undo)'
+      - name: '[2/4 rust-kernel] Kernel tests (core-runs, core-carry, core-positions, core-git, local-undo)'
         id: kernel-test-core-runs
         if: ${{ !cancelled() && steps.kernel-test-core-runs-time.outcome == 'success' }}
         timeout-minutes: ${{ fromJSON(steps.kernel-test-core-runs-time.outputs.minutes || '1') }}
-        run: node scripts/kernel-unit.mjs --shard core-runs core-git local-undo
+        run: node scripts/kernel-unit.mjs --shard core-runs core-carry core-positions core-git local-undo
       - name: '[2/4 rust-kernel] Time left'
         id: kernel-test-core-time
         if: ${{ !cancelled() && steps.kernel-clippy-fault.outcome == 'success' }}
@@ -1861,6 +1886,9 @@ jobs:
       - name: verify-local-folder-browser (Rust kernel)
         if: steps.scope.outputs.skip != 'true'
         run: node scripts/ci-timed.mjs verify-local-folder-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-local-folder-browser.py "$RUNNER_TEMP/verify-local-folder"
+      - name: verify-conflict-decide-browser (Rust kernel)
+        if: steps.scope.outputs.skip != 'true'
+        run: node scripts/ci-timed.mjs verify-conflict-decide-browser "$RUNNER_TEMP/pw/bin/python" scripts/verify-conflict-decide-browser.py "$RUNNER_TEMP/verify-local-folder/conflict-decide"
       - name: Keep the screenshots of a failed run
         if: steps.scope.outputs.skip != 'true' && (failure())
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

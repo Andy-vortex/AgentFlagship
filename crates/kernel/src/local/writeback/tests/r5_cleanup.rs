@@ -214,7 +214,7 @@ fn r5_same_id_loser_does_not_discard_the_winners_images() {
     }
     assert!(old_somewhere, "the user's old content has no copy left: {w:?} / {l}");
     assert!(matches!(w, Ok(Outcome::Applied { .. })), "{w:?}");
-    assert!(l.contains("journal id already exists"), "{l}");
+    assert!(l.contains("JournalIdExists"), "{l}");
 }
 
 /// The directory of a journal is made by one call alone: one that appears after the check of the id
@@ -228,10 +228,7 @@ fn r5_a_journal_directory_that_is_not_ours_is_refused_and_kept() {
     // A link that leads nowhere: `exists` says no, the name is taken.
     make_dir_link(&data.join("r5x_g"), &data.join("gone"));
     let out = plain_writer().apply(&data, &req);
-    assert!(
-        matches!(&out, Ok(Outcome::Refused(r)) if matches!(&r[0].reason, RefusalReason::BadRequest(m) if m == "journal id already exists")),
-        "{out:?}"
-    );
+    assert!(matches!(&out, Ok(Outcome::Refused(r)) if r[0].reason == RefusalReason::JournalIdExists), "{out:?}");
     assert!(fs::symlink_metadata(data.join("r5x_g")).is_ok());
     assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old0");
 }

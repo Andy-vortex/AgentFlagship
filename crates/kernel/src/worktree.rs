@@ -293,51 +293,142 @@ pub(crate) mod ended {
     }
 }
 
-/// One git command; with `input`, it reads that to its end.
-async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Option<&[u8]>) -> Git {
+/// Active git processes started by this kernel, keyed by normalized working directory.
+fn active_git_table() -> &'static Mutex<HashMap<PathBuf, usize>> {
+    static ACTIVE: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    ACTIVE.get_or_init(Mutex::default)
+}
+
+fn normalized_dir(path: &Path) -> PathBuf {
+    crate::orchestrator::git_run::realpath(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(not(test))]
+struct ActiveGitGuard(PathBuf);
+#[cfg(test)]
+pub(crate) struct ActiveGitGuard(PathBuf);
+
+impl ActiveGitGuard {
+    pub(crate) fn enter(cwd: &Path) -> Self {
+        let key = normalized_dir(cwd);
+        let mut table = active_git_table().lock().unwrap_or_else(|p| p.into_inner());
+        *table.entry(key.clone()).or_insert(0) += 1;
+        Self(key)
+    }
+}
+
+impl Drop for ActiveGitGuard {
+    fn drop(&mut self) {
+        let mut table = active_git_table().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(count) = table.get_mut(&self.0) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                table.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// How many git processes this kernel is currently running in `repo` (or inside it, e.g. `.git`).
+pub fn active_git_on(repo: &Path) -> usize {
+    let target = normalized_dir(repo);
+    let table = active_git_table().lock().unwrap_or_else(|p| p.into_inner());
+    table.iter().filter(|(cwd, _)| *cwd == &target || cwd.starts_with(&target)).map(|(_, count)| *count).sum()
+}
+
+/// Test-only per-repo git time limit override so tests can trigger a real timeout kill without
+/// waiting minutes or relaxing production limits.
+#[cfg(test)]
+pub(crate) mod test_git_limit {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Duration;
+
+    static LIMITS: LazyLock<Mutex<HashMap<PathBuf, Duration>>> = LazyLock::new(Mutex::default);
+
+    pub(crate) struct Guard(PathBuf);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            LIMITS.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+        }
+    }
+
+    pub(crate) fn set(repo: &Path, limit: Duration) -> Guard {
+        let key = super::normalized_dir(repo);
+        LIMITS.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), limit);
+        Guard(key)
+    }
+
+    pub(super) fn for_repo(repo: &Path) -> Option<Duration> {
+        let key = super::normalized_dir(repo);
+        LIMITS.lock().unwrap_or_else(|p| p.into_inner()).get(&key).copied()
+    }
+}
+
+/// The single choke-point through which every git command in `worktree.rs` runs.
+async fn exec_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Option<&[u8]>, output: Output) -> Git {
     #[cfg(test)]
     if let Some(end) = answers::staged::ending(cwd, args) {
         return end;
     }
-    let spec = git_spec(cwd, args, limit, env);
-    let done = match input {
-        Some(input) => feed(spec.with_stdin(), input).await,
-        None => {
-            #[cfg(test)]
-            let noted = (spec.clone(), std::time::Instant::now());
-            let ended = process::run(spec).await;
-            #[cfg(test)]
-            ended::note(noted, &ended);
-            ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done))
-        }
+    #[cfg(test)]
+    let limit = test_git_limit::for_repo(cwd).unwrap_or(limit);
+    let mut spec = git_spec(cwd, args, limit, env).output(output);
+    if input.is_some() {
+        spec = spec.with_stdin();
+    }
+    #[cfg(test)]
+    if input.is_some()
+        && let Some(end) = process::pretend::ending(&spec)
+    {
+        return end.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));
+    }
+
+    let active = ActiveGitGuard::enter(cwd);
+    let pre_existing = crate::local::killed_locks::prepare_before_git(cwd);
+
+    // Without its sink: kept in the note, that would hold back whoever waits for the end of the output.
+    #[cfg(test)]
+    let noted = (spec.clone().output(Output::Capture(GIT_OUTPUT_BYTES)), std::time::Instant::now());
+    let (ended, fed) = match input {
+        Some(input) => match process::spawn_async(spec).await {
+            Ok(running) => {
+                // The output is read meanwhile, so neither side waits for the other.
+                let fed = running.write(input).await;
+                running.close_input().await;
+                (Ok(running.wait().await), fed)
+            }
+            Err(error) => (Err(error), false),
+        },
+        None => (process::run(spec).await, true),
     };
+    #[cfg(test)]
+    ended::note(noted, &ended);
+
+    // Exclude this finished command itself before checking `active_git_on(cwd)` during recognition.
+    drop(active);
+
+    if let (Some(pre), Ok(finished)) = (pre_existing.as_ref(), ended.as_ref()) {
+        crate::local::killed_locks::record_orphan_after_kill(
+            cwd,
+            finished.timed_out || finished.stopped,
+            finished.tree_confirmed_empty,
+            pre,
+        );
+    }
+
+    let done = ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));
+    let done = if input.is_some() { Git { ok: fed && done.ok, ..done } } else { done };
     #[cfg(test)]
     let done = answers::staged::complaining(cwd, args, done);
     done
 }
 
-async fn feed(spec: Spec, input: &[u8]) -> Git {
-    #[cfg(test)]
-    if let Some(end) = process::pretend::ending(&spec) {
-        return end.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));
-    }
-    // Without its sink: kept in the note, that would hold back whoever waits for the end of the output.
-    #[cfg(test)]
-    let noted = (spec.clone().output(Output::Capture(GIT_OUTPUT_BYTES)), std::time::Instant::now());
-    let mut fed = false;
-    let ended = match process::spawn_async(spec).await {
-        Ok(running) => {
-            // The output is read meanwhile, so neither side waits for the other.
-            fed = running.write(input).await;
-            running.close_input().await;
-            Ok(running.wait().await)
-        }
-        Err(error) => Err(error),
-    };
-    #[cfg(test)]
-    ended::note(noted, &ended);
-    let done = ended.map_or_else(|error| Git::not_started(&error), |done| Git::of(&done));
-    Git { ok: fed && done.ok, ..done }
+/// One git command; with `input`, it reads that to its end.
+async fn run_git(cwd: &Path, args: &[&str], limit: Duration, env: Env, input: Option<&[u8]>) -> Git {
+    exec_git(cwd, args, limit, env, input, Output::Capture(GIT_OUTPUT_BYTES)).await
 }
 
 /// One git command that reads `input` to its end, with these variables set; its output goes to `sink`
@@ -351,7 +442,7 @@ pub async fn git_fed(
     sink: Option<process::ByteSink>,
 ) -> Git {
     let output = sink.map_or(Output::Capture(GIT_OUTPUT_BYTES), Output::Bytes);
-    feed(git_spec(cwd, args, limit, git_env(vars)).output(output).with_stdin(), input).await
+    exec_git(cwd, args, limit, git_env(vars), Some(input), output).await
 }
 
 /// withWorktreeMetadata: one metadata change at a time per common git folder. `None` outside a

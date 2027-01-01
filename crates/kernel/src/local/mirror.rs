@@ -794,7 +794,13 @@ async fn git(repo: &Path, args: &[&str], limit: Duration) -> Result<String, Mirr
     let work_tree = format!("--work-tree={}", repo.to_string_lossy());
     let mut argv: Vec<&str> = vec![&git_dir, &work_tree];
     argv.extend_from_slice(args);
-    run_git(repo, &argv, limit).await
+    match run_git(repo, &argv, limit).await {
+        Err(MirrorError::Git(msg)) => match super::killed_locks::explain_lock_error(repo, &msg) {
+            Some(why) => Err(MirrorError::Blocked(why)),
+            None => Err(MirrorError::Git(msg)),
+        },
+        other => other,
+    }
 }
 
 /// Every file git has recorded, by its name with `/`.
@@ -823,7 +829,7 @@ async fn head(mirror: &Path) -> Result<String, MirrorError> {
 }
 
 async fn status(mirror: &Path, limit: Duration) -> Result<String, MirrorError> {
-    git(mirror, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], limit).await
+    git(mirror, &["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"], limit).await
 }
 
 /// Writes `settings` into the `.git/config` that `git init` made, all at once: one process for each
@@ -1217,7 +1223,7 @@ async fn update(
     let replaced: Vec<&str> = copying.placed.intersection(&tracked).map(String::as_str).collect();
     unrecord(mirror, &replaced).await?;
     git(mirror, &["add", "--all", "--force", "--", "."], SYNC_GIT_LIMIT).await?;
-    let changed = !git(mirror, &["status", "--porcelain=v1", "-z"], SYNC_GIT_LIMIT).await?.is_empty();
+    let changed = !git(mirror, &["--no-optional-locks", "status", "--porcelain=v1", "-z"], SYNC_GIT_LIMIT).await?.is_empty();
     if changed {
         git(mirror, &["commit", "--quiet", "--no-verify", "-m", "同步本地文件夹"], SYNC_GIT_LIMIT).await?;
     }

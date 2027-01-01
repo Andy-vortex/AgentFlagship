@@ -125,6 +125,10 @@ impl Held {
         match *self {}
     }
 
+    pub fn identity(&self) -> io::Result<String> {
+        match *self {}
+    }
+
     pub fn remove(&self) -> io::Result<()> {
         match *self {}
     }
@@ -155,6 +159,74 @@ pub fn folder_identity(path: &Path) -> io::Result<String> {
     #[cfg(windows)]
     let number = sys::folder_number(path)?;
     Ok(format!("{number}-{made}"))
+}
+
+/// Opens the regular file at `path` for reading without following links.
+/// On Windows, opens with `share_mode(0)` so any existing open handle causes this call to fail.
+/// On Unix, opens with `O_NOFOLLOW | O_NONBLOCK` and verifies it is a regular file.
+pub fn open_exclusive_read(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        windows::open_exclusive_read(path)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+        }
+        Ok(file)
+    }
+}
+
+/// Stable on-volume identity read directly from an already-opened regular file handle.
+/// Fails for non-regular files or volumes without a stable file identity (e.g. FAT/exFAT on Windows).
+pub fn file_identity_of(file: &std::fs::File) -> io::Result<String> {
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let made = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        Ok(format!("{}-{}-{}-{}-{made}", meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    }
+    #[cfg(windows)]
+    {
+        let made = meta.created()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        if made == 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let number = sys::file_number_of(file)?;
+        Ok(format!("{number}-{made}"))
+    }
+}
+
+/// What tells the regular file at `path` from every other one that has had or will have this name on this volume.
+/// Follows no link. Fails for links, folders, or volumes without a stable file identity.
+pub fn file_identity(path: &Path) -> io::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let made = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        Ok(format!("{}-{}-{}-{}-{made}", meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    }
+    #[cfg(windows)]
+    {
+        let made = meta.created()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        if made == 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let number = sys::file_number(path)?;
+        Ok(format!("{number}-{made}"))
+    }
 }
 
 #[cfg(unix)]

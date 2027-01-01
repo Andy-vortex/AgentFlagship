@@ -946,7 +946,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     let record = &run["writeBack"];
                     preview["reason"] =
                         json!(record["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("已通过复核，等你确认写回文件夹"));
-                    if record["state"] == "conflict" && record["canOverwrite"] == true {
+                    if record["state"] == "conflict" && record["conflicts"].as_array().is_some_and(|c| !c.is_empty()) {
                         actions.push("overwrite");
                     }
                 } else if !notices.is_empty() {

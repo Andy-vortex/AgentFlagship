@@ -17,8 +17,14 @@ describe('local folder projects: undo after the member\'s version was chosen', (
     await waitForDelivery(p.kernel, p.sessionId, run, tried);
     const shown = await recoveryOf(p, run);
     assert.equal(contents(p.folder)['说明.txt'], '用户写的\n');
+    const viewed = await p.kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}/conflict-content',
+      { params: { id: p.sessionId, runId: run }, body: { path: '说明.txt' } });
+    assert.equal(viewed.status, 200, JSON.stringify(viewed.body));
     const chosen = await p.kernel.api<any>('POST /api/sessions/{id}/recoveries/{runId}', { params: { id: p.sessionId, runId: run },
-      body: { action: 'overwrite', revision: shown.revision, expectedSha: shown.expectedSha, idempotencyKey: 'overwrite', shown: shown.shown } });
+      body: {
+        action: 'overwrite', revision: shown.revision, expectedSha: shown.expectedSha, idempotencyKey: 'overwrite', shown: shown.shown,
+        decisions: [{ path: '说明.txt', choice: 'useMember', seen: viewed.body.seen }],
+      } });
     assert.equal(chosen.status, 200, JSON.stringify(chosen.body));
     const receipt = await waitForDelivery(p.kernel, p.sessionId, run, ['MERGED']) as any;
     assert.equal(contents(p.folder)['说明.txt'], '成员写的\n');

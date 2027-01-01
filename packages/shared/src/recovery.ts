@@ -17,8 +17,14 @@ export interface LineupEntry {
   waits?: true;
 }
 /** 预览只携带核对摘要。客户端不能提交新的执行指令、路径或路由策略。 */
-/** `overwrite`：仅本地文件夹，用成员的版本换下冲突的文件，用户的版本先存一份。 */
+/** `overwrite`：仅本地文件夹，逐个冲突文件表态（用成员的版本或保留我的版本），一次定完。 */
 export type RecoveryAction = 'prepare' | 'resume' | 'publish' | 'overwrite' | 'end' | 'reassign' | 'dismiss';
+export interface OverwriteDecision {
+  path: string;
+  choice: 'useMember' | 'keepMine';
+  /** `choice` 为 `'useMember'` 时必填：来自 `conflict-content` 接口的 64 位小写十六进制 SHA-256 凭据；`'keepMine'` 时不得携带。 */
+  seen?: string;
+}
 export interface RecoveryRequest {
   action: RecoveryAction;
   revision: number;
@@ -31,6 +37,8 @@ export interface RecoveryRequest {
    * `RecoveryPreview.shown`（续做带 `continues.shown`），改派（`reassign`）时必须带所选成员那一项的 `shown`，原样带回。
    */
   shown?: string;
+  /** `action === 'overwrite'` 时必填：与当前冲突名单逐字节一一对应的逐文件表态。 */
+  decisions?: OverwriteDecision[];
 }
 export interface RecoveryTask {
   id: string;

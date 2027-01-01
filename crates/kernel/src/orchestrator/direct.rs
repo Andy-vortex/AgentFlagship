@@ -54,7 +54,7 @@ pub enum Outcome {
 /// at most every 500 ms.
 /// A quiet one (no message) only collects the text and shows nothing in the terminal, as
 /// `tryRunCliPlanner` without stream hooks.
-pub(super) struct Live<'a> {
+pub(crate) struct Live<'a> {
     state: &'a Shared,
     session: &'a str,
     message: String,
@@ -62,11 +62,13 @@ pub(super) struct Live<'a> {
     saved: Option<Instant>,
     /// The CLI's account had nothing left: there is no answer, and asking it again gets none.
     quota: Option<QuotaStop>,
+    /// The cross-process `.cli.lock` could not be acquired, so the supervisor CLI was never started.
+    lock_error: Option<String>,
 }
 
 impl<'a> Live<'a> {
-    pub(super) fn quiet(state: &'a Shared, session: &'a str) -> Self {
-        Live { state, session, message: String::new(), text: String::new(), saved: None, quota: None }
+    pub(crate) fn quiet(state: &'a Shared, session: &'a str) -> Self {
+        Live { state, session, message: String::new(), text: String::new(), saved: None, quota: None, lock_error: None }
     }
 
     fn shows(&self) -> bool {
@@ -115,10 +117,20 @@ pub async fn reply(state: &Shared, ask: Ask<'_>) -> StepResult<Outcome> {
         state.db.call(move |conn| store::add_message(conn, &sid, (&sup, &sup_name), "EXECUTION_FEEDBACK", "")).await.map_err(msg)?;
     emit(state, "MESSAGE_ADDED", "message", streaming(&placeholder, true));
     terminal(state, ask.session_id, &format!("\x1b[36m[AgentOffice 主控]\x1b[0m {name} 正在直接响应...\r\n\r\n"), true);
-    let mut live =
-        Live { state, session: ask.session_id, message: str_of(&placeholder, "id"), text: String::new(), saved: None, quota: None };
+    let mut live = Live {
+        state,
+        session: ask.session_id,
+        message: str_of(&placeholder, "id"),
+        text: String::new(),
+        saved: None,
+        quota: None,
+        lock_error: None,
+    };
 
     let mut answer = generate(state, &ask, &mut live).await.unwrap_or_default();
+    if let Some(reason) = live.lock_error.take() {
+        return Err(super::plan_gate::close_placeholder(state, ask.session_id, ask.supervisor, Some(&live.message), reason).await);
+    }
     let quota = live.quota.take();
     if let Some(stop) = &quota
         && !ask.status_inquiry
@@ -268,8 +280,6 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
     let limit = Duration::from_secs(Limits::from_json(&ask.policy["planningTimeoutSeconds"]).low);
     // `effectiveModel` of `tryRunCliPlanner`: the supervisor's quota model, else its configured one.
     let model = supervisor["quota"]["modelId"].as_str().or_else(|| supervisor["modelId"].as_str()).map(str::to_string);
-    let est_prompt = state.quotas.record_prompt(&id, &prompt, model.as_deref());
-    agents_updated(state, ask.supervisor).await;
     let out = run_cli(
         state,
         &id,
@@ -279,7 +289,8 @@ async fn generate(state: &Shared, ask: &Ask<'_>, live: &mut Live<'_>) -> Option<
         &CliUsage {
             cwd: ask.workspace,
             limit,
-            est_prompt,
+            est_prompt: 0,
+            meter_prompt: Some((&prompt, ask.supervisor)),
             model,
             prompt_chars: super::text::js_len(&prompt),
             // These arguments are the ordinary ones, which hold nobody to reading: with nobody there, a prompt that is
@@ -342,7 +353,7 @@ pub(super) fn cli_args(id: &str, prompt: &str, cwd: &str, mcp: Option<&std::path
 }
 
 /// A prompt handed over on standard input, and the arguments that say so.
-pub(super) struct ByStdin<'a> {
+pub(crate) struct ByStdin<'a> {
     args: Vec<String>,
     prompt: &'a str,
 }
@@ -402,7 +413,7 @@ fn does_not_fit(err: &process::SpawnError) -> bool {
     matches!(err, process::SpawnError::CommandLineTooLong(_) | process::SpawnError::Quote(_))
 }
 
-pub(super) async fn run_cli(
+pub(crate) async fn run_cli(
     state: &Shared,
     id: &str,
     executable: &str,
@@ -413,7 +424,6 @@ pub(super) async fn run_cli(
     let (cwd, limit) = (usage.cwd, usage.limit);
     // The streamed output is counted as it arrives, the CLI's own totals replace the estimates.
     let model = usage.model.clone().or_else(|| state.quotas.model(id)).unwrap_or_else(|| format!("{id}-default"));
-    let est_prompt = usage.est_prompt;
     let mut est_completion = 0u64;
     let mut env = vec![("AGENT_OFFICE_ROLE".to_string(), Some("supervisor".to_string()))];
     match id {
@@ -428,6 +438,25 @@ pub(super) async fn run_cli(
             direct_cli_spec(executable, args, cwd, env.clone(), limit, Output::Channels { stdout: stdout_tx, stderr: stderr_tx });
         spec.stdin = stdin;
         async move { process::spawn_async(spec).await.map(|running| (running, stdout_rx, stderr_rx)) }
+    };
+    let _direct_cli_guard = match crate::local::killed_locks::hold_direct_cli_in(&state.data_dir, std::path::Path::new(cwd)).await {
+        Ok(guard) => guard,
+        Err(err) => {
+            let reason = err.user_message();
+            live.terminal(&format!("\x1b[31m[主控没有启动]\x1b[0m {reason}\r\n"));
+            live.lock_error = Some(reason.to_string());
+            return None;
+        }
+    };
+    // Acquire `.cli.lock` BEFORE metering prompt tokens so a lock failure leaves memory and
+    // `quota-usage.json` byte-for-byte untouched (Invariant 丙), while the happy path emits the
+    // exact same writes, events, and order as before.
+    let est_prompt = if let Some((prompt_text, supervisor_id)) = usage.meter_prompt {
+        let est = state.quotas.record_prompt(id, prompt_text, usage.model.as_deref());
+        agents_updated(state, supervisor_id).await;
+        est
+    } else {
+        usage.est_prompt
     };
     let mut started = start(args, false).await;
     let mut input = None;
@@ -571,12 +600,15 @@ pub(super) async fn run_cli(
     (!js_trim(&text).is_empty()).then_some(text)
 }
 
-/// Where and how long a supervisor CLI runs, and how its prompt was metered before it ran.
-pub(super) struct CliUsage<'a> {
+/// Where and how long a supervisor CLI runs, and how its prompt is metered once `.cli.lock` is held.
+pub(crate) struct CliUsage<'a> {
     pub cwd: &'a str,
     pub limit: Duration,
-    /// The prompt estimate the caller recorded (`recordPromptTokens`).
+    /// Pre-recorded prompt estimate when `meter_prompt` is `None` (direct unit tests).
     pub est_prompt: u64,
+    /// `(prompt_text, supervisor_id)` to meter via `quotas.record_prompt` + `agents_updated` only
+    /// AFTER `.cli.lock` is acquired so lock failures never record usage (Invariant 丙).
+    pub meter_prompt: Option<(&'a str, &'a str)>,
     /// The model it was recorded under (`effectiveModel`); the quota's model when none.
     pub model: Option<String>,
     /// UTF-16 code-unit length of the prompt passed to the CLI (`js_len(&prompt)`).
@@ -626,10 +658,19 @@ mod tests {
         let runs =
             [("console.log('好')", 60, true), ("setInterval(()=>{},1000)", 1, true), (flood, 60, true), ("console.log('好')", 60, false)];
         for (script, limit, denied) in runs {
-            let mut live = Live { state: &state, session: "s", message: "m".into(), text: String::new(), saved: None, quota: None };
+            let mut live =
+                Live { state: &state, session: "s", message: "m".into(), text: String::new(), saved: None, quota: None, lock_error: None };
             let limit = Duration::from_secs(limit);
-            let usage =
-                CliUsage { cwd: dir.to_str().unwrap(), limit, est_prompt: 0, model: None, prompt_chars: 1, by_stdin: None, instead: "" };
+            let usage = CliUsage {
+                cwd: dir.to_str().unwrap(),
+                limit,
+                est_prompt: 0,
+                meter_prompt: None,
+                model: None,
+                prompt_chars: 1,
+                by_stdin: None,
+                instead: "",
+            };
             let answer = {
                 let _denied = denied.then(crate::containment::denied::deny);
                 run_cli(&state, "other", "node", vec!["-e".into(), script.into()], &mut live, &usage).await
@@ -694,6 +735,7 @@ mod tests {
             cwd: "/w",
             limit: Duration::ZERO,
             est_prompt: 0,
+            meter_prompt: None,
             model: None,
             prompt_chars: 40_000,
             by_stdin: None,
@@ -722,8 +764,563 @@ mod tests {
         assert!(process::spawn_async(spec).await.unwrap().wait().await.success());
         probe.check(&own, true);
     }
+
+    /// LFLOCKR7: When `hold_direct_cli` fails after retries, `direct::reply` MUST refuse to start
+    /// the supervisor CLI, return `Err` with the exact plain-language message, close the
+    /// placeholder with that message (`streaming: false`), write the failure to the supervisor
+    /// terminal, clear the supervisor overlay, and return the session status to `IDLE`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn direct_reply_refuses_to_start_cli_and_returns_session_to_idle_on_cli_lock_failure() {
+        let (_dir, state) = super::super::exit_confirm::test_state("direct-cli-lock-fail");
+        let id = "0123456789ab";
+        let mirror = state.data_dir.join("local").join(id).join("mirror");
+        std::fs::create_dir_all(mirror.join(".git")).unwrap();
+        crate::local::killed_locks::note_registered_project(&state.data_dir, id);
+
+        // Block `<data>/local-locks` with a regular file so `hold_direct_cli` fails every retry.
+        let locks_dir = state.data_dir.join("local-locks");
+        if locks_dir.is_dir() {
+            std::fs::remove_dir_all(&locks_dir).unwrap();
+        }
+        std::fs::write(&locks_dir, b"block-locks-dir").unwrap();
+
+        // Stand-in supervisor CLI that writes a marker if it ever runs.
+        let cli_dir = util::test_dir("direct-cli-lock-fail-cli");
+        let ran_marker = cli_dir.join("should-not-run.marker");
+        let script = format!(
+            "fs.writeFileSync({}, 'ran'); say('不应回答');",
+            serde_json::to_string(&ran_marker.to_string_lossy().into_owned()).unwrap(),
+        );
+        let exe = stdin_tests::stand_in(&cli_dir, "claude", &script);
+        let cli = json!({
+            "id": "claude",
+            "name": "claude",
+            "displayName": "Claude",
+            "kind": "cli",
+            "installed": true,
+            "executablePath": exe,
+        });
+        *state.cli_store.write().unwrap() = vec![cli.clone()];
+
+        let mirror_str = mirror.to_string_lossy().into_owned();
+        let ws = mirror_str.clone();
+        let created = state
+            .db
+            .call(move |conn| {
+                repo::create_session(
+                    conn,
+                    repo::NewSession {
+                        title: Some("锁失败测试".into()),
+                        workspace_path: Some(ws.clone()),
+                        supervisor_agent_id: Some("claude".into()),
+                        require_plan_approval: Some(true),
+                    },
+                    &ws,
+                    "claude",
+                )
+            })
+            .await
+            .unwrap();
+        let session_id = created["id"].as_str().unwrap().to_string();
+
+        let mut events = state.hub.tap_for_test();
+        let agents = [cli];
+        let policy = json!({});
+        let ask = Ask {
+            session_id: &session_id,
+            workspace: &mirror_str,
+            supervisor: "claude",
+            agents: &agents,
+            goal: "你好",
+            said_by: None,
+            unattended: false,
+            session_memory: "",
+            status_inquiry: false,
+            policy: &policy,
+        };
+
+        let result = reply(&state, ask).await;
+        let expected = crate::local::killed_locks::DIRECT_CLI_LOCK_FAILED_MESSAGE;
+        assert_eq!(result.err().as_deref(), Some(expected), "direct::reply must fail with exact lock message");
+        assert!(!ran_marker.exists(), "supervisor CLI must NEVER start when .cli.lock fails");
+
+        // Session must return to IDLE (not stuck in PLANNING).
+        let sid = session_id.clone();
+        let (session, messages) =
+            state.db.call(move |conn| Ok((repo::get_session(conn, &sid)?.unwrap(), repo::list_messages(conn, &sid)?))).await.unwrap();
+        assert_eq!(session["planStatus"], json!("IDLE"), "session must return to IDLE after CLI lock failure");
+        assert_eq!(messages.len(), 1, "placeholder message must be updated in place");
+        assert_eq!(messages[0]["content"], json!(expected), "placeholder must hold exact user-facing message");
+
+        // Supervisor overlay must be cleared.
+        let mut check_agents = vec![json!({"id": "claude", "status": "IDLE", "progress": 0})];
+        state.orchestrator.apply_overlays(&mut check_agents);
+        assert_eq!(check_agents[0]["status"], json!("IDLE"), "supervisor overlay must be cleared");
+
+        // Events: supervisor terminal received the failure line, and placeholder closed with streaming=false.
+        let mut terminal_text = String::new();
+        let mut closed_placeholder = false;
+        while let Ok(ev) = events.try_recv() {
+            if ev["type"] == "PTY_DATA" {
+                terminal_text.push_str(ev["data"].as_str().unwrap_or_default());
+            } else if ev["type"] == "MESSAGE_UPDATED"
+                && ev["message"]["content"] == json!(expected)
+                && ev["message"]["streaming"] == json!(false)
+            {
+                closed_placeholder = true;
+            }
+        }
+        assert!(
+            terminal_text.contains(&format!("[主控没有启动]\x1b[0m {expected}")),
+            "terminal must report exact failure reason: {terminal_text:?}"
+        );
+        assert!(closed_placeholder, "MESSAGE_UPDATED must close placeholder with streaming=false");
+
+        let _ = std::fs::remove_file(&locks_dir);
+    }
+
+    /// Lexes Rust source text, stripping comments, string/char literals, and individual
+    /// `#[cfg(test)]` items (resuming scanning immediately after the `#[cfg(test)]` item ends so
+    /// production code written after a `#[cfg(test)]` helper is NEVER skipped).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Tok {
+        Ident(String),
+        ColonColon,
+        Punct(char),
+    }
+
+    fn lex_production_tokens(src: &str) -> Vec<Tok> {
+        let bytes = src.as_bytes();
+        let len = bytes.len();
+        let mut i = 0usize;
+        let mut tokens = Vec::new();
+
+        let skip_ws_and_comments = |idx: &mut usize| {
+            while *idx < len {
+                let b = bytes[*idx];
+                if b.is_ascii_whitespace() {
+                    *idx += 1;
+                } else if *idx + 1 < len && b == b'/' && bytes[*idx + 1] == b'/' {
+                    *idx += 2;
+                    while *idx < len && bytes[*idx] != b'\n' {
+                        *idx += 1;
+                    }
+                } else if *idx + 1 < len && b == b'/' && bytes[*idx + 1] == b'*' {
+                    *idx += 2;
+                    let mut depth = 1usize;
+                    while *idx + 1 < len && depth > 0 {
+                        if bytes[*idx] == b'/' && bytes[*idx + 1] == b'*' {
+                            depth += 1;
+                            *idx += 2;
+                        } else if bytes[*idx] == b'*' && bytes[*idx + 1] == b'/' {
+                            depth -= 1;
+                            *idx += 2;
+                        } else {
+                            *idx += 1;
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+        };
+
+        let skip_string_or_char = |idx: &mut usize| -> bool {
+            let b = bytes[*idx];
+            // Raw string `r"..."` or `r#"..."#` (or `br"..."`)
+            if b == b'r' || (b == b'b' && *idx + 1 < len && bytes[*idx + 1] == b'r') {
+                let mut j = *idx + if b == b'b' { 2 } else { 1 };
+                let mut hashes = 0usize;
+                while j < len && bytes[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'"' {
+                    j += 1;
+                    while j < len {
+                        if bytes[j] == b'"' {
+                            let mut h = 0usize;
+                            while j + 1 + h < len && h < hashes && bytes[j + 1 + h] == b'#' {
+                                h += 1;
+                            }
+                            if h == hashes {
+                                *idx = j + 1 + h;
+                                return true;
+                            }
+                        }
+                        j += 1;
+                    }
+                    *idx = len;
+                    return true;
+                }
+            }
+            if b == b'"' {
+                *idx += 1;
+                while *idx < len {
+                    if bytes[*idx] == b'\\' {
+                        *idx = (*idx + 2).min(len);
+                    } else if bytes[*idx] == b'"' {
+                        *idx += 1;
+                        break;
+                    } else {
+                        *idx += 1;
+                    }
+                }
+                return true;
+            }
+            if b == b'\'' {
+                // Distinguish char literal `'a'` / `'\n'` from lifetime `'a`.
+                if *idx + 2 < len && bytes[*idx + 1] == b'\\' {
+                    let mut j = *idx + 2;
+                    while j < len && bytes[j] != b'\'' && bytes[j] != b'\n' {
+                        j += 1;
+                    }
+                    if j < len && bytes[j] == b'\'' {
+                        *idx = j + 1;
+                        return true;
+                    }
+                } else if *idx + 2 < len && bytes[*idx + 2] == b'\'' {
+                    *idx += 3;
+                    return true;
+                }
+            }
+            false
+        };
+
+        let skip_balanced = |idx: &mut usize, open: u8, close: u8| {
+            let mut depth = 0usize;
+            while *idx < len {
+                skip_ws_and_comments(idx);
+                if *idx >= len {
+                    break;
+                }
+                if skip_string_or_char(idx) {
+                    continue;
+                }
+                let ch = bytes[*idx];
+                *idx += 1;
+                if ch == open {
+                    depth += 1;
+                } else if ch == close {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+        };
+
+        let skip_cfg_test_item = |idx: &mut usize| {
+            // Skip any following attributes `#[...]` attached to the same test item.
+            loop {
+                skip_ws_and_comments(idx);
+                if *idx + 1 < len && bytes[*idx] == b'#' && bytes[*idx + 1] == b'[' {
+                    *idx += 1;
+                    skip_balanced(idx, b'[', b']');
+                } else {
+                    break;
+                }
+            }
+            // Skip the item itself until its terminating `;` or closing `}` at brace depth 0.
+            let mut brace_depth = 0usize;
+            let mut paren_depth = 0usize;
+            while *idx < len {
+                skip_ws_and_comments(idx);
+                if *idx >= len {
+                    break;
+                }
+                if skip_string_or_char(idx) {
+                    continue;
+                }
+                let ch = bytes[*idx];
+                *idx += 1;
+                match ch {
+                    b'(' => paren_depth += 1,
+                    b')' => paren_depth = paren_depth.saturating_sub(1),
+                    b'{' => brace_depth += 1,
+                    b'}' => {
+                        brace_depth = brace_depth.saturating_sub(1);
+                        if brace_depth == 0 && paren_depth == 0 {
+                            break;
+                        }
+                    }
+                    b';' if brace_depth == 0 && paren_depth == 0 => break,
+                    _ => {}
+                }
+            }
+        };
+
+        while i < len {
+            skip_ws_and_comments(&mut i);
+            if i >= len {
+                break;
+            }
+            if skip_string_or_char(&mut i) {
+                continue;
+            }
+            // Check for `#[cfg(test)]` or `#[cfg(all(test, ...))]` attribute.
+            if i + 1 < len && bytes[i] == b'#' && bytes[i + 1] == b'[' {
+                let start = i;
+                i += 1;
+                skip_balanced(&mut i, b'[', b']');
+                let attr_compact: String = src[start..i].chars().filter(|c| !c.is_whitespace()).collect();
+                if attr_compact == "#[cfg(test)]"
+                    || (attr_compact.starts_with("#[cfg(all(")
+                        && (attr_compact.contains("(test,") || attr_compact.contains(",test)") || attr_compact.contains(",test,")))
+                {
+                    skip_cfg_test_item(&mut i);
+                }
+                continue;
+            }
+            let b = bytes[i];
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                i += 1;
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                tokens.push(Tok::Ident(src[start..i].to_string()));
+            } else if i + 1 < len && b == b':' && bytes[i + 1] == b':' {
+                tokens.push(Tok::ColonColon);
+                i += 2;
+            } else {
+                tokens.push(Tok::Punct(b as char));
+                i += 1;
+            }
+        }
+        tokens
+    }
+
+    /// Scans `(rel_path, source_text)` pairs for any violation of the single-HTTP-kernel-entry
+    /// premise for `direct::run_cli` / `direct::reply`.
+    /// Catches: alias imports (`use ...::direct::{reply as r}`), whitespace/newline before `(`,
+    /// re-exports (`pub use direct::reply as d_reply`), the module under another name (`direct as d`,
+    /// `direct::{self as d}`), and production code after `#[cfg(test)]`.
+    fn scan_direct_cli_reachability(files: &[(&str, &str)]) -> Vec<String> {
+        let mut violations = Vec::new();
+        let allowed_direct_callers = ["orchestrator/chat.rs", "orchestrator/compact.rs", "orchestrator/direct.rs"];
+
+        for &(rel, content) in files {
+            if rel.ends_with("_tests.rs") || rel.ends_with("/tests.rs") || rel == "tests.rs" {
+                continue;
+            }
+            let tokens = lex_production_tokens(content);
+            let allowed = allowed_direct_callers.contains(&rel);
+            let is_mcp = rel.starts_with("mcp/");
+
+            for (idx, tok) in tokens.iter().enumerate() {
+                if !allowed {
+                    // Any reference to `run_cli` outside the allowlist (call with spaces/newlines,
+                    // `use`, `pub use`, alias import, etc.) is forbidden.
+                    if matches!(tok, Tok::Ident(name) if name == "run_cli") {
+                        violations.push(format!("{rel}: forbidden `run_cli` reference"));
+                    }
+                    // Any module alias import/re-export of `direct` (`use ...::direct as d`,
+                    // `use ...::orchestrator::{direct as d}`, `use super::direct as d`,
+                    // `pub use direct as d`) outside the allowlist is forbidden.
+                    if matches!(tok, Tok::Ident(name) if name == "direct")
+                        && matches!(tokens.get(idx + 1), Some(Tok::Ident(kw)) if kw == "as")
+                    {
+                        violations.push(format!("{rel}: forbidden `direct as` module alias import/re-export"));
+                    }
+                    // Any `direct :: reply`, `direct :: *`, or `direct :: { ... reply / run_cli ... }`
+                    // outside the allowlist (including re-exports in `orchestrator/mod.rs`).
+                    if matches!(tok, Tok::Ident(name) if name == "direct") && matches!(tokens.get(idx + 1), Some(Tok::ColonColon)) {
+                        match tokens.get(idx + 2) {
+                            Some(Tok::Ident(name)) if name == "reply" || name == "run_cli" => {
+                                violations.push(format!("{rel}: forbidden `direct::{name}` reference"));
+                            }
+                            Some(Tok::Punct('*')) => {
+                                violations.push(format!("{rel}: forbidden `direct::*` wildcard import/re-export"));
+                            }
+                            Some(Tok::Punct('{')) => {
+                                let mut depth = 0usize;
+                                for (at, t) in tokens.iter().enumerate().skip(idx + 2) {
+                                    match t {
+                                        Tok::Punct('{') => depth += 1,
+                                        Tok::Punct('}') => {
+                                            depth = depth.saturating_sub(1);
+                                            if depth == 0 {
+                                                break;
+                                            }
+                                        }
+                                        Tok::Ident(name)
+                                            if name == "self" && matches!(tokens.get(at + 1), Some(Tok::Ident(kw)) if kw == "as") =>
+                                        {
+                                            violations.push(format!("{rel}: forbidden `direct::{{self as ...}}` module alias"));
+                                        }
+                                        Tok::Ident(name) if name == "reply" || name == "run_cli" => {
+                                            violations.push(format!("{rel}: forbidden `direct::{{...{name}...}}` import/re-export"));
+                                        }
+                                        Tok::Punct('*') => {
+                                            violations.push(format!("{rel}: forbidden `direct::{{*}}` wildcard"));
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if is_mcp {
+                    if matches!(tok, Tok::Ident(name) if matches!(name.as_str(), "spawn_directive" | "run_cli")) {
+                        violations.push(format!(
+                            "{rel}: forbidden MCP reference to `{}`",
+                            match tok {
+                                Tok::Ident(n) => n.as_str(),
+                                _ => "",
+                            }
+                        ));
+                    }
+                    if matches!(tok, Tok::Ident(name) if matches!(name.as_str(), "direct" | "compact" | "chat"))
+                        && matches!(tokens.get(idx + 1), Some(Tok::ColonColon))
+                    {
+                        violations.push(format!(
+                            "{rel}: forbidden MCP module reference `{}::`",
+                            match tok {
+                                Tok::Ident(n) => n.as_str(),
+                                _ => "",
+                            }
+                        ));
+                    }
+                    if matches!(tok, Tok::Ident(name) if name == "orchestrator")
+                        && matches!(tokens.get(idx + 1), Some(Tok::ColonColon))
+                        && matches!(tokens.get(idx + 2), Some(Tok::Punct('{')))
+                    {
+                        let mut depth = 0usize;
+                        for t in &tokens[idx + 2..] {
+                            match t {
+                                Tok::Punct('{') => depth += 1,
+                                Tok::Punct('}') => {
+                                    depth = depth.saturating_sub(1);
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                Tok::Ident(name) if matches!(name.as_str(), "direct" | "compact" | "chat") => {
+                                    violations.push(format!("{rel}: forbidden MCP `orchestrator::{{{name}}}` import"));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        violations.sort();
+        violations.dedup();
+        violations
+    }
+
+    /// Q4 premise guard: Only the HTTP main kernel (guarded by `instance_lock::acquire`) can ever
+    /// reach `direct::run_cli`; `--mcp-stdio` mode (`mcp/`) and all non-HTTP entry points cannot.
+    #[test]
+    fn only_http_kernel_can_reach_direct_run_cli_not_mcp_stdio() {
+        let src_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src_root.clone()];
+        let mut collected: Vec<(String, String)> = Vec::new();
+
+        while let Some(dir) = stack.pop() {
+            let mut entries: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap()).collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let rel = path.strip_prefix(&src_root).unwrap().to_string_lossy().replace('\\', "/");
+                let content = std::fs::read_to_string(&path).unwrap();
+                collected.push((rel, content));
+            }
+        }
+        let borrowed: Vec<(&str, &str)> = collected.iter().map(|(r, c)| (r.as_str(), c.as_str())).collect();
+        let violations = scan_direct_cli_reachability(&borrowed);
+        assert!(violations.is_empty(), "direct::run_cli / direct::reply reachability violations: {violations:?}");
+
+        // Also verify `main.rs` only runs `mcp::serve` under `args.mcp_stdio` and acquires the
+        // single-instance lock for HTTP mode.
+        let main_rs = std::fs::read_to_string(src_root.join("main.rs")).unwrap();
+        assert!(main_rs.contains("if args.mcp_stdio"), "main.rs must branch on args.mcp_stdio");
+        assert!(main_rs.contains("instance_lock::acquire(&data_dir)"), "HTTP mode must acquire instance_lock");
+    }
+
+    #[test]
+    fn scan_guard_catches_all_four_bypasses_and_has_no_false_positives() {
+        // Bypass 1: alias import (`use crate::orchestrator::direct::{reply as r}; r(...)`).
+        let v1 = scan_direct_cli_reachability(&[(
+            "routes.rs",
+            "use crate::orchestrator::direct::{reply as r};\npub async fn sneaky() { r(state, ask).await; }\n",
+        )]);
+        assert!(!v1.is_empty(), "bypass 1 (alias import) must be flagged");
+
+        // Bypass 2: whitespace / newline between function name and `(`.
+        let v2a =
+            scan_direct_cli_reachability(&[("orchestrator/other.rs", "pub async fn sneaky() { run_cli (\n  state, id\n).await; }\n")]);
+        let v2b =
+            scan_direct_cli_reachability(&[("orchestrator/other.rs", "pub async fn sneaky() { direct :: reply\n(state, ask).await; }\n")]);
+        assert!(!v2a.is_empty() && !v2b.is_empty(), "bypass 2 (space/newline before paren) must be flagged: {v2a:?} {v2b:?}");
+
+        // Bypass 3: re-export via `orchestrator/mod.rs` (`pub use direct::reply as d_reply;`).
+        let v3 = scan_direct_cli_reachability(&[
+            ("orchestrator/mod.rs", "pub mod direct;\npub use direct::reply as d_reply;\n"),
+            ("mcp/tools.rs", "pub async fn sneaky() { crate::orchestrator::d_reply(state, ask).await; }\n"),
+        ]);
+        assert!(!v3.is_empty(), "bypass 3 (re-export in orchestrator/mod.rs) must be flagged");
+
+        // Bypass 4: production code written AFTER a `#[cfg(test)]` helper item.
+        let v4 = scan_direct_cli_reachability(&[(
+            "routes.rs",
+            "#[cfg(test)]\nfn test_helper() { let _ = 1; }\npub async fn prod_after_cfg_test() { crate::orchestrator::direct::reply(state, ask).await; }\n",
+        )]);
+        assert!(!v4.is_empty(), "bypass 4 (production code after #[cfg(test)]) must be flagged");
+
+        // Bypass 5: the module under another name; every spelling has to be caught by itself.
+        let aliased = [
+            ("routes.rs", "use crate::orchestrator::direct as d;"),
+            ("routes.rs", "use crate::orchestrator::{direct as d};"),
+            ("routes.rs", "use crate::{db, orchestrator::{chat, direct as d}};"),
+            ("orchestrator/other.rs", "use super::direct as d;"),
+            ("orchestrator/other.rs", "use super::{direct\n  as d};"),
+            ("orchestrator/mod.rs", "pub mod direct;\npub use direct as d;"),
+            ("routes.rs", "use crate::orchestrator::r#direct as d;"),
+            ("routes.rs", "use crate::orchestrator::direct::{self as d};"),
+            ("routes.rs", "use crate::orchestrator::direct::{Ask, self as d};"),
+            ("mcp/tools.rs", "use crate::orchestrator::direct as d;"),
+        ];
+        let missed: Vec<_> = aliased
+            .iter()
+            .filter(|(rel, import)| {
+                let source = format!("{import}\npub async fn sneaky() {{ d::reply(state, ask).await; }}\n");
+                scan_direct_cli_reachability(&[(rel, &source)]).is_empty()
+            })
+            .collect();
+        assert!(missed.is_empty(), "bypass 5 (module alias) must be flagged: {missed:?}");
+
+        // Non-false-positive 1: allowlisted `orchestrator/chat.rs` calling `direct::reply`, plus
+        // another file calling `direct::run_cli` strictly inside `#[cfg(test)] mod tests { ... }`.
+        let ok1 = scan_direct_cli_reachability(&[
+            ("orchestrator/chat.rs", "pub async fn ok() { super::direct::reply(state, ask).await; }\n"),
+            (
+                "routes.rs",
+                "pub fn prod() {}\n#[cfg(test)]\nmod tests {\n    fn t() { crate::orchestrator::direct::run_cli(s, id, exe, args, live, usage); }\n}\n",
+            ),
+        ]);
+        assert!(ok1.is_empty(), "non-false-positive 1 must pass: {ok1:?}");
+
+        // Non-false-positive 2: comments, string literals, and unrelated `other::reply()`.
+        let ok2 = scan_direct_cli_reachability(&[(
+            "mcp/tools.rs",
+            "// direct::reply and run_cli() in comment\nconst DOC: &str = \"direct::run_cli()\";\npub fn ok() { other::reply(); }\n",
+        )]);
+        assert!(ok2.is_empty(), "non-false-positive 2 must pass: {ok2:?}");
+    }
 }
 
 #[cfg(test)]
 #[path = "direct_stdin_tests.rs"]
-pub(super) mod stdin_tests;
+pub(crate) mod stdin_tests;

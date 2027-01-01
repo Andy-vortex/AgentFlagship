@@ -74,7 +74,7 @@ pub(super) async fn write_back(state: &Shared, run: &mut Run, integration: &RunI
         *begun.lock().unwrap_or_else(|p| p.into_inner()) = landing;
         refused
     };
-    let landing = publish::land(state, integration, &stored, false, stopped).await;
+    let landing = publish::land(state, integration, &stored, None, stopped).await;
     // Files are in the folder, even when the copy did not follow.
     let landed = matches!(&landing, Landing::Done(r) | Landing::Waiting(r) if r["state"] == "written");
     let cancelled = match begun.into_inner().unwrap_or_else(|p| p.into_inner()) {

@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
+use super::conflict_view::PreparedOverwrite;
 use super::held::{CAUSES, CODE, ERROR, GONE, REST, SEEN, WHY, cause, denied, disk_error, locked_copy};
 pub(super) use super::held::{Held, Seen};
 use super::journal::{self, End, JournalState, Mark, Now, OpKind, OpStatus, Phase};
@@ -46,7 +47,7 @@ pub(super) const REPLACED: &str = "replaced";
 /// Undone at most this many write-backs back, or this long ago (ruling D9).
 const KEPT: usize = 20;
 pub(super) const KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const LISTED: usize = 500;
+pub(super) const LISTED: usize = 500;
 pub(super) const WRITE: &str = "wb-";
 pub(super) const UNDO: &str = "un-";
 
@@ -526,9 +527,11 @@ pub(super) fn refusal_text(path: &str, reason: &RefusalReason) -> String {
         RefusalReason::CaseCollision(other) => format!("和“{}”是同一个名字的两种写法，在这个磁盘上是同一个文件", said::name(other)),
         RefusalReason::UnsafePath => "这个文件名在这台电脑上不能用".into(),
         RefusalReason::HardLinksUnsupported { message, .. } => message.clone(),
-        RefusalReason::BadMode | RefusalReason::Duplicate | RefusalReason::SourceMismatch | RefusalReason::BadRequest(_) => {
-            "写回前的核对没有通过".into()
-        }
+        RefusalReason::BadMode
+        | RefusalReason::Duplicate
+        | RefusalReason::SourceMismatch
+        | RefusalReason::JournalIdExists
+        | RefusalReason::BadRequest(_) => "写回前的核对没有通过".into(),
     }
 }
 
@@ -550,6 +553,21 @@ fn summary(changes: &[Recorded]) -> String {
     format!("已写回你的文件夹：{}。", parts.join("、").replacen(" 个", " 个文件", 1))
 }
 
+fn summary_with_kept(changes: &[Recorded], keep_mine: &[String]) -> String {
+    if keep_mine.is_empty() {
+        return summary(changes);
+    }
+    let kept_names = names(keep_mine.iter().map(String::as_str));
+    if changes.is_empty() {
+        return format!(
+            "这些文件按你的选择保留了你的版本，成员的改动没有写进去，这次没有改动你的文件夹（共保留 {} 个）：{}。",
+            keep_mine.len(),
+            kept_names
+        );
+    }
+    format!("{}以下 {} 个冲突文件按你的选择保留了你的版本，成员的改动没有写进去：{}。", summary(changes), keep_mine.len(), kept_names)
+}
+
 fn elsewhere_text(elsewhere: Option<&[String]>) -> String {
     match elsewhere {
         None => "没能核对你这段时间有没有改别的文件；检查和复核针对的是派工时的版本。".into(),
@@ -562,7 +580,7 @@ fn elsewhere_text(elsewhere: Option<&[String]>) -> String {
 
 /// The user's folder is not where it was imported from.
 pub(super) const AWAY: &str = "你的文件夹不在原来的位置了：可能被移动、改名，磁盘没有接上，或者原来的位置换成了指向别处的链接";
-const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
+pub(super) const AS_BEFORE: &str = "没有写回，你的文件夹保持原样。";
 pub(super) const AGAIN: &str = "请在恢复区点“写回文件夹”再试。";
 
 /// Nothing was written because of these files, which could not be read or moved.
@@ -593,6 +611,12 @@ pub(super) fn waiting(state: &str, message: String) -> Value {
 
 pub(super) fn failed(why: impl std::fmt::Display) -> Value {
     waiting("failed", format!("{AS_BEFORE}{why}"))
+}
+
+/// Whether a single conflict row allows using the member's version; legacy rows without
+/// `canUseMember` fall back to the top-level `canOverwrite` flag.
+pub(crate) fn row_can_use_member(write_back: &Value, row: &Value) -> bool {
+    row["canUseMember"].as_bool().unwrap_or_else(|| write_back["canOverwrite"] == true)
 }
 
 /// What the user is shown of a stored record: no hash, and no path into the data folder but those of
@@ -742,10 +766,37 @@ fn still_to_write(root: &Path, mut changes: Vec<Recorded>, mut stays: BTreeSet<S
 
 struct Plan {
     changes: Vec<Recorded>,
+    all_changes: Vec<Recorded>,
     contents: BTreeMap<String, PathBuf>,
     folders_before: BTreeSet<String>,
     folders_after: BTreeSet<String>,
     mine: Mine,
+    keep_mine: Vec<String>,
+}
+
+#[path = "publish_look.rs"]
+pub(crate) mod publish_look;
+
+/// When an `overwrite` attempt is aborted for conflicts, recompute the full conflict list as if
+/// no decisions (`mine` / `keep_mine`) had been supplied, via [`Writer::look_only`].
+fn full_conflicts(id: &str, place: &Place, plan: &Plan, found: &[Conflict]) -> Result<Vec<Conflict>, Stopped> {
+    publish_look::full_conflicts(id, place, plan, found, &writer(&place.project.root_path))
+}
+
+impl Plan {
+    /// True iff at least one file in `changes` will have an existing user version backed up into `replaced/`.
+    fn will_replace(&self, root: &Path) -> bool {
+        self.changes.iter().any(|c| {
+            let Some(Some(hash)) = self.mine.get(&c.rel) else { return false };
+            let old = Some((mode_now(&target(root, &c.rel)), hash.clone()));
+            let after = c.after.clone().map(|(mode, blob)| (old.as_ref().filter(|_| mode_stays(c)).map_or(mode, |(now, _)| *now), blob));
+            match (&old, &after) {
+                (Some(_), None) => true,
+                (Some((_, a)), Some((_, b))) if a != b => true,
+                _ => false,
+            }
+        })
+    }
 }
 
 fn request(id: &str, place: &Place, plan: &Plan) -> Request {
@@ -789,7 +840,9 @@ fn request(id: &str, place: &Place, plan: &Plan) -> Request {
             kind,
         });
     }
-    let mut prune_dirs: Vec<String> = plan.folders_before.difference(&plan.folders_after).cloned().collect();
+    let keep_ancestors: BTreeSet<&str> = plan.keep_mine.iter().flat_map(|rel| parents(rel)).collect();
+    let mut prune_dirs: Vec<String> =
+        plan.folders_before.difference(&plan.folders_after).filter(|dir| !keep_ancestors.contains(dir.as_str())).cloned().collect();
     prune_dirs.sort_by_key(|dir| std::cmp::Reverse(dir.matches('/').count()));
     Request {
         id: id.into(),
@@ -817,7 +870,16 @@ fn listed(changes: &[Recorded]) -> Value {
     changes.iter().take(LISTED).map(|c| json!({ "path": c.rel, "kind": kind(c) })).collect()
 }
 
-const SHOWN_IN_MESSAGE: usize = 20;
+/// Recovery-panel button labels and per-file conflict option labels for local-folder conflict
+/// actions, kept in sync with `packages/ui/src/components/RecoveryPanel.tsx` (`actionLabels` &
+/// `actionText`) and `packages/ui/src/components/ConflictDecide.tsx` (`CHOICE_BADGE`).
+pub(super) const BTN_PUBLISH: &str = "写回文件夹";
+pub(super) const BTN_OVERWRITE: &str = "处理冲突的文件";
+pub(super) const BTN_END: &str = "保留现场并结束";
+pub(super) const OPT_USE_MEMBER: &str = "用成员的";
+pub(super) const OPT_KEEP_MINE: &str = "留我的";
+
+pub(super) const SHOWN_IN_MESSAGE: usize = 20;
 
 fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
     let mut all_can = true;
@@ -835,7 +897,7 @@ fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
                         | ConflictReason::ParentMissing(_)
                 );
             all_can &= can;
-            json!({ "path": c.path, "text": conflict_text(&c.reason), "hash": now.flatten() })
+            json!({ "path": c.path, "text": conflict_text(&c.reason), "canUseMember": can, "hash": now.flatten() })
         })
         .collect();
     let mut lines: Vec<String> =
@@ -844,9 +906,13 @@ fn conflicts(root: &Path, id: &str, found: &[Conflict]) -> Value {
         lines.push(format!("……一共 {} 个文件，这里只列了前 {SHOWN_IN_MESSAGE} 个。", rows.len()));
     }
     let next = if all_can {
-        "可以改用成员的版本（你的版本会先存一份，也能撤销），或者结束这一轮，按你现在的内容重新派工。"
+        format!(
+            "可以在恢复区点“{BTN_OVERWRITE}”，逐份选“{OPT_USE_MEMBER}”还是“{OPT_KEEP_MINE}”（被换下的你的版本会先存一份，写回后也能在交付回执里撤销），或者核对后点“{BTN_PUBLISH}”再试，也可以点“{BTN_END}”。"
+        )
     } else {
-        "处理好以后，请在恢复区点“写回文件夹”再试，或者结束这一轮。"
+        format!(
+            "可以在恢复区点“{BTN_OVERWRITE}”，逐份决定（其中不能改用成员版本的文件只能选“{OPT_KEEP_MINE}”；被换下的你的版本会先存一份，写回后也能在交付回执里撤销），也可以处理好后点“{BTN_PUBLISH}”再试，或者点“{BTN_END}”。"
+        )
     };
     let mut record = waiting("conflict", format!("{AS_BEFORE}成员要改的这些文件，现在不能直接写：\n{}\n{next}", lines.join("\n")));
     record["id"] = json!(id);
@@ -879,6 +945,9 @@ fn refusals(found: &[Refusal]) -> Value {
 pub(super) fn onto(mut record: Value, now: Value) -> Value {
     Theirs::default().list(&mut record);
     if let (Some(record), Value::Object(now)) = (record.as_object_mut(), now) {
+        for key in ["conflicts", "canOverwrite", "busy", "denied"] {
+            record.remove(key);
+        }
         record.extend(now);
     }
     record
@@ -1038,7 +1107,10 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
     let writer = writer(root);
     match writer.apply(&place.journal(), &request) {
         Ok(Outcome::Applied(_)) => Ok(()),
-        Ok(Outcome::Conflicts(found)) => Err(given_way(place, id, conflicts(root, id, &found))),
+        Ok(Outcome::Conflicts(found)) => {
+            let all = full_conflicts(id, place, plan, &found)?;
+            Err(given_way(place, id, conflicts(root, id, &all)))
+        }
         Ok(Outcome::Refused(found)) if found.iter().any(|r| r.reason == RefusalReason::Elsewhere) => {
             Err(Stopped::at(failed(format!("{AWAY}。放回去以后，{AGAIN}"))))
         }
@@ -1058,7 +1130,8 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
                 }
                 (Disk::Over(Fate::Unsure { forward, theirs }), _) => Err(Stopped::at(unsure_write(id, forward, &theirs, false))),
                 (Disk::Over(_), WritebackError::Unfinished { conflicts: found, .. }) if !found.is_empty() => {
-                    Err(given_way(place, id, conflicts(root, id, &found)))
+                    let all = full_conflicts(id, place, plan, &found)?;
+                    Err(given_way(place, id, conflicts(root, id, &all)))
                 }
                 (Disk::Unreadable, _) => {
                     let files: Vec<String> = request.changes.iter().map(|c| c.path.clone()).collect();
@@ -1089,14 +1162,24 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
 }
 
 /// Writes the result of `run` into the user's folder and moves the copy to it. `run` is the stored run
-/// (or a snapshot of it) with its candidate; with `overwrite` the member's version replaces the ones the
-/// user was shown as conflicts, as long as they are still what was shown. `stopped` is asked once the
-/// project's lock is there, and only that once: its answer may be the leave to go on.
-pub async fn land(state: &Shared, integration: &RunIntegration, run: &Value, overwrite: bool, stopped: impl FnOnce() -> bool) -> Landing {
-    let hold = match work::hold(state, text(run, "workspaceKey")).await {
-        Ok(Some(hold)) if hold.is_of(run) => hold,
-        Ok(_) => return Landing::Waiting(not_begun(run, format!("{AWAY}；或者它已经不是本地文件夹项目了。"))),
-        Err(why) => return Landing::Waiting(not_begun(run, why)),
+/// (or a snapshot of it) with its candidate; with `overwrite` the verified per-file decisions (already
+/// checked under `overwrite.hold`) control which conflicts are replaced and which are kept as the user's.
+/// `stopped` is asked once the project's lock is there, and only that once: its answer may be the leave to go on.
+pub async fn land(
+    state: &Shared,
+    integration: &RunIntegration,
+    run: &Value,
+    overwrite: Option<PreparedOverwrite>,
+    stopped: impl FnOnce() -> bool,
+) -> Landing {
+    let (hold, mine, keep_mine) = match overwrite {
+        Some(prep) if prep.hold.is_of(run) => (prep.hold, prep.mine, prep.keep_mine),
+        Some(_) => return Landing::Waiting(not_begun(run, format!("{AWAY}；或者它已经不是本地文件夹项目了。"))),
+        None => match work::hold(state, text(run, "workspaceKey")).await {
+            Ok(Some(hold)) if hold.is_of(run) => (hold, Mine::new(), Vec::new()),
+            Ok(_) => return Landing::Waiting(not_begun(run, format!("{AWAY}；或者它已经不是本地文件夹项目了。"))),
+            Err(why) => return Landing::Waiting(not_begun(run, why)),
+        },
     };
     let earlier = &run["writeBack"];
     if stopped() {
@@ -1110,7 +1193,7 @@ pub async fn land(state: &Shared, integration: &RunIntegration, run: &Value, ove
         Ok(place) => place,
         Err(why) => return Landing::Waiting(not_begun(run, why)),
     };
-    let landed = landed(state, &place, integration, run, overwrite).await;
+    let landed = landed(state, &place, integration, run, mine, keep_mine).await;
     // Journals may have been filed since those names were told.
     let earlier = Theirs::of(&place.refiled(earlier.clone()));
     match landed {
@@ -1119,7 +1202,14 @@ pub async fn land(state: &Shared, integration: &RunIntegration, run: &Value, ove
     }
 }
 
-async fn landed(state: &Shared, place: &Place, integration: &RunIntegration, run: &Value, overwrite: bool) -> Result<Value, Value> {
+async fn landed(
+    state: &Shared,
+    place: &Place,
+    integration: &RunIntegration,
+    run: &Value,
+    mine: Mine,
+    keep_mine: Vec<String>,
+) -> Result<Value, Value> {
     let (from, to, run_id) = (text(run, "originalSha"), text(run, "candidateSha"), text(run, "runId"));
     if !is_full_sha(from) || !is_full_sha(to) || integration.original_head != from || integration.source_ref().await != to {
         return Err(not_begun(run, "成员交回的版本和复核过的对不上，请重新核对。"));
@@ -1183,7 +1273,7 @@ async fn landed(state: &Shared, place: &Place, integration: &RunIntegration, run
         if ["writing", "unfinished"].contains(&text(&earlier, "state")) {
             before.add(place.theirs(id));
         }
-        write(state, place, run, overwrite, &before).await.map_err(|record| still(&before, EARLIER, record))?
+        write(state, place, run, mine, keep_mine, &before).await.map_err(|record| still(&before, EARLIER, record))?
     };
     // Said before the copy moves: after a crash here only the copy is behind.
     let _ = store(&state.db, run_id, &record).await;
@@ -1202,15 +1292,9 @@ async fn landed(state: &Shared, place: &Place, integration: &RunIntegration, run
 pub(super) fn written(mut record: Value, later: bool) -> Value {
     record["state"] = json!("written");
     if let Some(record) = record.as_object_mut() {
-        record.remove("notRestored");
-        record.remove(GONE);
-        record.remove(SEEN);
-        record.remove(REST);
-        record.remove(CAUSES);
-        record.remove(ERROR);
-        record.remove(WHY);
-        record.remove(ENDED);
-        record.remove(SET_ASIDE);
+        for key in ["notRestored", "conflicts", "canOverwrite", "busy", "denied", GONE, SEEN, REST, CAUSES, ERROR, WHY, ENDED, SET_ASIDE] {
+            record.remove(key);
+        }
     }
     if later {
         record["completedAfterRestart"] = json!(true);
@@ -1240,7 +1324,7 @@ impl Tries {
         let id = new_id(WRITE);
         self.before.list(&mut self.record);
         self.record["id"] = json!(if self.plan.changes.is_empty() { "" } else { &id });
-        let kept = (!self.plan.mine.is_empty()).then(|| place.replaced().join(&id).to_string_lossy().into_owned());
+        let kept = self.plan.will_replace(&place.project.root_path).then(|| place.replaced().join(&id).to_string_lossy().into_owned());
         self.record["replaced"] = json!(kept);
         self.record["done"] = json!(match &kept {
             Some(dir) => format!("{}被换下来的你的版本存在“{dir}”，撤销这次写回也能恢复。", self.done),
@@ -1266,7 +1350,8 @@ impl Tries {
 }
 
 /// `before`: what earlier tries of this run left to the user.
-async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool, before: &Theirs) -> Result<Value, Value> {
+async fn write(state: &Shared, place: &Place, run: &Value, mine: Mine, keep_mine: Vec<String>, before: &Theirs) -> Result<Value, Value> {
+    let overwrite = !mine.is_empty() || !keep_mine.is_empty();
     let (from, to, run_id) = (text(run, "originalSha"), text(run, "candidateSha"), text(run, "runId"));
     // A look into another folder could even find the result there already.
     let (p, away) = (place.clone(), || failed(format!("{AWAY}。放回去以后，{AGAIN}")));
@@ -1287,12 +1372,6 @@ async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool, befo
     if !unwritable.is_empty() {
         return Err(refusals(&unwritable));
     }
-    let mine: Mine = if overwrite {
-        let shown = run["writeBack"]["conflicts"].as_array().cloned().unwrap_or_default();
-        shown.iter().map(|c| (text(c, "path").to_string(), c["hash"].as_str().map(str::to_string))).collect()
-    } else {
-        Mine::new()
-    };
     // Looked for before anything is written: the copy is what the user approved.
     let own: BTreeSet<String> = changes.iter().map(|c| c.rel.clone()).collect();
     let (data_dir, project) = (state.data_dir.clone(), place.project.clone());
@@ -1307,21 +1386,33 @@ async fn write(state: &Shared, place: &Place, run: &Value, overwrite: bool, befo
     };
     let root = place.project.root_path.clone();
     let stays = out::files(&mirror, to).await.map_err(git)?;
-    let changes = blocking(move || still_to_write(&root, changes, stays)).await.map_err(failed)?.map_err(|found| refusals(&found))?;
+    let mut changes = blocking(move || still_to_write(&root, changes, stays)).await.map_err(failed)?.map_err(|found| refusals(&found))?;
+    let all_changes = if overwrite { changes.clone() } else { Vec::new() };
+    if !keep_mine.is_empty() {
+        let keep_set: HashSet<&str> = keep_mine.iter().map(String::as_str).collect();
+        changes.retain(|c| !keep_set.contains(c.rel.as_str()));
+    }
 
     let area = place.area().map_err(failed)?;
-    let blobs: BTreeSet<String> = changes.iter().filter_map(|c| c.after.as_ref()).map(|(_, blob)| blob.clone()).collect();
+    let blob_changes = if overwrite { &all_changes } else { &changes };
+    let blobs: BTreeSet<String> = blob_changes.iter().filter_map(|c| c.after.as_ref()).map(|(_, blob)| blob.clone()).collect();
     let plan = Plan {
         contents: out::export(&area, &blobs).await.map_err(git)?,
         folders_before: out::folders(&mirror, from).await.map_err(git)?,
         folders_after: out::folders(&mirror, to).await.map_err(git)?,
         changes,
+        all_changes,
         mine,
+        keep_mine,
     };
-    let done = [summary(&plan.changes), elsewhere_text(elsewhere.as_deref())].concat();
+    let done = [summary_with_kept(&plan.changes, &plan.keep_mine), elsewhere_text(elsewhere.as_deref())].concat();
     let mut record = waiting("writing", String::new());
     record["files"] = listed(&plan.changes);
     record["fileCount"] = json!(plan.changes.len());
+    if !plan.keep_mine.is_empty() {
+        record["keptByUser"] = json!(plan.keep_mine.iter().take(LISTED).collect::<Vec<_>>());
+        record["keptByUserCount"] = json!(plan.keep_mine.len());
+    }
     record["userChangedElsewhere"] = elsewhere.as_ref().map_or(Value::Null, |e| json!(e.iter().take(LISTED).collect::<Vec<_>>()));
     let plan = std::sync::Arc::new(plan);
     let mut tries = Tries { plan: plan.clone(), done, record, before: before.clone(), count: 0 };

@@ -226,7 +226,7 @@ async fn local_folder_stage_refused_does_not_block_next_run_and_stays_intact_bot
     run_b["candidateSha"] = json!(staged_b.sha);
     run_b["phase"] = json!("REVIEWED");
     run_b["settled"] = json!(true);
-    let landing = publish::land(&f.state, &integ_b, &run_b, false, || false).await;
+    let landing = publish::land(&f.state, &integ_b, &run_b, None, || false).await;
     assert!(matches!(landing, Landing::Done(_)), "next run write-back must succeed");
     assert_eq!(std::fs::read_to_string(f.user.join("说明.txt")).unwrap(), "第二轮写回内容\r\n");
     ctl_b.reported();

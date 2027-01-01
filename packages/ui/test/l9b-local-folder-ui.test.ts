@@ -1,5 +1,6 @@
 // L9B / L9B2: WriteBack file groups, truthful titles/null states, conflict guidance, and Settings local folders tab.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { DeliveryReceipt, LocalProject, WriteBack } from '@agent-office/shared';
 import {
   WRITE_BACK_FOLD_LIMIT,
+  conflictsGuideText,
   formatSyncTime,
   localFolderStatus,
   visibleGroupItems,
@@ -160,7 +162,7 @@ test('WriteBackResult with conflicts lists conflicts with truthful recovery guid
   assert.match(htmlOverwrite, /data-testid="wb-conflicts-guide"/);
   assert.match(htmlOverwrite, /恢复区/);
   assert.match(htmlOverwrite, /写回文件夹/);
-  assert.match(htmlOverwrite, /用成员的版本/);
+  assert.match(htmlOverwrite, /处理冲突的文件/);
   assert.match(htmlOverwrite, /保留现场并结束/);
   assert.doesNotMatch(htmlOverwrite, /wb-conflict-review/);
   assert.doesNotMatch(htmlOverwrite, /<button[^>]*>[^<]*覆盖/);
@@ -172,8 +174,9 @@ test('WriteBackResult with conflicts lists conflicts with truthful recovery guid
   const htmlNoOverwrite = renderToStaticMarkup(React.createElement(WriteBackResult, { item: receiptWith(wbNoOverwrite) }));
   assert.match(htmlNoOverwrite, /data-testid="wb-conflicts-guide"/);
   assert.match(htmlNoOverwrite, /写回文件夹/);
+  assert.match(htmlNoOverwrite, /处理冲突的文件/);
+  assert.match(htmlNoOverwrite, /留我的/);
   assert.match(htmlNoOverwrite, /保留现场并结束/);
-  assert.doesNotMatch(htmlNoOverwrite, /用成员的版本/);
 });
 
 test('WriteBackResult conflicts guidance only shows when state is conflict; stopped/non-conflict uses past-tense title without guide', () => {
@@ -499,4 +502,51 @@ test('WriteBack denied escapes control and bidi chars in display while preservin
   const html = renderToStaticMarkup(React.createElement(WriteBackResult, { item: receiptWith(wb) }));
   assert.match(html, /<bdi[^>]*>[^<]*\\u000A[^<]*\\u0009[^<]*\\u202E[^<]*<\/bdi>/);
   assert.doesNotMatch(html, /\u202e/);
+});
+
+test('conflictsGuideText button and option names match RecoveryPanel.tsx and ConflictDecide.tsx', () => {
+  const recoverySrc = fs.readFileSync(path.join(root, 'src/components/RecoveryPanel.tsx'), 'utf8');
+  const decideSrc = fs.readFileSync(path.join(root, 'src/components/ConflictDecide.tsx'), 'utf8');
+
+  const labelsBlock = recoverySrc.split('const actionLabels = {')[1]?.split('};')[0];
+  assert.ok(labelsBlock, 'RecoveryPanel.tsx must define actionLabels');
+  const extractAction = (key: string) => {
+    const m = labelsBlock.match(new RegExp(`\\b${key}\\s*:\\s*'([^']+)'`));
+    assert.ok(m, `RecoveryPanel.tsx actionLabels missing ${key}`);
+    return m[1];
+  };
+  const btnOverwrite = extractAction('overwrite');
+  const btnEnd = extractAction('end');
+  const publishMatch = recoverySrc.match(
+    /if\s*\(\s*action\s*===\s*'publish'\s*&&\s*preview\.targetKind\s*===\s*'localFolder'\s*\)\s*return\s+confirming\s*\?\s*'[^']+'\s*:\s*'([^']+)'/,
+  );
+  assert.ok(publishMatch, 'RecoveryPanel.tsx actionText localFolder publish label not found');
+  const btnPublish = publishMatch[1];
+
+  const badgeBlock = decideSrc.split('const CHOICE_BADGE')[1]?.split('};')[0];
+  assert.ok(badgeBlock, 'ConflictDecide.tsx must define CHOICE_BADGE');
+  const extractChoice = (key: string) => {
+    const m = badgeBlock.match(new RegExp(`\\b${key}\\s*:\\s*\\{[^}]*\\blabel\\s*:\\s*'([^']+)'`));
+    assert.ok(m, `ConflictDecide.tsx CHOICE_BADGE missing ${key} label`);
+    return m[1];
+  };
+  const optUseMember = extractChoice('useMember');
+  const optKeepMine = extractChoice('keepMine');
+
+  const guideAll = conflictsGuideText({ state: 'conflict', canOverwrite: true });
+  const guidePartial = conflictsGuideText({ state: 'conflict', canOverwrite: false });
+  assert.ok(guideAll && guidePartial);
+
+  for (const [label, guide] of [
+    ['canOverwrite=true', guideAll],
+    ['canOverwrite=false', guidePartial],
+  ] as const) {
+    assert.ok(guide.includes(`「${btnOverwrite}」`), `${label}: missing overwrite button ${btnOverwrite}: ${guide}`);
+    assert.ok(guide.includes(`「${btnPublish}」`), `${label}: missing publish button ${btnPublish}: ${guide}`);
+    assert.ok(guide.includes(`「${btnEnd}」`), `${label}: missing end button ${btnEnd}: ${guide}`);
+    assert.ok(guide.includes('也能在交付回执里撤销'), `${label}: missing undo note: ${guide}`);
+  }
+  assert.ok(guideAll.includes(`「${optUseMember}」`), `canOverwrite=true missing ${optUseMember}: ${guideAll}`);
+  assert.ok(guideAll.includes(`「${optKeepMine}」`), `canOverwrite=true missing ${optKeepMine}: ${guideAll}`);
+  assert.ok(guidePartial.includes(`不能改用成员版本的文件只能选「${optKeepMine}」`), `canOverwrite=false missing ${optKeepMine} note: ${guidePartial}`);
 });

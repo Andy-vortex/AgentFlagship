@@ -804,7 +804,11 @@ impl Answers {
 
     /// The recorded files of the work tree that are not as in the commit it is at.
     pub async fn edited(&self, cwd: &Path) -> Said<Vec<String>> {
-        self.list(cwd, &["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--no-renames", "HEAD", "--"]).await
+        self.list(
+            cwd,
+            &["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--no-renames", "HEAD", "--"],
+        )
+        .await
     }
 
     /// The files Git does not know and does not ignore.
@@ -837,7 +841,7 @@ impl Answers {
     /// The same for one file, with its first `most` bytes at least.
     pub async fn patch_of(&self, cwd: &Path, file: &str) -> Said<String> {
         let plain = ["--no-ext-diff", "--no-textconv", "--no-color", "--unified=3"];
-        let args = [&["--literal-pathspecs", "diff"][..], &plain, &["HEAD", "--", file]].concat();
+        let args = [&["--no-optional-locks", "--literal-pathspecs", "diff"][..], &plain, &["HEAD", "--", file]].concat();
         let out = self.raw(cwd, &args, None).await;
         // Cut off, it still came to its end.
         if out.code == Some(0) && !out.stdout.is_empty() {
@@ -849,7 +853,9 @@ impl Answers {
 
     /// `git diff --numstat -z HEAD`: lines added, lines deleted (`None` for a binary file) and the file.
     pub async fn line_counts(&self, cwd: &Path) -> Said<Vec<(Option<i64>, Option<i64>, String)>> {
-        let out = self.text(cwd, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", "HEAD"]).await?;
+        let out = self
+            .text(cwd, &["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", "HEAD"])
+            .await?;
         let row = |row: String| {
             let mut parts = row.splitn(3, '\t');
             let (Some(more), Some(less), Some(file)) = (parts.next(), parts.next(), parts.next()) else { return Err(garbled(&out)) };
@@ -860,7 +866,9 @@ impl Answers {
 
     /// `git diff --name-status -z HEAD`: the letter and the file.
     pub async fn kinds(&self, cwd: &Path) -> Said<HashMap<String, String>> {
-        let out = self.text(cwd, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", "HEAD"]).await?;
+        let out = self
+            .text(cwd, &["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", "HEAD"])
+            .await?;
         let fields = names(&out);
         if fields.len() % 2 == 1 {
             return Err(garbled(&out));

@@ -53,9 +53,9 @@ const ON_HOSTED = "runner.environment == 'github-hosted'";
 // The shards of the kernel tests on Windows, one job each; here one step each, `core` as the last.
 const WINDOWS_SHARDS = matrixRows(workflow).filter(r => r.os === 'windows-2025').map(r => r.shard);
 const shardOf = s => /^kernel-test-(.+?)(?:-time)?$/.exec(s.id ?? '')?.[1];
-// What one step runs. core-runs, core-git and local-undo are one: they take a few minutes there together, and the job
-// gets no longer because Windows has two jobs more.
-const WITH_CORE_RUNS = ['core-git', 'local-undo'];
+// What one step runs. core-runs and these are one: they take a few minutes there together, and the job
+// gets no longer because Windows has four jobs more.
+const WITH_CORE_RUNS = ['core-carry', 'core-positions', 'core-git', 'local-undo'];
 const TURNS = WINDOWS_SHARDS.filter(n => !WITH_CORE_RUNS.includes(n)).map(n => (n === 'core-runs' ? [n, ...WITH_CORE_RUNS].join(' ') : n));
 const isDynamic = s => s['timeout-minutes'].startsWith('$');
 const action = s => s.uses?.split('@')[0];
@@ -386,13 +386,14 @@ test('no other job looks at the branch or the event, and what the job macos does
   // The whole job, byte for byte, without its condition and the comment above it. Its result is the
   // acceptance record for macOS: change this value only with a deliberate change of the job.
   const text = jobs.get('macos').replace(/^(?: {4}#.*\n)+ {4}if: .+\n/m, '').replace(/\n+(?: {2}#.*\n)*\n*$/, '\n');
-  assert.equal(createHash('sha256').update(text).digest('hex'), '0ad7b321ff5dca3cb9ae1520c70a33a7c74dede3ec61931f398cc644d1889070');
+  assert.equal(createHash('sha256').update(text).digest('hex'), 'a34cef6b8c3cebeb474b4c41039c270ae6ac69e060808807e8d842bba1d227db');
 });
 
 test('each phase runs every step that the job of its name has for macOS, in the same order', () => {
   const shared = ['actions/checkout', 'pnpm/action-setup', 'actions/setup-node'];
   const runsOnMac = {
     undefined: true, "runner.os == 'macOS'": true, "runner.os == 'Windows'": false, "runner.os == 'Linux'": false,
+    "runner.os == 'Linux' && (!matrix.shard || matrix.shard == 'core')": false,
     "always() && runner.os == 'Windows'": false,
     "runner.os == 'Windows' && matrix.shard == 'core'": false, "runner.os == 'Windows' && startsWith(matrix.shard, '1/')": false,
     '${{ !matrix.shard }}': false, "${{ !matrix.shard || matrix.shard == 'core' }}": true,

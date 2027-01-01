@@ -14,7 +14,7 @@ const SAY: &str = "const fs=require('fs');\
     const seen=s=>JSON.stringify({argv:process.argv.slice(2),stdin:s.length,sha:require('crypto').createHash('sha256').update(s).digest('hex')});\n";
 
 /// Installs `script` as the CLI `name`, the way npm does it on this system.
-pub(in crate::orchestrator) fn stand_in(dir: &Path, name: &str, script: &str) -> PathBuf {
+pub(crate) fn stand_in(dir: &Path, name: &str, script: &str) -> PathBuf {
     std::fs::write(dir.join(format!("{name}.cjs")), format!("{SAY}{script}")).unwrap();
     #[cfg(windows)]
     {
@@ -55,6 +55,7 @@ async fn ask_at(state: &Shared, dir: &Path, id: &str, exe: &Path, prompt: &str, 
         cwd: &cwd,
         limit,
         est_prompt: 0,
+        meter_prompt: None,
         model: None,
         prompt_chars: crate::orchestrator::text::js_len(prompt),
         by_stdin: by_stdin(id, prompt, &cwd, None),

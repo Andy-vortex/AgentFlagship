@@ -641,10 +641,12 @@ fn mapped_by_another(path: &Path, error: &OpenError) -> bool {
 /// `DEFAULT_BUSY_TIMEOUT` in all, and find the same database. See `upgrade`.
 pub fn open_database(data_dir: &Path) -> Result<Opened, OpenError> {
     let path = data_dir.join("history.db");
-    open(&path).map_err(|error| {
+    let opened = open(&path).map_err(|error| {
         let held = error.cause() == Cause::Disk && (held_by_another(&path) || mapped_by_another(&path, &error));
         if held { OpenError::Held } else { error }
-    })
+    })?;
+    crate::local::killed_locks::register_data_dir(data_dir, &opened.conn);
+    Ok(opened)
 }
 
 fn open(path: &Path) -> Result<Opened, OpenError> {
