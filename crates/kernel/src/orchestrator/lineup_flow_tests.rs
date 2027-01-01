@@ -324,7 +324,8 @@ impl World {
         }
     }
 
-    /// Stops the session and waits until none of its runs is at work any more.
+    /// Stops the session and waits until none of its runs is at work any more, and until their candidates are put away: a
+    /// run is given back before that, and keeps its lock until it is done. So no command of Git is left for what comes next.
     async fn over(&self) {
         self.stop().await;
         let began = Instant::now();
@@ -332,6 +333,7 @@ impl World {
             assert!(began.elapsed() < LIMIT, "a stopped run does not end");
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
+        self.settled().await;
     }
 
     /// Names `member` in a message; what the run was started with is what it may do.
