@@ -23,7 +23,7 @@ const CRASH_MATRICES = [
 // is in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one.
 // Each is known by the start of its name. The slowest, whole runs, are the first list.
 const ORCHESTRATOR_RUNS = [
-  'ask_again_tests::', 'batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'position_accept_tests::', 'position_planless_tests::', 'recovery_', 'worker',
+  'acc_r6b2_tests::', 'ask_again_tests::', 'batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'position_accept_tests::', 'position_planless_tests::', 'recovery_', 'worker',
 ].map(m => 'orchestrator::' + m);
 // What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
 const ORCHESTRATOR_GIT = ['git_', 'take_back'].map(m => 'orchestrator::' + m);

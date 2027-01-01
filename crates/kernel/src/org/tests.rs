@@ -754,10 +754,11 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 40] = [
+    const READERS: [&str; 42] = [
         "db.rs",
         "mcp/limits_tests.rs",
-        "mcp/tools.rs",            // R3b: how a task came to its member; R9: P15
+        "mcp/tools.rs", // R3b: how a task came to its member; R9: P15
+        "orchestrator/acc_r6b2_tests.rs",
         "orchestrator/approve.rs", // R3b
         "orchestrator/ask_again_tests.rs",
         "orchestrator/batch_review.rs", // R6: P1, P2 and G2 before the review and before the merge; R6b2: under the lock
@@ -769,6 +770,7 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/lineup_limits_tests.rs",
         "orchestrator/mention.rs", // R3b
         "orchestrator/org_stamp_tests.rs",
+        "orchestrator/passed_then_blocked_tests.rs",
         "orchestrator/plan_gate.rs", // R4: P1 before and during planning, the preview's list
         "orchestrator/plan_gate_fixture_tests.rs",
         "orchestrator/plan_gate_tests.rs",

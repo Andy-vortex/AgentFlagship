@@ -14,6 +14,7 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::cleanup::Name;
 use super::journal::{self, Journal, JournalState};
 use super::publish::{
     AGAIN, BTN_END, BTN_PUBLISH, EARLIER, Fate, HISTORY, Place, Theirs, UNDO, every, failed, forward, half, onto, still, text, waiting,
@@ -41,6 +42,16 @@ pub(super) enum Disk {
     Over(Fate),
     /// Nobody can say.
     Unreadable,
+}
+
+impl Fate {
+    /// What an ended journal says of the user's files.
+    pub fn theirs(&self) -> Option<&Theirs> {
+        match self {
+            Fate::Forward(theirs) | Fate::Back(theirs) | Fate::Unsure { theirs, .. } => Some(theirs),
+            _ => None,
+        }
+    }
 }
 
 impl Place {
@@ -139,6 +150,31 @@ impl Place {
         Ok(())
     }
 
+    /// Whether the journal `id` stopped halfway, or nobody can say so.
+    pub fn is_open_or_unknown(&self, id: &str) -> bool {
+        match journal::read(&self.journal().join(id)) {
+            Ok(journal) => journal.is_open(),
+            Err(error) => !journal::is_absent(&error),
+        }
+    }
+
+    /// Where the copy is once it has its own name again: what is told and stored names this place. Only while it is
+    /// being deleted that is not where it is.
+    fn named(&self) -> PathBuf {
+        let name = self.base.file_name().and_then(|name| Name::parse(&name.to_string_lossy()));
+        name.filter(Name::is_going).map_or_else(|| self.base.clone(), |name| self.base.with_file_name(name.as_whole().text()))
+    }
+
+    /// What is stored, with the places in the copy as they are now.
+    pub fn found_at(&self, stored: Value) -> Value {
+        moved(stored, &self.named(), &self.base)
+    }
+
+    /// What is to be stored or told: the other way round.
+    pub fn named_at(&self, now: Value) -> Value {
+        moved(now, &self.base, &self.named())
+    }
+
     /// `record` with the places in journals that were filed since it was written as they are now.
     pub fn refiled(&self, mut record: Value) -> Value {
         let from = format!("{}{MAIN_SEPARATOR}", self.journal().to_string_lossy());
@@ -165,6 +201,22 @@ impl Place {
             _ => {}
         }
     }
+}
+
+fn moved(mut value: Value, from: &Path, to: &Path) -> Value {
+    fn each(value: &mut Value, from: &str, to: &str) {
+        match value {
+            Value::String(said) if said.contains(from) => *said = said.replace(from, to),
+            Value::Array(all) => all.iter_mut().for_each(|one| each(one, from, to)),
+            Value::Object(all) => all.values_mut().for_each(|one| each(one, from, to)),
+            _ => {}
+        }
+    }
+    if from != to {
+        let whole = |path: &Path| format!("{}{MAIN_SEPARATOR}", path.to_string_lossy());
+        each(&mut value, &whole(from), &whole(to));
+    }
+    value
 }
 
 /// Whether a place that is told is in a journal that is not filed.
@@ -336,12 +388,13 @@ pub fn is_half(run: &Value) -> bool {
     ["writing", "unfinished"].contains(&text(earlier, "state")) && !text(earlier, "id").is_empty()
 }
 
-/// Whether the result of `run` is currently in the user's folder (written and not being undone / undone).
+/// Whether the result of `run` is currently in the user's folder (written and not undone / being undone).
 /// `carried_out` may additionally check whether the journal on disk was carried out in full.
 pub(crate) fn in_the_folder(run: &Value, carried_out: impl FnOnce(&str) -> bool) -> bool {
     if run["targetKind"] != super::work::LOCAL_FOLDER {
         return false;
     }
     let earlier = &run["writeBack"];
-    earlier["undo"].is_null() && (earlier["state"] == "written" || carried_out(text(earlier, "id")))
+    let undo_absent_or_failed = earlier["undo"].is_null() || earlier["undo"]["state"] == "failed";
+    undo_absent_or_failed && (earlier["state"] == "written" || carried_out(text(earlier, "id")))
 }

@@ -620,11 +620,19 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     #[cfg(test)]
     state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::PutAway).await;
     let refused_open = position_limits::has_refused(&run.snapshot(phase, None));
+    let passed = phase == "BLOCKED" && run.evidence.get("review").is_some_and(|review| review["passed"] == true);
+    let kept_for_click = passed && {
+        let rid = run.run_id.clone();
+        // Not known: the only copy of a result that was paid for stays.
+        let stored = state.db.call(move |conn| super::runs::get_run(conn, &rid)).await;
+        stored.map_or(true, |stored| stored.is_some_and(|stored| super::recovery::blocked_after_review(&stored)))
+    };
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
         && !(phase == "INTERRUPTED" && refused_open)
         && !(phase == "INTERRUPTED" && !run.cancelled && run.evidence.get("blockReason") == Some(&json!(position_limits::SCOPE_REFUSED)))
         && !retain_for_checks(phase, &run.evidence, planned)
+        && !kept_for_click
         // The user's click goes on with it.
         && !(waits || (resumed || run.allow_auto_publish && local) && phase == "REVIEWED")
         && let Err(e) = c.close(keep).await

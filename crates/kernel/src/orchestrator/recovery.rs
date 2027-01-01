@@ -103,11 +103,45 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
     match s(run, "phase") {
         "RUNNING" => live.as_ref().is_some_and(|c| !c.is_finalizing()) && !live_cancelled && run["dismissed"] != true,
         "INTERRUPTED" => live.is_none() || (settled && feedback && (!live_cancelled || has_refused)),
-        "REVIEWED" => (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER || held(run)) && (live.is_none() || settled),
+        "REVIEWED" => {
+            (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER || held(run) || merge_refused(run)) && (live.is_none() || settled)
+        }
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
-        "BLOCKED" | "NEEDS_REWORK" => sent_back(run),
+        "BLOCKED" => sent_back(run) || (blocked_after_review(run) && (live.is_none() || settled)),
+        "NEEDS_REWORK" => sent_back(run),
         _ => false,
     }
+}
+
+/// The review of `run` passed, its plan was the user's yes to the result, and the candidate is where it was. A plan
+/// is needed: without one there is nothing to compare a click with (`approved`). Only a folder that is known to be
+/// gone counts as gone.
+fn passed_and_kept(run: &Value) -> bool {
+    let path = s(run, "candidatePath");
+    run["cancelled"] != true
+        && present(run, "planId")
+        && run["allowAutoPublish"] == true
+        && has_review(run)
+        && !has_ended_task(run)
+        && !s(run, "candidateBranch").is_empty()
+        && !path.is_empty()
+        && !matches!(Path::new(path).try_exists(), Ok(false))
+}
+
+/// A click of the user's on "merge" that was refused after it had been stored (`recovery_ops::confirm`): it can be
+/// made again, and nothing else leads to the result.
+fn merge_refused(run: &Value) -> bool {
+    run["publishIntent"] == run["candidateSha"] && passed_and_kept(run)
+}
+
+/// Whether a `BLOCKED` run already passed review and still holds its reviewed candidate
+/// (blocked only at landing by grant revocation, unreadable policy/org, or reviewer position).
+/// Such a run enters recovery so the user can land the paid, verified result once ready,
+/// without re-running workers. `finish::report` keeps the candidate of exactly these.
+pub(super) fn blocked_after_review(run: &Value) -> bool {
+    s(run, "phase") == "BLOCKED"
+        && passed_and_kept(run)
+        && matches!(s(run, "blockReason"), "CHECK_PERMISSION" | "INSUFFICIENT_EVIDENCE" | "REVIEW_NOT_PERMITTED" | "REVIEW_RANK")
 }
 
 /// Whether a run that ended without a merge still has something for its user to decide.
@@ -124,7 +158,8 @@ pub fn undecided(run: &Value) -> bool {
     }
     match s(run, "phase") {
         "INTERRUPTED" | "REVIEWED" => true,
-        "BLOCKED" | "NEEDS_REWORK" => sent_back(run),
+        "BLOCKED" => sent_back(run) || blocked_after_review(run),
+        "NEEDS_REWORK" => sent_back(run),
         _ => false,
     }
 }
@@ -215,8 +250,22 @@ pub fn assert_policy(conn: &Connection, run: &Value) -> Result<(), String> {
 /// asked about: they had agreed to it when it was begun, and a grant taken back since takes no file back. Asked,
 /// it could never be told as written. Uses the same `publish::in_the_folder` check as `local::publish::land`
 /// (which requires `writeBack.undo` to be null).
+#[cfg(test)]
 pub fn assert_policy_of_landed(conn: &Connection, run: &Value) -> Result<(), String> {
     if publish::in_the_folder(run, |_| false) { Ok(()) } else { assert_policy(conn, run) }
+}
+
+/// [`assert_policy_of_landed`] that also checks whether a local write-back journal was carried out
+/// on disk (written to disk before DB recorded `state == "written"`), matching `local::publish::land`.
+pub fn assert_policy_of_landed_at(data_dir: &Path, conn: &Connection, run: &Value) -> Result<(), String> {
+    let carried_out = |id: &str| {
+        !id.is_empty()
+            && crate::local::registry::find(conn, Path::new(s(run, "workspaceKey")))
+                .ok()
+                .flatten()
+                .is_some_and(|project| publish::is_carried_out(data_dir, &project, id))
+    };
+    if publish::in_the_folder(run, carried_out) { Ok(()) } else { assert_policy(conn, run) }
 }
 
 /// [`assert_policy`] against `current`.
@@ -247,6 +296,19 @@ pub fn policy_stands(run: &Value, current: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The button of the recovery list that merges a Git project's result; `publish::BTN_PUBLISH` is that of a local folder.
+pub(super) const BTN_MERGE: &str = "合入候选提交";
+
+/// [`PolicyError`] for a result that passed its review and is kept: nothing has to be done again.
+fn still_there(error: &PolicyError, local: bool) -> String {
+    let (what, then) = match error {
+        PolicyError::Unreadable(_) => ("授权的记录现在读不出来，没法核对", "等能读出来以后"),
+        PolicyError::Revoked(why) => (why.trim_end_matches("，请重新审批"), "把它改回批准这个方案时的样子以后"),
+    };
+    let button = if local { publish::BTN_PUBLISH } else { BTN_MERGE };
+    format!("{what}。成果已经通过复核，还在：{then}，在这里点“{button}”就能用上，不用重新派工。")
 }
 
 fn git_base(run: &Value) -> Result<Base, String> {
@@ -537,7 +599,8 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         return finish(preview, rows, vec![], None, None, HashMap::new(), None, vec![], None);
     }
     let phase = s(run, "phase");
-    let reviewing = phase == "BLOCKED" || phase == "NEEDS_REWORK";
+    let blocked_passed = blocked_after_review(run);
+    let reviewing = (phase == "BLOCKED" && !blocked_passed) || phase == "NEEDS_REWORK";
     // A run on a local folder can always be ended: until then it keeps the copy where it is.
     if !active && (!reviewing || local) {
         actions.push("end");
@@ -587,7 +650,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             {
                 return Err(left_by_a_merge(run, &base).await.unwrap_or(why));
             }
-            facts.policy.clone().map_err(|e| e.message().to_string())?;
+            facts.policy.clone().map_err(|e| if blocked_passed { still_there(&e, local) } else { e.message().to_string() })?;
             if head != base.original_sha {
                 let candidate = s(run, "candidateSha");
                 let reviewed = has_review(run) && run["review"]["sha"] == candidate && !candidate.is_empty();
@@ -738,6 +801,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     && attempt["exitCode"] == 0
                 {
                     let merging = phase == "REVIEWED"
+                        || blocked_passed
                         || run["interruptedPhase"] == "PUBLISHING"
                         || (phase == "INTERRUPTED" && run["blockReason"] == position_limits::SCOPE_REFUSED);
                     let (mut files, mut refused) = position_limits::verify(&facts.crew, &integ, answers, &attempt, &task, merging).await?;
@@ -944,12 +1008,14 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 actions.push("prepare");
                 preview["reason"] = json!("离线准备并只重验原提交，不重新派工、不自动合入");
             } else if phase == "REVIEWED"
+                || blocked_passed
                 || (phase == "INTERRUPTED"
                     && (run["interruptedPhase"] == "PUBLISHING" || run["blockReason"] == position_limits::SCOPE_REFUSED))
             {
                 if !all_reuse
                     || !has_review(run)
-                    || (run["resumed"] != true
+                    || (!blocked_passed
+                        && run["resumed"] != true
                         && !super::delivery::held(run)
                         && run["publishIntent"] != run["candidateSha"]
                         && run["blockReason"] != position_limits::SCOPE_REFUSED)
@@ -957,15 +1023,27 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     return Err("缺少与候选一致的验收记录".into());
                 }
                 actions.push("publish");
-                preview["reason"] = json!("已通过复核，等待确认合入");
+                let blocked_summary =
+                    blocked_passed.then(|| s(run, "summary").split("\n\n").next().unwrap_or_default().trim()).filter(|m| !m.is_empty());
+                // What was in the way then need not be there any more: a click asks anew.
+                let blocked_summary = blocked_summary.map(|why| {
+                    let what = if local { "写回你的文件夹" } else { "合入" };
+                    format!("已通过复核，成果还在，等你决定。上次没有自动{what}，当时的情况：{why}")
+                });
+                preview["reason"] = json!(blocked_summary.as_deref().unwrap_or("已通过复核，等待确认合入"));
                 let notices = position_limits::notices(&to_tell);
                 if local {
                     if let Some(parts) = &facts.write_back_parts {
                         preview["shown"] = json!(super::shown::write_back_from_parts(parts, &notices));
                     }
                     let record = &run["writeBack"];
-                    preview["reason"] =
-                        json!(record["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("已通过复核，等你确认写回文件夹"));
+                    preview["reason"] = json!(
+                        record["message"]
+                            .as_str()
+                            .filter(|m| !m.is_empty())
+                            .or(blocked_summary.as_deref())
+                            .unwrap_or("已通过复核，等你确认写回文件夹")
+                    );
                     if record["state"] == "conflict" && record["conflicts"].as_array().is_some_and(|c| !c.is_empty()) {
                         actions.push("overwrite");
                     }
@@ -1298,6 +1376,7 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         // A run on a local folder keeps the copy from being updated until the user decided: always shown.
         let kept = run["targetKind"] == LOCAL_FOLDER && undecided(run);
         if !kept
+            && !blocked_after_review(run)
             && !preview["suggestion"].is_object()
             && !has_prepare
             && (active || run["phase"] == "BLOCKED" || run["phase"] == "NEEDS_REWORK")
@@ -1328,13 +1407,13 @@ async fn left_by_a_merge(run: &Value, base: &Base) -> Option<String> {
 
 /// `verifyLanded`: the stored approval and receipts hold, and the target has the commit; read-only.
 pub async fn verify_landed(state: &Shared, run: &Value) -> Result<Held, String> {
-    let r = run.clone();
+    let (r, data_dir) = (run.clone(), state.data_dir.clone());
     let checked: Result<Vec<Value>, String> = state
         .db
         .call(move |conn| {
             let check = || -> Result<Vec<Value>, String> {
                 let (tasks, _) = assert_approved(conn, &r)?;
-                assert_policy_of_landed(conn, &r)?;
+                assert_policy_of_landed_at(&data_dir, conn, &r)?;
                 let mapped: HashSet<String> = r["taskThreads"]
                     .as_object()
                     .map(|m| m.values().filter_map(|v| v.as_str().map(str::to_string)).collect())

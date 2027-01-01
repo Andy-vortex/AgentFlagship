@@ -79,6 +79,10 @@ pub(super) struct Place {
 impl Place {
     pub fn new(data_dir: &Path, project: &LocalProject) -> Result<Place, String> {
         let base = files::base(data_dir, &project.id).ok_or("程序里保存的那一份位置不对。")?;
+        Place::at(base, project)
+    }
+
+    pub fn at(base: PathBuf, project: &LocalProject) -> Result<Place, String> {
         // With the user's folder away nothing outside `base` is touched, wherever its place leads now.
         let ours = if registry::in_place(&project.root_path) { files::is_ours(&base, &project.root_path) } else { files::stands(&base) };
         match ours {
@@ -407,64 +411,45 @@ pub(super) fn settle_journals_with(
         logging::error("LOCAL", "没法查看写回日志", json!({ "project": place.project.id, "error": why }));
         "没法查看上一次写回的记录，请重试。".to_string()
     };
-    let mut run_recover = true;
-    if !paused.is_empty() {
-        let items = journal::list_unfinished(&root).map_err(|e| unseen(e.to_string()))?;
-        let mut any_other = false;
-        for (jdir, loaded) in items {
-            let id = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if !(loaded.is_ok() && paused.contains(&id)) {
-                any_other = true;
+    let each = writer(&place.project.root_path)
+        .recover_each_unless(&root, goes_on, |id| paused.contains(id))
+        .map_err(|e| unseen(format!("{e:?}")))?;
+    for (id, result) in each {
+        let fate = match result {
+            Ok(done) if !done.not_restored.is_empty() => {
+                let left = place.held(&id, done.not_restored);
+                match done.error {
+                    Some(error) => Fate::Broken(left.broken(Some(&error))),
+                    None => Fate::Stuck(Held { code: done.refused, ..left }),
+                }
             }
-        }
-        run_recover = any_other;
-    }
-    if run_recover {
-        let each = writer(&place.project.root_path).recover_each(&root, goes_on).map_err(|e| unseen(format!("{e:?}")))?;
-        for (id, result) in each {
-            if paused.contains(&id) {
-                continue;
+            // Over: what it came to is in its journal, see below. This is for one that cannot be read there.
+            Ok(_) => {
+                sure.insert(id.clone());
+                Fate::Unreadable
             }
-            let fate = match result {
-                Ok(done) if !done.not_restored.is_empty() => {
-                    let left = place.held(&id, done.not_restored);
-                    match done.error {
-                        Some(error) => Fate::Broken(left.broken(Some(&error))),
-                        None => Fate::Stuck(Held { code: done.refused, ..left }),
+            Err(WritebackError::Elsewhere(half)) => {
+                logging::warn("LOCAL", "用户的文件夹不在原来的位置，没做完的写回没有动", json!({ "project": place.project.id, "id": id }));
+                Fate::Away(half)
+            }
+            Err(error) => {
+                logging::error(
+                    "LOCAL",
+                    "写回日志没有处理完",
+                    json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }),
+                );
+                let unreadable = matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE);
+                match journal::read(&root.join(&id)) {
+                    Ok(journal) if journal.is_open() && !unreadable => {
+                        let error = if let WritebackError::Io { error, .. } = &error { Some(error) } else { None };
+                        Fate::Broken(place.half_done(&id).broken(error))
                     }
+                    // Its end was on the disk before that went wrong: it is over like the others. Or nobody knows.
+                    _ => Fate::Unreadable,
                 }
-                // Over: what it came to is in its journal, see below. This is for one that cannot be read there.
-                Ok(_) => {
-                    sure.insert(id.clone());
-                    Fate::Unreadable
-                }
-                Err(WritebackError::Elsewhere(half)) => {
-                    logging::warn(
-                        "LOCAL",
-                        "用户的文件夹不在原来的位置，没做完的写回没有动",
-                        json!({ "project": place.project.id, "id": id }),
-                    );
-                    Fate::Away(half)
-                }
-                Err(error) => {
-                    logging::error(
-                        "LOCAL",
-                        "写回日志没有处理完",
-                        json!({ "project": place.project.id, "id": id, "error": format!("{error:?}") }),
-                    );
-                    let unreadable = matches!(&error, WritebackError::Journal(why) if why == super::writeback::UNREADABLE);
-                    match journal::read(&root.join(&id)) {
-                        Ok(journal) if journal.is_open() && !unreadable => {
-                            let error = if let WritebackError::Io { error, .. } = &error { Some(error) } else { None };
-                            Fate::Broken(place.half_done(&id).broken(error))
-                        }
-                        // Its end was on the disk before that went wrong: it is over like the others. Or nobody knows.
-                        _ => Fate::Unreadable,
-                    }
-                }
-            };
-            fates.insert(id, fate);
-        }
+            }
+        };
+        fates.insert(id, fate);
     }
     let entries = match fs::read_dir(&root) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(fates),
@@ -1253,7 +1238,9 @@ async fn landed(
             _ => not_begun(run, "程序里保存的那一份和派工时不一样了，请重新核对。"),
         });
     }
-    let fates = settle::settle(place, &state.db, By::Run(run_id)).await.map_err(|why| not_begun(run, why))?.told(state);
+    let settled = settle::settle(place, &state.db, By::Run(run_id)).await.map_err(|why| not_begun(run, why))?;
+    let (paused_msg, own_paused) = (settled.paused_reason(), settled.paused(text(&run["writeBack"], "id")));
+    let fates = settled.told(state);
     let earlier = place.refiled(run["writeBack"].clone());
     let id = text(&earlier, "id");
     // What the record says was written is never written a second time, whatever the user did since. Nor is what the
@@ -1292,6 +1279,18 @@ async fn landed(
         let Some(mut record) = in_folder else {
             let theirs = if let Some(Fate::Back(theirs)) = fates.get(id) { theirs.clone() } else { Theirs::default() };
             return Err(still(&theirs, EARLIER, waiting("failed", format!("这次的成果没有写回。{why}"))));
+        };
+        record["message"] = json!(format!("{}但程序里保存的那一份还没有跟上：{why}{AGAIN}", text(&record, "message")));
+        return Err(record);
+    }
+    // Its own is half written and stays that: without its id nobody would find the journal again.
+    if let (None, Some(why)) = (&in_folder, own_paused) {
+        return Err(onto(earlier, waiting("unfinished", why)));
+    }
+    if let Some(why) = paused_msg {
+        let Some(mut record) = in_folder else {
+            let theirs = if let Some(Fate::Back(theirs)) = fates.get(id) { theirs.clone() } else { Theirs::default() };
+            return Err(still(&theirs, EARLIER, waiting("failed", why)));
         };
         record["message"] = json!(format!("{}但程序里保存的那一份还没有跟上：{why}{AGAIN}", text(&record, "message")));
         return Err(record);
@@ -1474,6 +1473,11 @@ async fn write(state: &Shared, place: &Place, run: &Value, mine: Mine, keep_mine
         json!({ "project": place.project.id, "run": run_id, "id": id, "files": plan.changes.len(), "overwrite": overwrite }),
     );
     Ok(written(record, false))
+}
+
+/// Whether write-back `id` of `project` was carried out in full on disk (filed or open journal).
+pub(crate) fn is_carried_out(data_dir: &Path, project: &LocalProject, id: &str) -> bool {
+    !id.is_empty() && Place::new(data_dir, project).is_ok_and(|place| place.carried_out(id).is_some())
 }
 
 #[cfg(test)]

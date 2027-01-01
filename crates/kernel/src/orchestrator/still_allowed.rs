@@ -49,6 +49,8 @@ pub(super) struct Leave {
     pub claude: Option<bool>,
     /// The name of the member who reviews.
     pub reviewer: String,
+    /// The result is kept for the user's click when it may not go into the project: nobody has to begin again.
+    pub kept: bool,
 }
 
 /// A grant that is gone: what, and what the user can do.
@@ -72,9 +74,9 @@ fn unreadable(error: &ApiError, again: &str) -> NotAllowed {
 }
 
 impl Leave {
-    /// The same without the leave to review, which is asked for once there is a verdict.
+    /// The same without the leave to review, which is asked for once there is a verdict; before that nothing is kept.
     pub fn to_check(&self) -> Leave {
-        Leave { claude: None, ..self.clone() }
+        Leave { claude: None, kept: false, ..self.clone() }
     }
 
     fn gone(&self, conn: &Connection) -> ApiResult<Option<Gone>> {
@@ -97,10 +99,11 @@ impl Leave {
     /// Whether a grant is gone, or cannot be read.
     pub async fn grant_refused(&self, state: &Shared) -> Option<NotAllowed> {
         let leave = self.clone();
+        let (then, later) = if self.kept { ("。", "") } else { ("，再重新发起。", "请稍后重新发起。") };
         match state.db.call(move |conn| leave.gone(conn)).await {
             Ok(None) => None,
-            Ok(Some(Gone(what, fix))) => Some(NotAllowed { reason: TAKEN_BACK, why: format!("{what}请先{fix}，再重新发起。") }),
-            Err(e) => Some(unreadable(&e, "请稍后重新发起。")),
+            Ok(Some(Gone(what, fix))) => Some(NotAllowed { reason: TAKEN_BACK, why: format!("{what}请先{fix}{then}") }),
+            Err(e) => Some(unreadable(&e, later)),
         }
     }
 

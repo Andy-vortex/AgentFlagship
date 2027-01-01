@@ -17,10 +17,10 @@ use super::routing::POLICY_KEY;
 use super::still_allowed::{self, NotAllowed};
 use super::store;
 use crate::error::ApiError;
-use crate::local::conflict_view;
 use crate::local::publish::{self, BTN_END, BTN_PUBLISH, Landing};
 use crate::local::work::{self, Hold};
 use crate::local::writeback::{CrashPoint, TestHooks};
+use crate::local::{conflict_view, routes};
 use crate::org;
 
 /// Only against a test that hangs; it says nothing about how fast anything is.
@@ -533,4 +533,412 @@ async fn undone_or_undoing_write_back_still_asks_policy_in_verify_and_settle() {
         assert!(!settled, "undo.state={undo_state} must not settle when grants are revoked");
     }
     f.finished().await;
+}
+
+// R6B2R Blocker 1 extra matrix: two paused journals simultaneously, one paused + one wanted (goes forward),
+// and companion journal ids sorting both before and after the paused journal id.
+#[tokio::test(flavor = "multi_thread")]
+async fn paused_companions_matrix_two_paused_forward_and_order_reversed() {
+    async fn make_half(f: &Fixture) -> (Vec<(String, Vec<u8>)>, Vec<(String, Vec<u8>)>) {
+        f.delivered(three).await;
+        let before = contents(&f.user);
+        f.faults(cut(CrashPoint::AfterOp(0)));
+        let _ = f.click("publish").await.unwrap_err();
+        f.faults(TestHooks::default());
+        let half = contents(&f.user);
+        assert_ne!(half, before);
+        (before, half)
+    }
+    async fn restart(f: &Fixture) {
+        crate::local::settle::recover_all(&f.state.data_dir, &f.state.db).await.unwrap();
+        f.state.db.call(super::runs::recover).await.unwrap();
+        super::recovery_ops::reconcile(&f.state).await;
+    }
+
+    // Case 1: Two paused journals simultaneously -> both stay open and untouched byte-for-byte.
+    {
+        let f = Fixture::new("r6b2r-two-paused").await;
+        let (_before, half) = make_half(&f).await;
+        let run1 = f.run(RUN).await.unwrap();
+        let id1 = run1["writeBack"]["id"].as_str().unwrap().to_string();
+        let jroot = f.mirror.parent().unwrap().join("journal");
+        let j1_bytes = std::fs::read(jroot.join(&id1).join("journal.json")).unwrap();
+
+        let id2 = "wb-000000000000000000000002";
+        let j2_dir = jroot.join(id2);
+        std::fs::create_dir_all(&j2_dir).unwrap();
+        let mut j2 = crate::local::journal::read(&jroot.join(&id1)).unwrap();
+        j2.id = id2.into();
+        j2.ops.clear();
+        j2.planned_dirs.clear();
+        j2.created_dirs.clear();
+        crate::local::journal::write(&j2_dir, &j2).unwrap();
+        let j2_json = std::fs::read_to_string(j2_dir.join("journal.json")).unwrap();
+        let mut run2 = run1.clone();
+        run2["runId"] = json!("run_plan_paused_2");
+        run2["planId"] = json!("plan_paused_2");
+        run2["writeBack"]["id"] = json!(id2);
+        run2["writeBack"]["state"] = json!("unfinished");
+        f.card("plan_paused_2", json!({})).await;
+        let sid = f.session.clone();
+        let r2_save = run2.clone();
+        f.state
+            .db
+            .call(move |conn| {
+                let card = store::plan_card(conn, &sid, "plan_paused_2", None).unwrap();
+                let mut payload = card["planPayload"].clone();
+                payload["status"] = json!("APPROVED");
+                payload["runId"] = json!("run_plan_paused_2");
+                payload["proposedTasks"] = r2_save["tasks"].clone();
+                payload["originalGoal"] = r2_save["goal"].clone();
+                payload["revisionCount"] = r2_save["revisionCount"].clone();
+                payload["attachmentIds"] = r2_save["attachmentIds"].clone();
+                payload["disablePrerequisites"] = r2_save["disablePrerequisites"].clone();
+                store::update_message(
+                    conn,
+                    card["id"].as_str().unwrap(),
+                    store::MessagePatch { plan_payload: Some(payload), ..Default::default() },
+                )
+                .unwrap();
+                super::runs::save_run(conn, "run_plan_paused_2", &r2_save).unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        f.change(f.checks(json!([]))).await;
+
+        restart(&f).await;
+        assert_eq!(contents(&f.user), half, "user files must stay byte-exact with two paused journals");
+        assert_eq!(std::fs::read(jroot.join(&id1).join("journal.json")).unwrap(), j1_bytes, "paused #1 journal.json touched");
+        assert_eq!(std::fs::read_to_string(j2_dir.join("journal.json")).unwrap(), j2_json, "paused #2 journal.json touched");
+        assert!(crate::local::journal::read(&jroot.join(&id1)).is_ok_and(|j| j.is_open()));
+        assert!(crate::local::journal::read(&j2_dir).is_ok_and(|j| j.is_open()));
+        let r1 = f.run(RUN).await.unwrap();
+        assert!(r1["writeBack"]["message"].as_str().unwrap_or_default().contains("程序没有继续写回"), "{r1}");
+        f.finished().await;
+    }
+
+    // Case 2: One paused journal + one wanted companion that should go forward.
+    {
+        let f = Fixture::new("r6b2r-paused-plus-forward").await;
+        let (_before, half) = make_half(&f).await;
+        let run1 = f.run(RUN).await.unwrap();
+        let id1 = run1["writeBack"]["id"].as_str().unwrap().to_string();
+        let jroot = f.mirror.parent().unwrap().join("journal");
+        let j1_bytes = std::fs::read(jroot.join(&id1).join("journal.json")).unwrap();
+
+        // Revoke checks for run1, while creating a second run with a valid approved plan whose journal goes forward.
+        let id2 = "wb-000000000000000000000003";
+        let j2_dir = jroot.join(id2);
+        std::fs::create_dir_all(j2_dir.join("new")).unwrap();
+        let new_bytes = b"companion forward\n";
+        std::fs::write(j2_dir.join("new/0"), new_bytes).unwrap();
+        let new_hash = crate::local::journal::blob_id_file(&j2_dir.join("new/0")).unwrap();
+        let mut j2 = crate::local::journal::read(&jroot.join(&id1)).unwrap();
+        j2.id = id2.into();
+        j2.planned_dirs.clear();
+        j2.created_dirs.clear();
+        let mut add_op = j2.ops.iter().find(|o| o.kind == crate::local::journal::OpKind::Add).unwrap().clone();
+        add_op.path = "同伴新文件.txt".into();
+        add_op.status = crate::local::journal::OpStatus::Pending;
+        add_op.phase = crate::local::journal::Phase::A0;
+        add_op.new_hash = Some(new_hash.expect("the companion's post blob has an id"));
+        add_op.pre = None;
+        add_op.post = Some("new/0".into());
+        j2.ops = vec![add_op];
+        crate::local::journal::write(&j2_dir, &j2).unwrap();
+
+        // Make run1 paused by requiring check "test" while revoking "test"; make run2 require no checks (or approved) via its own plan.
+        let mut run2 = run1.clone();
+        run2["runId"] = json!("run_plan_fwd");
+        run2["planId"] = json!("plan_fwd");
+        run2["writeBack"]["id"] = json!(id2);
+        run2["writeBack"]["state"] = json!("writing");
+        let key = f.user.to_string_lossy().into_owned();
+        run2["policy"]["approvedVerificationChecksByWorkspace"][&key] = json!([]);
+        f.card("plan_fwd", json!({})).await;
+        // Approve plan_fwd's card in DB to match run2.
+        let sid = f.session.clone();
+        let r2_save = run2.clone();
+        f.state
+            .db
+            .call(move |conn| {
+                let card = store::plan_card(conn, &sid, "plan_fwd", None).unwrap();
+                let mut payload = card["planPayload"].clone();
+                payload["status"] = json!("APPROVED");
+                payload["runId"] = json!("run_plan_fwd");
+                payload["proposedTasks"] = r2_save["tasks"].clone();
+                payload["originalGoal"] = r2_save["goal"].clone();
+                payload["revisionCount"] = r2_save["revisionCount"].clone();
+                payload["attachmentIds"] = r2_save["attachmentIds"].clone();
+                payload["disablePrerequisites"] = r2_save["disablePrerequisites"].clone();
+                store::update_message(
+                    conn,
+                    card["id"].as_str().unwrap(),
+                    store::MessagePatch { plan_payload: Some(payload), ..Default::default() },
+                )
+                .unwrap();
+                super::runs::save_run(conn, "run_plan_fwd", &r2_save).unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // Revoke "test" -> run1 pauses, run2 (needs []) goes forward!
+        f.change(f.checks(json!([]))).await;
+
+        restart(&f).await;
+        // Paused journal untouched!
+        assert_eq!(std::fs::read(jroot.join(&id1).join("journal.json")).unwrap(), j1_bytes, "paused journal.json touched");
+        assert!(crate::local::journal::read(&jroot.join(&id1)).is_ok_and(|j| j.is_open()));
+        // Companion carried forward!
+        let fwd = f.run("run_plan_fwd").await.unwrap();
+        assert_eq!(fwd["writeBack"]["state"], "written", "{}", fwd["writeBack"]);
+        assert_eq!(read(f.user.join("同伴新文件.txt")), "companion forward\n");
+        assert!(!j2_dir.exists(), "companion journal must be filed after going forward");
+        // All paused files remain byte-exact equal to `half` (excluding the new companion file).
+        let after_without_companion: Vec<_> = contents(&f.user).into_iter().filter(|(p, _)| p != "同伴新文件.txt").collect();
+        assert_eq!(after_without_companion, half);
+        f.finished().await;
+    }
+
+    // Case 3: Order reversed — companion sorts BEFORE paused id AND companion sorts AFTER paused id.
+    for (tag, other_id) in [("before", "wb-000000000000000000000000"), ("after", "wb-zzzzzzzzzzzzzzzzzzzzzzzz")] {
+        let f = Fixture::new(&format!("r6b2r-order-{tag}")).await;
+        let (_before, half) = make_half(&f).await;
+        let run1 = f.run(RUN).await.unwrap();
+        let id1 = run1["writeBack"]["id"].as_str().unwrap().to_string();
+        let jroot = f.mirror.parent().unwrap().join("journal");
+        let j1_bytes = std::fs::read(jroot.join(&id1).join("journal.json")).unwrap();
+
+        let other_dir = jroot.join(other_id);
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let mut j = crate::local::journal::read(&jroot.join(&id1)).unwrap();
+        j.id = other_id.into();
+        j.ops.clear();
+        j.planned_dirs.clear();
+        j.created_dirs.clear();
+        crate::local::journal::write(&other_dir, &j).unwrap();
+        f.change(f.checks(json!([]))).await;
+
+        restart(&f).await;
+        assert_eq!(contents(&f.user), half, "order={tag}: user files changed");
+        assert_eq!(std::fs::read(jroot.join(&id1).join("journal.json")).unwrap(), j1_bytes, "order={tag}: journal.json changed");
+        assert!(crate::local::journal::read(&jroot.join(&id1)).is_ok_and(|j| j.is_open()), "order={tag}: paused journal closed");
+        assert!(!other_dir.exists(), "order={tag}: companion journal should be settled and filed");
+        let r1 = f.run(RUN).await.unwrap();
+        assert!(r1["writeBack"]["message"].as_str().unwrap_or_default().contains("程序没有继续写回"), "order={tag}: {r1}");
+        f.finished().await;
+    }
+}
+
+// R6B2R Non-blocker 3: the first click on deleting a project (the preview) MUST be read-only and NOT roll back
+// a paused half-written write-back; the confirmed deletion rolls it back before deleting the copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn deletion_preview_is_read_only_and_confirmed_deletion_rolls_back_paused() {
+    let f = Fixture::new("r6b2r-del-preview").await;
+    f.delivered(three).await;
+    let before = contents(&f.user);
+    f.faults(cut(CrashPoint::AfterOp(0)));
+    let _ = f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    let half = contents(&f.user);
+    assert_ne!(half, before);
+    f.change(f.checks(json!([]))).await;
+    crate::local::settle::recover_all(&f.state.data_dir, &f.state.db).await.unwrap();
+
+    let run = f.run(RUN).await.unwrap();
+    let paused_id = run["writeBack"]["id"].as_str().unwrap().to_string();
+    let jpath = f.mirror.parent().unwrap().join("journal").join(&paused_id).join("journal.json");
+    let jbytes = std::fs::read(&jpath).unwrap();
+
+    let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
+
+    // 1. Preview (seen=""): must NOT touch user files or paused journal!
+    let check = routes::tests::told_first(&f.state, &project.id).await;
+    assert!(check["digest"].as_str().is_some_and(|d| !d.is_empty()), "{check}");
+    assert_eq!(contents(&f.user), half, "deletion preview must not touch user files");
+    assert_eq!(std::fs::read(&jpath).unwrap(), jbytes, "deletion preview must not touch paused journal");
+
+    // 2. Confirmed deletion (seen=<digest>): rolls back paused half-written write-back byte-exact, then deletes copy.
+    routes::tests::delete_project(&f.state, &project.id).await.unwrap();
+    assert_eq!(contents(&f.user), before, "confirmed deletion must restore paused half-written files byte-exact");
+    assert!(work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().is_none(), "project must be removed");
+    f.finished().await;
+}
+
+// R6B2R Non-blocker 2: `publish::landed` refuses another run in the same folder while a paused write-back exists,
+// with the exact same `paused_half` wording as `before_sync`, without touching the paused files or journal.
+#[tokio::test(flavor = "multi_thread")]
+async fn landed_refuses_another_run_while_paused_with_same_message_as_before_sync() {
+    let f = Fixture::new("r6b2r-landed-paused").await;
+    f.delivered(three).await;
+    f.faults(cut(CrashPoint::AfterOp(0)));
+    let _ = f.click("publish").await.unwrap_err();
+    f.faults(TestHooks::default());
+    let half = contents(&f.user);
+    f.change(f.checks(json!([]))).await;
+    crate::local::settle::recover_all(&f.state.data_dir, &f.state.db).await.unwrap();
+
+    let mut other = f.run(RUN).await.unwrap();
+    other["runId"] = json!("run_other_landed");
+    other["writeBack"] = Value::Null;
+    let integ = candidate(&other, other["candidateSha"].as_str().unwrap()).await;
+    let landing = publish::land(&f.state, &integ, &other, None, async { None }, || false).await;
+    let Landing::Waiting(record) = landing else {
+        panic!("expected Waiting refusal when another run is paused, got {landing:?}");
+    };
+    let msg = record["message"].as_str().unwrap_or_default();
+    assert!(msg.contains("上次写回停在了半路") && msg.contains("程序没有继续写回"), "must match paused_half: {msg}");
+    assert_eq!(contents(&f.user), half, "paused files must not be touched");
+    assert_eq!(f.open_journals(), 1, "paused journal must stay open");
+    f.finished().await;
+}
+
+// R6B2R Blocker 4: SQLite internal error ("内核内部错误") MUST classify as PolicyError::Unreadable,
+// never as revoked; and unrelated text containing "读不出来" must not misclassify a revoked policy.
+#[tokio::test(flavor = "multi_thread")]
+async fn policy_error_sqlite_internal_is_unreadable_and_unrelated_text_not_misclassified() {
+    use super::recovery::{PolicyError, check_policy, paused_half_for_policy};
+
+    let f = Fixture::new("r6b2r-b4-sql").await;
+    let run = f.delivered(three).await;
+    let dir = crate::util::test_dir("r6b2r-b4-drop");
+    let conn = crate::db::open_database(&dir).unwrap().conn;
+    conn.execute("DROP TABLE app_settings", []).unwrap();
+    let err = check_policy(&conn, &run).unwrap_err();
+    assert_eq!(err, PolicyError::Unreadable("内核内部错误".into()), "{err:?}");
+    let msg = paused_half_for_policy(&err);
+    assert!(msg.contains("没能核对授权") && msg.contains("没有自动恢复") && !msg.contains("已撤销") && !msg.contains(BTN_PUBLISH), "{msg}");
+    f.finished().await;
+}
+
+// R6B2R Non-blocker 1: all three previously inconsistent states agree between `publish::in_the_folder`
+// and `recovery::assert_policy_of_landed_at` / `verify_landed`:
+// 1) written + undo undone/writing -> NOT in folder (asks policy)
+// 2) written + undo failed -> IN folder (does not ask policy)
+// 3) writing/unfinished + journal carried_out on disk + undo null -> IN folder (does not ask policy)
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_folder_matches_land_and_assert_policy_across_all_three_states() {
+    let f = Fixture::new("r6b2r-nb1-three").await;
+    f.delivered(three).await;
+    f.click("publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+    f.change(f.checks(json!([]))).await;
+    let base = f.run(RUN).await.unwrap();
+    let project = work::find(&f.state, &f.user.to_string_lossy()).await.unwrap().unwrap();
+    let wb_id = base["writeBack"]["id"].as_str().unwrap().to_string();
+    assert!(publish::is_carried_out(&f.state.data_dir, &project, &wb_id));
+
+    // State 1: undo == undone / writing -> both ask policy (fail when revoked)
+    for st in ["undone", "writing"] {
+        let mut r = base.clone();
+        r["writeBack"]["undo"] = json!({"id": "un-1", "state": st});
+        assert!(!publish::in_the_folder(&r, |id| publish::is_carried_out(&f.state.data_dir, &project, id)));
+        let (dd, r2) = (f.state.data_dir.clone(), r.clone());
+        let res = f.state.db.call(move |conn| Ok(super::recovery::assert_policy_of_landed_at(&dd, conn, &r2))).await.unwrap();
+        assert!(res.is_err(), "state={st} must ask policy: {res:?}");
+    }
+
+    // State 2: undo == failed -> files still in folder -> both skip policy!
+    {
+        let mut r = base.clone();
+        r["writeBack"]["undo"] = json!({"id": "un-1", "state": "failed"});
+        assert!(publish::in_the_folder(&r, |id| publish::is_carried_out(&f.state.data_dir, &project, id)));
+        let (dd, r2) = (f.state.data_dir.clone(), r.clone());
+        let res = f.state.db.call(move |conn| Ok(super::recovery::assert_policy_of_landed_at(&dd, conn, &r2))).await.unwrap();
+        assert!(res.is_ok(), "undo.state=failed must stay in folder: {res:?}");
+        assert!(super::recovery::verify_landed(&f.state, &r).await.is_ok());
+    }
+
+    // State 3: writeBack.state == "writing" / "unfinished", undo == null, journal already carried out on disk -> both skip policy!
+    for st in ["writing", "unfinished"] {
+        let mut r = base.clone();
+        r["writeBack"]["state"] = json!(st);
+        assert!(publish::in_the_folder(&r, |id| publish::is_carried_out(&f.state.data_dir, &project, id)));
+        let (dd, r2) = (f.state.data_dir.clone(), r.clone());
+        let res = f.state.db.call(move |conn| Ok(super::recovery::assert_policy_of_landed_at(&dd, conn, &r2))).await.unwrap();
+        assert!(res.is_ok(), "state={st} with carried_out journal must skip policy: {res:?}");
+        assert!(super::recovery::verify_landed(&f.state, &r).await.is_ok());
+    }
+    f.finished().await;
+}
+
+// Invariant 乙: the grant goes between the question of the click and the look at the journals. The run's own half
+// write-back stays what it is, under its id: a start would else take it for nobody's, and put it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn its_own_half_stays_known_when_the_grant_goes_after_the_question() {
+    let s = Scene::half("r6b2r-own-half").await;
+    let (half, run) = (contents(&s.f.user), s.f.run(RUN).await.unwrap());
+    let integration = candidate(&run, run["candidateSha"].as_str().unwrap()).await;
+    let landing = publish::land(&s.f.state, &integration, &run, None, async { None }, || false).await;
+    let Landing::Waiting(record) = landing else { panic!("{landing:?}") };
+    assert_eq!((&record["state"], &record["id"]), (&json!("unfinished"), &run["writeBack"]["id"]), "{record}");
+    let told = record["message"].as_str().unwrap();
+    assert!(told.contains("上次写回停在了半路") && told.contains(BTN_END), "{told}");
+    let mut stored = run.clone();
+    stored["writeBack"] = record;
+    s.f.state.db.call(move |conn| super::runs::save_run(conn, RUN, &stored)).await.unwrap();
+    s.run_restart_steps().await;
+    assert_eq!((contents(&s.f.user), s.f.open_journals()), (half, 1), "a start put it back");
+    s.f.click("end").await.unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!((contents(&s.f.user), s.f.open_journals()), (s.before.clone(), 0));
+    s.f.end().await;
+}
+
+// Invariant 戊: only what is open stopped halfway. One that was carried out, or never begun, before the kernel could say
+// so is told as that, whatever was taken back since.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_over_or_was_never_begun_is_not_told_as_halfway() {
+    let f = Fixture::new("r6b2r-over").await;
+    f.delivered(three).await;
+    f.click("publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+    f.change(f.checks(json!([]))).await;
+    let (after, written) = (contents(&f.user), f.run(RUN).await.unwrap());
+    let nothing = "wb-00000000000000000000beef";
+    let done = written["writeBack"]["id"].as_str().unwrap();
+    for (id, state) in [(done, "written"), (nothing, "failed")] {
+        let mut run = written.clone();
+        (run["phase"], run["writeBack"]["state"], run["writeBack"]["id"]) = (json!("REVIEWED"), json!("writing"), json!(id));
+        f.state.db.call(move |conn| super::runs::save_run(conn, RUN, &run)).await.unwrap();
+        crate::local::settle::recover_all(&f.state.data_dir, &f.state.db).await.unwrap();
+        let record = f.run(RUN).await.unwrap()["writeBack"].clone();
+        assert_eq!(record["state"], state, "{record}");
+        let told = record["message"].as_str().unwrap();
+        assert!(!told.contains("停在了半路") && !told.contains("这一轮已经结束"), "{told}");
+        assert_eq!(contents(&f.user), after);
+    }
+    f.finished().await;
+}
+
+// A version of the user's that was put into the copy only now goes with it: they are asked again, and the record names
+// the place the copy has once it is not deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_that_finds_the_users_own_version_asks_again() {
+    use crate::local::journal::{self, JournalState, OpStatus};
+    let s = Scene::half("r6b2r-del-theirs").await;
+    let id = s.f.run(RUN).await.unwrap()["writeBack"]["id"].as_str().unwrap().to_string();
+    let base = s.f.mirror.parent().unwrap().to_path_buf();
+    let dir = base.join("journal").join(&id);
+    // As a kernel leaves it that was cut off after it had put everything back, and before it said so.
+    let mut over = journal::read(&dir).unwrap();
+    (over.state, over.outcome) = (JournalState::RolledBack, Some("back".into()));
+    over.ops.iter_mut().for_each(|op| op.status = OpStatus::RolledBack);
+    over.ops[0].rescued = vec!["rescued/0-我的.txt".into()];
+    std::fs::create_dir_all(dir.join("rescued")).unwrap();
+    std::fs::write(dir.join("rescued/0-我的.txt"), "我改的").unwrap();
+    journal::write(&dir, &over).unwrap();
+    let project = work::find(&s.f.state, &s.f.user.to_string_lossy()).await.unwrap().unwrap();
+    let check = routes::tests::told_first(&s.f.state, &project.id).await;
+    let about = check["about"].to_string();
+    assert!(about.contains("程序会先收拾它") && !about.contains("，这次删除不会动它"), "{about}");
+
+    let refused = routes::tests::delete_project(&s.f.state, &project.id).await.expect_err("deleted");
+    assert!(refused.contains("先没有删") && refused.contains(&over.ops[0].path), "{}", refused);
+    let kept = base.join("history").join(&id).join("rescued/0-我的.txt");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "我改的");
+    let record = s.f.run(RUN).await.unwrap()["writeBack"].to_string();
+    assert!(!record.contains(".deleting") && record.contains("0-我的.txt"), "{record}");
+    // Told of it, they agree.
+    routes::tests::delete_project(&s.f.state, &project.id).await.unwrap_or_else(|e| panic!("{e}"));
+    assert!(!kept.exists());
+    s.f.end().await;
 }

@@ -950,6 +950,32 @@ async fn a_run_that_is_stopped_as_well_is_told_as_stopped() {
         assert!(ended.told().contains("本轮已取消") && !ended.told().contains("撤掉"), "{}", ended.told());
         assert_ne!(ended.record["blockReason"], "CHECK_PERMISSION", "{}", ended.record);
     }
+
+    // Same for Git merge: abort alone (without clicking stop) while refused under candidate lock -> INTERRUPTED, not BLOCKED.
+    let mut g = Gate::new(BOSS).await;
+    let (abort, watched) = tokio::sync::watch::channel(false);
+    g.run.abort = watched;
+    let leave =
+        Leave {
+            workspace_key: g.run.workspace_key.clone(), checks: vec!["test".into()], reviewer: "接口主控".into(), ..Leave::default()
+        };
+    let (integration, stops, state, sha) = (g.run.integration.clone().unwrap(), g.run.stops.clone(), g.state.clone(), g.sha.clone());
+    let steps = integration.steps().await;
+    let meanwhile = async {
+        let begun = async {
+            while stops.phase() != (Phase::Landing { wanted: false }) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(HANG_GUARD, begun).await.expect("the merge never began");
+        change_in(&state, Box::new(revoke_checks)).await;
+        abort.send(true).unwrap();
+        drop(steps);
+    };
+    let ((phase, keep, told), ()) = tokio::join!(super::merge(&g.state, &mut g.run, &integration, &sha, &leave), meanwhile);
+    assert_eq!((phase, keep), ("INTERRUPTED", true), "{told}");
+    assert!(!g.run.cancelled, "abort alone must not set user-cancelled");
+    assert!(told.contains("本轮已取消"), "{told}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1305,3 +1331,6 @@ async fn the_reasons_that_were_there_come_first() {
     }));
     g.finish().await.assert_blocked("CHECK_PERMISSION", "主控验收后验证授权已变更，未合入。", 1);
 }
+
+#[path = "passed_then_blocked_tests.rs"]
+mod passed_then_blocked;

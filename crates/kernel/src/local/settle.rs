@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::held::WHY;
 use super::over::{self, SET_ASIDE, unknown_write, unsure_write};
 use super::publish::{
-    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, onto, paused_half,
+    AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, names, onto, paused_half,
     settle_journals_with, still, tell, text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
 };
 use super::registry::{self, LocalProject};
@@ -54,6 +54,21 @@ pub(super) struct Settled {
 }
 
 impl Settled {
+    /// Deterministic truthful message if any open journal of this project was left paused.
+    pub(super) fn paused_reason(&self) -> Option<String> {
+        let mut ids: Vec<&String> = self.paused.keys().collect();
+        ids.sort_unstable();
+        ids.first().map(|id| {
+            let (why, unreadable) = &self.paused[*id];
+            paused_half(why, *unreadable)
+        })
+    }
+
+    /// The same for the write-back `id` alone.
+    pub(super) fn paused(&self, id: &str) -> Option<String> {
+        self.paused.get(id).map(|(why, unreadable)| paused_half(why, *unreadable))
+    }
+
     /// Shows the clients what was said in the sessions.
     pub fn told(self, state: &Shared) -> HashMap<String, Fate> {
         for message in self.messages {
@@ -102,7 +117,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     let ending = if let By::Ending(id) = by { Some(id.to_string()) } else { None };
     let nothing_more = by == By::Deletion;
     let of = mirror.clone();
-    let (wanted, paused, told, undoing): (HashSet<String>, PausedMap, HashSet<String>, bool) = db
+    let (wanted, mut paused, told, undoing): (HashSet<String>, PausedMap, HashSet<String>, bool) = db
         .call(move |conn| {
             let runs = repo::list_managed_runs(conn, None)?;
             let runs: Vec<&Value> = runs.iter().filter(|run| is_of(run, &of)).collect();
@@ -137,11 +152,14 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
         })
         .await
         .map_err(|e| e.message)?;
-    let (p, still, hold_paused): (Place, HashSet<String>, HashSet<String>) =
-        (place.clone(), wanted.clone(), paused.keys().cloned().collect());
+    let (p, mut wanted_now, asked): (Place, HashSet<String>, HashSet<String>) = (place.clone(), wanted, paused.keys().cloned().collect());
     let settled = move || {
         p.close_what_was_told(&told)?;
-        let mut fates = settle_journals_with(&p, &still, &hold_paused)?;
+        // Only a journal that is open stops halfway. One that is over, or was never begun, is told as what it came to:
+        // nothing is written for it any more. What cannot be read may be open.
+        let (hold, over): (HashSet<String>, HashSet<String>) = asked.into_iter().partition(|id| p.is_open_or_unknown(id));
+        wanted_now.extend(over);
+        let mut fates = settle_journals_with(&p, &wanted_now, &hold)?;
         for (id, fate) in &mut fates {
             // It was sure before that was stored.
             if told.contains(id)
@@ -150,9 +168,10 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                 *fate = Fate::Forward(std::mem::take(theirs));
             }
         }
-        Ok::<_, String>(fates)
+        Ok::<_, String>((fates, wanted_now, hold))
     };
-    let fates = blocking(settled).await??;
+    let (fates, wanted, hold) = blocking(settled).await??;
+    paused.retain(|id, _| hold.contains(id));
     // The journal of an undo may be gone altogether: what is said of it is looked at all the same.
     if by != By::Start && fates.is_empty() && paused.is_empty() && !undoing {
         return Ok(Settled::default());
@@ -174,7 +193,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                     }
                     // Filed already, but the run was not told any more.
                     let fate = |id: &str| found.get(id).cloned().or_else(|| place.filed(id));
-                    let before = &run["writeBack"];
+                    let before = &place.found_at(run["writeBack"].clone());
                     // Without any journal, only what the files say of an undo is new.
                     let lost = || lost::known(&place, before, place.filed(text(&before["undo"], "id")));
                     if only_lost && !undo::is_unseen(&before["undo"]) && lost() != Some(Fate::Unreadable) {
@@ -220,8 +239,9 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                         continue;
                     }
                     let mut next = run;
-                    next["writeBack"] = record;
-                    all.push((next, if silent { String::new() } else { told }));
+                    next["writeBack"] = place.named_at(record);
+                    let told = if silent { json!("") } else { place.named_at(json!(told)) };
+                    all.push((next, told.as_str().unwrap_or_default().to_string()));
                 }
                 Ok(all)
             };
@@ -387,7 +407,7 @@ pub async fn recover_all(data_dir: &Path, db: &Db) -> Result<(), String> {
 pub(super) async fn before_sync(state: &Shared, project: &LocalProject) -> Result<(), String> {
     let Ok(place) = Place::new(&state.data_dir, project) else { return Ok(()) };
     let settled = settle(&place, &state.db, By::Sync).await?;
-    let paused_msg = settled.paused.values().next().map(|(why, unreadable)| paused_half(why, *unreadable));
+    let paused_msg = settled.paused_reason();
     let fates = settled.told(state);
     stuck(&fates).map_or(Ok(()), Err)?;
     if let Some(why) = paused_msg {
@@ -446,11 +466,21 @@ pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, 
     }
 }
 
-/// Before the user is told what goes with the internal copy: with it go the old contents of whatever is half written. What
-/// cannot be put right is told as part of that (`check`), but while it could be by waiting.
-pub(super) async fn before_deletion(state: &Shared, project: &LocalProject) -> ApiResult<()> {
-    let Ok(place) = Place::new(&state.data_dir, project) else { return Ok(()) };
+/// Before the internal copy is actually deleted (after user confirmation): with it go the old contents of
+/// whatever is half written. What cannot be put right blocks the deletion, and so does a version of the user's own that
+/// was put into the copy just now: they were not told of it when they agreed. `base`: where the copy is meanwhile.
+pub(super) async fn before_deletion_at(state: &Shared, project: &LocalProject, base: &Path) -> ApiResult<()> {
+    let Ok(place) = Place::at(base.to_path_buf(), project) else { return Ok(()) };
     let mut fates = settle(&place, &state.db, By::Deletion).await.map_err(ApiError::internal)?.told(state);
+    let mut theirs: Vec<&str> = fates.values().filter_map(Fate::theirs).flat_map(|t| &t.rescued).map(|(rel, _)| rel.as_str()).collect();
+    if !theirs.is_empty() {
+        theirs.sort_unstable();
+        let said = format!(
+            "先没有删。上一次写回或撤销停在了半路，刚才收拾的时候，你后来改过的文件要给它让位，程序把你的版本另存在了这个项目里：{}。现在删除会把它们一起删掉。请再看一遍删除前的说明，需要的先拷出来，再决定要不要删",
+            names(theirs)
+        );
+        return Err(ApiError::conflict(said, Some("LOCAL_PROJECT_IN_USE")));
+    }
     // Every file is as it is to stay, and the journal that is not sure goes with the copy.
     fates.retain(|_, fate| !matches!(fate, Fate::Unsure { .. }));
     match stuck(&fates).filter(|_| fates.values().any(|fate| matches!(fate, Fate::Stuck(_) | Fate::Broken(_)))) {

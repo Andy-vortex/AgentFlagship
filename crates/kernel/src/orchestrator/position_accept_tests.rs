@@ -257,21 +257,29 @@ async fn q2_merge_checked_refuses_when_check_errors_or_org_unreadable() {
     let summary = run["summary"].as_str().unwrap_or_default();
     assert!(summary.contains("读不出来") || summary.contains("没能核对"), "must tell the user org could not be read/verified: {summary}");
     assert!(!summary.contains("已撤销") && !summary.contains("不允许"), "must not misreport as revoked/disallowed: {summary}");
-    // What the user can do next in this outcome: passed run in BLOCKED does not enter recovery list,
-    // even after org is repaired (cannot click publish from recovery without re-running).
-    assert!(!recovery::visible(&e.state, &run), "BLOCKED passed run does not enter recovery: {run}");
+    // Invariant 己 (Blocker 2): passed run blocked before landing MUST enter recovery, offer ["end", "publish"],
+    // and after repairing org a single publish click merges the verified candidate without re-running workers.
+    let calls_before_publish = e.worker_calls().len();
+    assert!(recovery::visible(&e.state, &run), "BLOCKED passed run must enter recovery: {run}");
     let blocked_preview = e.preview(&run).await;
+    assert_eq!(blocked_preview["actions"], json!(["end", "publish"]), "must offer end and publish: {blocked_preview}");
+    let blocked_reason = blocked_preview["reason"].as_str().unwrap_or_default();
     assert!(
-        !has(&blocked_preview, "publish") && !has(&blocked_preview, "resume"),
-        "no publish/resume for BLOCKED passed run: {blocked_preview}"
+        blocked_reason.contains("读不出来") || blocked_reason.contains("没能核对"),
+        "recovery card must truthfully report unreadable org: {blocked_reason}"
     );
+    assert!(!blocked_reason.contains("已撤销"), "must not misreport as revoked: {blocked_reason}");
     e.sql(UNSPOIL).await;
-    assert!(!recovery::visible(&e.state, &run), "repairing org does not put BLOCKED passed run into recovery");
-    let repaired_blocked = e.preview(&run).await;
-    assert!(
-        !has(&repaired_blocked, "publish") && !has(&repaired_blocked, "resume"),
-        "still no publish/resume after org repair: {repaired_blocked}"
-    );
+    assert!(recovery::visible(&e.state, &run), "BLOCKED passed run stays visible after org repair");
+    let repaired = e.preview(&run).await;
+    assert_eq!(repaired["actions"], json!(["end", "publish"]), "repaired preview must offer end and publish: {repaired}");
+    let pub_req = json!({"action": "publish", "revision": repaired["revision"], "expectedSha": repaired["expectedSha"],
+        "idempotencyKey": "k-q2-part2-pub-after-repair"});
+    recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &pub_req).await.unwrap();
+    let published = e.run().await;
+    assert_eq!(published["phase"], "PUBLISHED", "{published}");
+    assert_eq!(git(&e.f.workspace, &["rev-parse", "HEAD"]), run["candidateSha"].as_str().unwrap(), "HEAD must advance to candidate");
+    assert_eq!(e.worker_calls().len(), calls_before_publish, "publishing after repair must not re-run any worker");
     e.f.shutdown_current().await;
 }
 

@@ -126,11 +126,26 @@ impl Writer {
         journal_root: &Path,
         wanted: impl Fn(&str) -> bool,
     ) -> Result<Vec<(String, Result<Recovered, WritebackError>)>, WritebackError> {
+        self.recover_each_unless(journal_root, wanted, |_| false)
+    }
+
+    /// [`Self::recover_each`], skipping every journal whose id satisfies `skip`: its `journal.json`
+    /// and the user's files are left completely untouched while all other journals are settled normally.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn recover_each_unless(
+        &self,
+        journal_root: &Path,
+        wanted: impl Fn(&str) -> bool,
+        skip: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(String, Result<Recovered, WritebackError>)>, WritebackError> {
         let items = journal::list_unfinished(journal_root).map_err(|e| io_err("list unfinished journals", e))?;
         let mut results = Vec::new();
 
         for (jdir, loaded) in items {
             let id = jdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if skip(&id) {
+                continue;
+            }
             match loaded {
                 Ok(journal) if !validate_journal_names(&journal) => results.push((id, Err(WritebackError::Journal(UNREADABLE.into())))),
                 Ok(mut journal) => {

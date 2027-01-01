@@ -115,6 +115,17 @@ fn blocked(run: &mut Run, reason: &'static str) {
     run.evidence.insert("publishIntent".into(), json!(""));
 }
 
+/// What the user can do with a result that passed its review and was then stopped on its way into the project.
+fn way_on(run: &Run) -> String {
+    let button = if is_local(run) { publish::BTN_PUBLISH } else { super::recovery::BTN_MERGE };
+    let when = match run.evidence.get("blockReason").and_then(Value::as_str) {
+        Some(super::still_allowed::TAKEN_BACK) => "授权恢复以后，",
+        Some(super::still_allowed::UNREADABLE) => "等能读出来以后，",
+        _ => "要用的话，",
+    };
+    format!("成果已经通过复核，还在，不用重新派工：{when}在恢复区点“{button}”就能用上；不要的话，在那里点“{}”。", publish::BTN_END)
+}
+
 /// Whether the user's stop came after the result had begun to land. (A kernel that shuts down aborts too.)
 fn stop_missed(state: &Shared, run: &Run) -> bool {
     run.aborted() && !state.orchestrator.shutting_down()
@@ -234,8 +245,11 @@ pub(super) fn unconfirmed(why: &str) -> String {
 }
 
 fn not_allowed(run: &mut Run, landing: stopping::Landing, refused: NotAllowed) -> (&'static str, bool, String) {
-    if landing.done(false) {
-        run.cancelled = true;
+    let cancelled = landing.done(false);
+    if cancelled || run.aborted() {
+        if cancelled {
+            run.cancelled = true;
+        }
         return ("INTERRUPTED", true, "本轮已取消，未合入。".into());
     }
     blocked(run, refused.reason);
@@ -407,7 +421,10 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     let integration = run.integration.clone().ok_or("候选工作树不存在")?;
     let id = run.run_id.clone();
     let stored = state.db.call(move |conn| super::runs::get_run(conn, &id)).await.map_err(|e| e.message)?;
-    forget_silence(&mut run.evidence, &stored.unwrap_or(Value::Null));
+    let stored = stored.unwrap_or(Value::Null);
+    forget_silence(&mut run.evidence, &stored);
+    // Only a plan the user approved has a way on in the recovery list (`recovery::blocked_after_review`).
+    let kept = run.allow_auto_publish && super::runs::truthy(&stored["planId"]);
     let base = integration.original_head.clone();
     let cwd = integration.execution_path.clone();
     // `prepareLock`: set only by the `prepare` recovery, for this one review.
@@ -611,6 +628,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         commands: set.clone(),
         claude: (run.supervisor_id == "claude").then(|| run.policy["cliReviewByWorkspace"][&run.workspace_key] == true),
         reviewer: reviewer_name.clone(),
+        kept,
     };
     if let Some(refused) = leave.to_check().grant_refused(state).await {
         run.evidence.insert("blockReason".into(), json!(refused.reason));
@@ -800,7 +818,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         result = "本轮已取消，未合入。".into();
     } else if reviewed && let Some(refused) = leave.grant_refused(state).await {
         run.evidence.insert("blockReason".into(), json!(refused.reason));
-        result = if refused.reason == "CHECK_PERMISSION" {
+        result = if refused.reason == "CHECK_PERMISSION" && !kept {
             "主控验收后验证授权已变更，未合入。".into()
         } else {
             format!("主控验收后又核对了一次授权，候选已保留，未合入。{}", refused.why)
@@ -859,6 +877,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     }
     if run.evidence.get("blockReason") == Some(&json!("MISSING_DEPENDENCY")) {
         result = "候选环境缺少已声明的依赖。保留交付，请准备独立依赖后重新验收，未合入。".into();
+    }
+    if reviewed && kept && phase == "BLOCKED" {
+        result.push_str(&format!("\n\n{}", way_on(run)));
     }
     if !verified.is_empty() {
         result.push_str(&format!("\n\n验证（同一候选提交）：{}。", verified.join("、")));

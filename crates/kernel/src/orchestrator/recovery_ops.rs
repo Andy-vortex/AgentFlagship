@@ -17,7 +17,9 @@ use super::git_run::{self, Base, Merge};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{TaskState, emit};
 use super::position_limits;
-use super::recovery::{agents, assert_approved, assert_policy, assert_policy_of_landed, inspect, stopped_removal, verify_landed, visible};
+use super::recovery::{
+    agents, assert_approved, assert_policy, assert_policy_of_landed_at, inspect, stopped_removal, verify_landed, visible,
+};
 use super::still_allowed::refused_click;
 use super::stopping::{self, Asked};
 use super::{runs, shown, take_back};
@@ -992,7 +994,7 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
                 || (current["settled"] == true && current["phase"] != "REVIEWED")
                 || current["revision"] != expected
                 || assert_approved(&tx, &current).is_err()
-                || assert_policy_of_landed(&tx, &current).is_err()
+                || assert_policy_of_landed_at(&st.data_dir, &tx, &current).is_err()
             {
                 return Ok(None);
             }

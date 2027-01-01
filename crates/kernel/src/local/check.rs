@@ -181,6 +181,9 @@ impl Check {
         }
         let last = format!("这可能是这些文件的最后一份：里面有 {} 个文件，存在 {}。", self.files, self.path.display());
         said.push(match &self.folder {
+            Some(Whereabouts::There) if self.found.iter().any(|one| one.kind == "halfway") => {
+                "你自己的文件夹还在原来的位置。上一次写回或撤销停在了半路：你确认删除以后，程序会先收拾它，写到一半的写回恢复成写回之前的内容，没做完的撤销接着做完；除此之外，这次删除不会动你的文件夹。".to_string()
+            }
             Some(Whereabouts::There) => "你自己的文件夹还在原来的位置，这次删除不会动它。".to_string(),
             Some(away) => format!("{}{last}", away.json()["message"].as_str().unwrap_or_default()),
             None => format!("程序已经不知道它当初是从哪个文件夹导入的，没法拿它和你的文件夹比。如果那个文件夹已经不在了，{last}"),

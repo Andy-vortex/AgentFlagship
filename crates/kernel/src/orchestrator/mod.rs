@@ -78,6 +78,8 @@ pub mod wrap_up;
 #[cfg(test)]
 mod abort_tests;
 #[cfg(test)]
+mod acc_r6b2_tests;
+#[cfg(test)]
 mod ask_again_tests;
 #[cfg(test)]
 mod git_held_tests;

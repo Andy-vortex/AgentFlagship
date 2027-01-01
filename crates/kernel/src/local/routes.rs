@@ -459,9 +459,8 @@ fn alone(state: &Shared, id: &str) -> ApiResult<FileLock> {
     taken.ok_or_else(jobs::in_use)
 }
 
-/// Looks through the copy of `row` and refuses unless this is what the user agreed to. Changes nothing, but that a
-/// write-back that stopped half way is put right first. The answer is the name the copy has: its own, unless it did not
-/// get that back from a deletion that was not carried out, or is what one that was stopped in the middle has left.
+/// Looks through the copy of `row` and refuses unless this is what the user agreed to. Read-only for the user's
+/// folder: any half-written write-back is only rolled back once the user confirms deletion (`delete`).
 async fn ask(state: &Shared, row: &LocalProject, seen: &str, watch: &Arc<Watch>) -> ApiResult<Name> {
     let _turn = work::claim(state, row, true).await?;
     drop(alone(state, &row.id)?);
@@ -482,7 +481,6 @@ async fn ask(state: &Shared, row: &LocalProject, seen: &str, watch: &Arc<Watch>)
         state.db.call(move |conn| Ok(registry::set_status(conn, &target, Status::Failed, &stored)?)).await?;
         return Err(ApiError::conflict(problem.message, Some(removal::FAILED)).with("details", error.to_string()));
     }
-    settle::before_deletion(state, row).await?;
     let check = check::look(&state.db, Place::of(&state.data_dir, &name), Some(row), watch).await.ok_or_else(stopped)?;
     if let Some(why) = check.blocked() {
         return Err(held(why));
@@ -505,8 +503,11 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
     let reading = alone(&state, &id)?;
     jobs::announce(&state, &snapshot);
     let problem = Problem::new(removal::FAILED, "程序里保存的那一份没有删干净，请再删一次");
-    // Said before the first file goes: stopped half way, the project tells it after the next start as well.
+    // Said before the first file goes: settle half-written write-backs only now that the user confirmed deletion,
+    // then mark the project so a half-finished removal is told after the next start as well.
     let begins = async || {
+        let going = name.as_going().path(&state.data_dir);
+        settle::before_deletion_at(&state, &row, &going).await.map_err(|e| Why::new(e.message, ""))?;
         let (target, stored) = (id.clone(), problem.stored());
         let told = state.db.call(move |conn| Ok(registry::set_status(conn, &target, Status::Failed, &stored)?)).await;
         told.map(|_| ()).map_err(|e| Why::new("没法在项目上记下要删它", e.message))
