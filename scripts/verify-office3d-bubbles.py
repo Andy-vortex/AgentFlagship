@@ -9,7 +9,8 @@ Verifies 3D office speech bubbles and mood chips (WU7-R):
   document.elementFromPoint click-through on covered tags; screenshot at light 1440.
 - Page B: non-held bubble appears with hello mood icon and disappears within 8 s (no fixed sleep).
 - Page C: lunch window (12:30) shows 0 bubbles on open and 3 Moon+Zz lunch chips pinned to the top-right corner
-  of each resting member's own name tag; screenshots at light 1440 and dark 1440.
+  of each resting member's own name tag, or right beside it when the corner would lie on a neighbour's name tag;
+  screenshots at light 1440 and dark 1440.
 
 Usage: python3 scripts/verify-office3d-bubbles.py OUT
 """
@@ -351,6 +352,19 @@ def verify_lunch_chips(page):
                 [...document.querySelectorAll('[data-testid="desk-tag"]:not([data-hidden])')]
                     .map(el => [el.getAttribute('data-member'), boxOf(el)])
             );
+            // The lines of words of every tag: name and status.
+            const words = [...document.querySelectorAll('[data-testid="desk-tag"]:not([data-hidden])')].flatMap(el => {
+                const lines = [];
+                const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                while (walk.nextNode()) {
+                    const range = document.createRange();
+                    range.selectNodeContents(walk.currentNode);
+                    for (const r of range.getClientRects()) {
+                        if (r.width > 0.5 && r.height > 0.5) lines.push({ member: el.getAttribute('data-member'), text: walk.currentNode.data, x: r.left, y: r.top, width: r.width, height: r.height });
+                    }
+                }
+                return lines;
+            });
             const chips = [...document.querySelectorAll(sel)].map(el => ({
                 member: el.getAttribute('data-member'),
                 text: (el.textContent || '').trim(),
@@ -365,6 +379,8 @@ def verify_lunch_chips(page):
                 view: viewEl ? boxOf(viewEl) : null,
                 toolbar: toolbarEl ? boxOf(toolbarEl) : null,
                 chips,
+                tags: [...tags].map(([member, rect]) => ({ member, rect })),
+                words,
             };
         }""" % STANDS,
         arg=sel,
@@ -389,7 +405,20 @@ def verify_lunch_chips(page):
         assert r['y'] + r['height'] <= view['y'] + view['height'] + 1
         if toolbar and toolbar['height'] > 0:
             assert not intersects(r, toolbar), f'lunch chip overlaps toolbar: {chip}'
-        # Pinned to the top-right corner of its own tag (~6px overlap).
+        # Pinned to the top-right corner of its own tag (~6px overlap), unless a neighbour's tag is there.
+        corner = {'x': own['x'] + own['width'] + 6 - r['width'], 'y': own['y'] + 6 - r['height'], 'width': r['width'], 'height': r['height']}
+        neighbours = [t for t in data['tags'] if t['member'] != chip['member']]
+        in_the_way = [t for t in neighbours if intersects(corner, t['rect'])]
+        for t in neighbours:
+            assert not intersects(r, t['rect']), f'lunch chip on the tag of {t["member"]}: {chip} {t}'
+        if in_the_way:
+            for line in data['words']:
+                assert not intersects(r, line), f'lunch chip on the words {line["text"]!r} of {line["member"]}: {chip} {line}'
+            # It moved, and only for that: still right at its own tag (a gap of 2px, rounded).
+            near = {'x': own['x'] - 4, 'y': own['y'] - 4, 'width': own['width'] + 8, 'height': own['height'] + 8}
+            assert intersects(r, near), f'lunch chip away from its own tag: {chip}'
+            print(f'  {chip["member"]}: beside its corner, where the tag of {", ".join(t["member"] for t in in_the_way)} is', flush=True)
+            continue
         assert intersects(r, own), f'lunch chip must sit on own tag corner: {chip}'
         assert abs((r['x'] + r['width']) - (own['x'] + own['width'] + 6)) <= 4, f'lunch chip x misaligned: {chip}'
         assert abs((r['y'] + r['height']) - (own['y'] + 6)) <= 4, f'lunch chip y misaligned: {chip}'
@@ -418,7 +447,7 @@ def run_page_c(browser, url, tmp):
         print(f'SHOT lunch-dark-1440.png: requested=0 bubbles, 3 lunch chips ({", ".join(c["member"] for c in chips_dark)})', flush=True)
 
         assert not errors, f'Page C pageerrors: {errors}'
-        print('PASS C: lunch window shows 0 bubbles on open and 3 corner-pinned Moon+Zz lunch chips (light + dark)', flush=True)
+        print('PASS C: lunch window shows 0 bubbles on open and 3 Moon+Zz lunch chips, each on its corner or beside it for a neighbour (light + dark)', flush=True)
     finally:
         page.close()
 
