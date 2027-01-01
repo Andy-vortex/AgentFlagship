@@ -252,8 +252,22 @@ pub fn record(
     elapsed_ms: f64,
     output_bytes: usize,
 ) -> ApiResult<()> {
+    record_receipt(conn, workspace, session_id, plugin_id, status, elapsed_ms, output_bytes).map(|_| ())
+}
+
+/// Same as [`record`], returning the generated receipt id directly after the transaction commits.
+pub fn record_receipt(
+    conn: &mut Connection,
+    workspace: &str,
+    session_id: &str,
+    plugin_id: &str,
+    status: &str,
+    elapsed_ms: f64,
+    output_bytes: usize,
+) -> ApiResult<String> {
     let elapsed = elapsed_ms.round().max(0.0);
-    let row = json!({"id": util::uuid_prefix(36), "sessionId": session_id, "pluginId": plugin_id, "at": util::now_ms(),
+    let id = util::uuid_prefix(36);
+    let row = json!({"id": id, "sessionId": session_id, "pluginId": plugin_id, "at": util::now_ms(),
         "status": status, "elapsedMs": super::routing::js_number(elapsed), "outputBytes": output_bytes});
     mutate(conn, workspace, |state| {
         if !state.is_object() {
@@ -282,7 +296,8 @@ pub fn record(
         receipts.extend(state["receipts"].as_array().cloned().unwrap_or_default());
         receipts.truncate(100);
         state["receipts"] = Value::Array(receipts);
-    })
+    })?;
+    Ok(id)
 }
 
 /// What an MCP tool call names, for the `invoke` checks.

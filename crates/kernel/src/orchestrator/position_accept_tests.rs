@@ -177,6 +177,11 @@ impl Env {
             .filter(|v| v["event"] == "argv" && v["role"] == "worker")
             .collect()
     }
+
+    fn has_stub_event(&self, event: &str, role: &str) -> bool {
+        let Ok(text) = std::fs::read_to_string(self.f.root.join("stub-calls.log")) else { return false };
+        text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|v| v["event"] == event && v["role"] == role)
+    }
 }
 
 pub(super) fn row<'a>(preview: &'a Value, task: &str) -> &'a Value {
@@ -608,12 +613,12 @@ async fn p1c_cancelled_after_position_refusal() {
          "targetFiles": ["b1.txt"], "writeScope": ["b1.txt"], "acceptanceCriteria": ["有文件"], "dependsOn": []},
     ]);
     e.add_plan(tasks).await;
-    // b1 sleeps slightly longer so we can abort the run right after a1 is refused.
+    // Park b1 in hang so it stays running until we cancel the run after a1 is refused.
     let script = json!({
         "review": {"verdict": "PASS"},
         "workers": [
             {"match": "[执行单] a1 ", "exit": 0, "lines": ["done"], "lineDelayMs": 1, "write": {"a1.txt": "a1\n"}},
-            {"match": "[执行单] b1 ", "exit": 0, "lines": ["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"], "lineDelayMs": 400, "write": {"b1.txt": "b1\n"}}
+            {"match": "[执行单] b1 ", "exit": 0, "lines": ["working"], "lineDelayMs": 1, "write": {"b1.txt": "b1\n"}, "hang": true}
         ]
     });
     std::fs::write(e.f.root.join("script.json"), script.to_string()).unwrap();
@@ -624,15 +629,20 @@ async fn p1c_cancelled_after_position_refusal() {
     )
     .await;
     e.approve_plan().await;
-    // Wait until a1's positionRefused is recorded, then cancel the run.
+    // Wait until a1's positionRefused is recorded and b1 is parked in hang, then cancel the run.
     let began = Instant::now();
     loop {
         let run = e.run().await;
-        if position_limits::has_refused(&run) {
-            let _ = super::control::stop_session(&e.state, &e.f.session_id).await;
+        if position_limits::has_refused(&run)
+            && e.has_stub_event("hang", "worker")
+            && run["taskThreads"]["b1"]
+                .as_str()
+                .is_some_and(|tid| !tid.is_empty() && e.state.orchestrator.registry().runtime(tid).is_some())
+        {
+            super::control::stop_session(&e.state, &e.f.session_id).await.unwrap();
             break;
         }
-        assert!(began.elapsed() < LIMIT, "a1 never got refused: {run}");
+        assert!(began.elapsed() < LIMIT, "a1 never got refused while b1 parked: {run}");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let run = e.wait_phase(&["INTERRUPTED", "BLOCKED", "ENDED"]).await;
@@ -718,11 +728,12 @@ async fn p1e_task_ended_and_position_refusal() {
          "targetFiles": ["b1.txt"], "writeScope": ["b1.txt"], "acceptanceCriteria": ["有文件"], "dependsOn": []},
     ]);
     e.add_plan(tasks).await;
+    // Park b1 in hang so it stays running until we abort ONLY b1 after a1 is refused.
     let script = json!({
         "review": {"verdict": "PASS"},
         "workers": [
             {"match": "[执行单] a1 ", "exit": 0, "lines": ["done"], "lineDelayMs": 1, "write": {"a1.txt": "a1\n"}},
-            {"match": "[执行单] b1 ", "exit": 0, "lines": ["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"], "lineDelayMs": 400, "write": {"b1.txt": "b1\n"}}
+            {"match": "[执行单] b1 ", "exit": 0, "lines": ["working"], "lineDelayMs": 1, "write": {"b1.txt": "b1\n"}, "hang": true}
         ]
     });
     std::fs::write(e.f.root.join("script.json"), script.to_string()).unwrap();
@@ -733,17 +744,19 @@ async fn p1e_task_ended_and_position_refusal() {
     )
     .await;
     e.approve_plan().await;
-    // Wait until a1 is refused and b1 has a thread, then abort ONLY b1.
+    // Wait until a1 is refused and b1 is parked in hang, then abort ONLY b1.
     let began = Instant::now();
     loop {
         let run = e.run().await;
         if position_limits::has_refused(&run)
-            && let Some(b1_tid) = run["taskThreads"]["b1"].as_str().filter(|s| !s.is_empty())
+            && e.has_stub_event("hang", "worker")
+            && let Some(b1_tid) =
+                run["taskThreads"]["b1"].as_str().filter(|tid| !tid.is_empty() && e.state.orchestrator.registry().runtime(tid).is_some())
         {
-            let _ = super::control::intervene(&e.state, b1_tid, "abort", None).await;
+            super::control::intervene(&e.state, b1_tid, "abort", None).await.unwrap();
             break;
         }
-        assert!(began.elapsed() < LIMIT, "did not reach refused+b1: {run}");
+        assert!(began.elapsed() < LIMIT, "did not reach refused+b1 parked: {run}");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let run = e.wait_phase(&["INTERRUPTED", "BLOCKED"]).await;

@@ -1,4 +1,4 @@
-// The Rust tests of agentflagship-kernel in shards. CI runs them on windows-2025 as one
+// The Rust tests of agentflagship-kernel in shards. CI runs them on ubuntu-24.04 and windows-2025 as one
 // rust-kernel job per shard, because in one job they no longer fit its 30-minute limit, and on macOS as one
 // step per shard of the job macos; there core-runs, core-git and local-undo are one step.
 //
@@ -55,6 +55,8 @@ const ORCHESTRATOR_CORE = [
  * with what is core-git now. On top of that a job takes 5 to 7 minutes to set up and compile, and core
  * another 5 for the rest of its compiling, clippy, fatal_exit and contain. Our own Mac with 12 cores
  * (dc800dc3): local 169, local-crash 651, local-states 253, local-runs 84, and 77 for the three cores.
+ * ubuntu-24.04 on a slow machine (91b88174, in one job, so by the times of the tests): core 162, local 105,
+ * local-crash 36, local-states 195, local-runs 158, core-runs 339, core-git 128, local-undo 142.
  */
 export const SHARDS = [
   {

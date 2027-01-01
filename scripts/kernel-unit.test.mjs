@@ -134,13 +134,14 @@ test('a test list that is cut short, empty or no list is refused', () => {
   assert.throws(() => parseTestList('0 tests, 0 benchmarks\n'), /no tests/);
 });
 
-test('the job matrix in ci.yml runs every shard on Windows and splits no other system', () => {
+// macOS runs them all in the job macos, see ci-macos.test.mjs.
+const SYSTEMS = { 'ubuntu-24.04': 'Linux', 'windows-2025': 'Windows' };
+
+test('the job matrix in ci.yml runs every shard on Linux and on Windows, by the same list of names', () => {
   const rows = matrixRows(workflow);
   assert.deepEqual(matrixProblems(rows), []);
-  assert.deepEqual(rows.filter(r => r.os === 'windows-2025').map(r => r.shard), SHARDS.map(s => s.name));
-  assert.equal(rows.length, SHARDS.length + 1);
-  // Linux; macOS runs them all in the job macos, see ci-macos.test.mjs.
-  assert.deepEqual(rows.filter(r => r.shard === undefined).map(r => r.os), ['ubuntu-24.04']);
+  // Row for row: no system has one job for everything, none is missing, and there is no third one.
+  assert.deepEqual(rows, Object.keys(SYSTEMS).flatMap(os => SHARDS.map(s => ({ os, shard: s.name }))));
 });
 
 test('a job matrix that misses, repeats or misspells a shard is refused', () => {
@@ -282,8 +283,45 @@ test('the steps of rust-kernel run once for each system: unsplit, or in the core
   ]) assert.equal(conditionOf(command), "${{ !matrix.shard || matrix.shard == 'core' }}", command);
   assert.equal(conditionOf('cargo test --locked -p agentflagship-kernel'), '${{ !matrix.shard }}');
   assert.equal(conditionOf('node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}'), '${{ matrix.shard }}');
-  assert.equal(conditionOf('node scripts/kernel-unit.mjs --check'), "runner.os == 'Linux'");
+  assert.equal(conditionOf('node scripts/kernel-unit.mjs --check'), "runner.os == 'Linux' && (!matrix.shard || matrix.shard == 'core')");
   assert.doesNotMatch(unsampled(job), /continue-on-error/);
+});
+
+/** The shards in which each step of rust-kernel runs on a system, by the matrix and the conditions of ci.yml. */
+function whereStepsRun(text, system) {
+  const rows = matrixRows(text).filter(r => r.os === system);
+  // In a job where everything went well, on a branch that writes the build cache and had none.
+  const names = shard => ({
+    runner: { os: SYSTEMS[system] }, matrix: { shard }, github: { ref: 'refs/heads/integration/next' },
+    steps: { cache: { outputs: { 'cache-hit': '' } }, 'clippy-fault': { outcome: shard && shard !== 'core' ? 'skipped' : 'success' } },
+    always: () => true, cancelled: () => false, contains: (list, item) => list.includes(item), fromJSON: JSON.parse,
+  });
+  const all = rustKernelJob(text).split(/^ {4}steps:\n/m)[1].replace(/^ *#.*\n/gm, '').split(/^ {6}- /m).slice(1);
+  return all.map(step => {
+    const condition = /^(?: {8})?if: (.+)$/m.exec(step)?.[1].replace(/^\$\{\{ (.+) \}\}$/, '$1').replace(/\.(cache-hit|clippy-fault)\b/g, "['$1']") ?? 'true';
+    const on = rows.filter(r => { const n = names(r.shard); return new Function(...Object.keys(n), `return (${condition});`)(...Object.values(n)); }).map(r => r.shard);
+    const title = /^ *(?:name|uses): ([^@\n]+)/m.exec(step)?.[1] ?? /^ *run: (.+)$/m.exec(step)[1];
+    return [title, on.length === rows.length ? 'every' : on.join(' ')];
+  });
+}
+
+test('split into shards, Linux loses no step: each one runs in every shard or in core, and only the whole test run is replaced', () => {
+  const core = 'core', every = 'every', none = '';
+  const expected = (linux, windows) => [
+    ['Keep LF line endings in Git', windows], ['actions/checkout', every], ['pnpm/action-setup', every], ['actions/setup-node', every],
+    ['Install locked dependencies', every], ['Install the pinned Rust toolchain', every], ['actions/cache/restore', every],
+    ['Put temporary folders on the work disk', windows], ['Start to sample the machine', windows],
+    ['cargo fmt --all --check', core], ['Build the tests', core], ['cargo clippy --locked --all-targets -- -D warnings', core],
+    ['cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings', core],
+    ['Check that every kernel test is in exactly one shard', linux && core],
+    // One of these two: the whole run is the sum of the shards, which --check and every --shard make sure of.
+    ['cargo test --locked -p agentflagship-kernel', none], ['node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}', every],
+    ['cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit', core], ['cargo test --locked -p contain', core],
+    ['The tests that need the system disk', windows && core], ['Print the samples of the machine', windows],
+    ['Leave our own crates out of the build cache', core], ['Save the build cache', core],
+  ];
+  assert.deepEqual(whereStepsRun(workflow, 'ubuntu-24.04'), expected(every, none));
+  assert.deepEqual(whereStepsRun(workflow, 'windows-2025'), expected(none, every));
 });
 
 test('the command: exit 0 on a good list, exit 1 on a bad one and on bad arguments', t => {

@@ -41,6 +41,11 @@ const LOWEST_RANK: i64 = model::RANK.1;
 /// test its own call; the built kernel does not.
 const APPLIED: bool = routes::ENFORCEABLE || cfg!(test);
 
+/// Whether positions can be enforced in this build without touching the database.
+pub fn is_applied() -> bool {
+    APPLIED
+}
+
 /// The part of an enforced organization that decides something; also the form a run record keeps.
 /// Names, ranks and permissions only: no duties, no pay, no departments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,6 +465,11 @@ impl Way {
             Way::Advice => Some("advice"),
             Way::Unknown => None,
         }
+    }
+
+    /// Given straight to a member, by the user's own `@` or by MCP `dispatch_worker`: no plan card comes before it.
+    pub fn is_direct(self) -> bool {
+        matches!(self, Way::Mention | Way::Mcp)
     }
 
     fn read(saved: &Value) -> Way {
