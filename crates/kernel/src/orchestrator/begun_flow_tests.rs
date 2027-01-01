@@ -54,15 +54,24 @@ pub(super) async fn waits_again(w: &mut World, round: usize, scene: &str) {
     let card = plan(w, round).await;
     assert_eq!((&card["status"], w.judge()), (&json!("PENDING"), 0), "{scene}: {card}");
     assert!(card["notBegun"]["why"].as_str().is_some_and(|why| !why.is_empty()), "{scene}: {card}");
+    nothing_is_left(w, round, "AWAITING_PLAN_APPROVAL", scene).await;
+}
+
+/// Nobody works (`status` is that of the session), nothing of a run is anywhere, and none starts by itself.
+async fn nothing_is_left(w: &mut World, round: usize, status: &str, scene: &str) {
     assert_eq!(listed(w, round).await, None, "{scene}");
     assert!(w.registry().run(&format!("run_p{round}")).is_none(), "{scene}");
-    let sid = w.f.session_id.clone();
-    let session = w.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
-    assert_eq!(session["planStatus"], "AWAITING_PLAN_APPROVAL", "{scene}: nobody works");
+    assert_eq!(session_status(w).await, status, "{scene}: nobody works");
     // Nothing looks at it again by itself.
     super::super::dispatch::schedule(&w.state);
     w.settled().await;
     assert_eq!(w.judge(), 0, "{scene}: started without a click");
+}
+
+async fn session_status(w: &World) -> String {
+    let sid = w.f.session_id.clone();
+    let session = w.state.db.call(move |conn| repo::get_session(conn, &sid)).await.unwrap().unwrap();
+    session["planStatus"].as_str().unwrap().to_string()
 }
 
 /// Several clicks at once start it, one time.
@@ -86,7 +95,8 @@ async fn world() -> World {
 }
 
 // The rule itself: whatever command of Git fails between the click and the first member, either somebody is started
-// or the card waits again; and then one more yes starts it.
+// or the card waits again; and then one more yes starts it. Every round is that of a kernel that was just started, so
+// the first command is always the question which Git this is, whatever the tests beside this one asked before.
 #[tokio::test(flavor = "multi_thread")]
 async fn whichever_command_of_git_fails_a_yes_is_used_up_only_by_a_start() {
     let mut w = world().await;
@@ -94,12 +104,26 @@ async fn whichever_command_of_git_fails_a_yes_is_used_up_only_by_a_start() {
     for n in 1.. {
         w.card(n).await;
         w.script(n, 0, "PASS");
+        let before = session_status(&w).await;
+        crate::git_version::pretend::just_started(&w.state.data_dir);
         let (here, asked) = (in_dir(&w.f.root, &[]), AtomicUsize::new(0));
-        let failing = pretend(End::TimedOut, move |spec: &Spec| here(spec) && asked.fetch_add(1, Ordering::SeqCst) + 1 == n);
+        let (version, first) = (in_dir(&w.state.data_dir, &["--version"]), Arc::new(AtomicUsize::new(0)));
+        let seen = first.clone();
+        let failing = pretend(End::TimedOut, move |spec: &Spec| {
+            here(spec) && {
+                let now = asked.fetch_add(1, Ordering::SeqCst) + 1;
+                if now == 1 && version(spec) {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+                now == n
+            }
+        });
         let told = click(&mut w, n).await;
         let hit = failing.hits() > 0;
         drop(failing);
         let scene = format!("command {n}: {told:?}");
+        assert_eq!(first.load(Ordering::SeqCst), 1, "{scene}: the version was not asked first");
+        assert!(n > 1 || told.is_err(), "{scene}: went on without knowing which Git this is");
         match told {
             Ok(()) => {
                 w.started().await;
@@ -109,9 +133,16 @@ async fn whichever_command_of_git_fails_a_yes_is_used_up_only_by_a_start() {
             }
             Err(told) => {
                 assert!(hit, "{scene}");
-                assert!(told.contains("没有开始") || told.contains("没有派工") || told.contains("请重试"), "{scene}");
+                if n == 1 {
+                    assert!(told.starts_with("没有问到这台电脑上 Git 的版本（8 秒内没有回答）") && told.contains("请稍后再试"), "{scene}");
+                    assert!(w.run(n).await.is_null(), "{scene}: a run was stored before the version was known");
+                } else {
+                    assert!(told.contains("没有开始") || told.contains("没有派工") || told.contains("请重试"), "{scene}");
+                }
                 if w.run(n).await.is_null() {
-                    assert_eq!((&plan(&w, n).await["status"], w.judge()), (&json!("PENDING"), 0), "{scene}");
+                    let card = plan(&w, n).await;
+                    assert_eq!((&card["status"], &card["notBegun"], w.judge()), (&json!("PENDING"), &Value::Null, 0), "{scene}");
+                    nothing_is_left(&mut w, n, &before, &scene).await;
                 } else {
                     waits_again(&mut w, n, &scene).await;
                     back += 1;
