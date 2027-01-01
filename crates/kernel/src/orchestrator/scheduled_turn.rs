@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::intent::is_revision_note;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::server::Shared;
 use crate::{logging, repo};
 
@@ -95,6 +95,20 @@ impl Drop for Planning {
             }
         });
     }
+}
+
+/// The session, when its supervisor may send somebody to work without a plan the user has approved; otherwise why not.
+/// To be asked again after every wait and where the run is registered: the user may have changed their mind meanwhile.
+pub fn may_go_unasked(conn: &Connection, session_id: &str) -> ApiResult<Value> {
+    let Some(session) = repo::get_session(conn, session_id)? else { return Err(ApiError::not_found("会话不存在", None)) };
+    if session["requirePlanApproval"] != false {
+        return Err(ApiError::conflict("当前会话要求先提出方案并由用户确认", None));
+    }
+    // The session's setting says nothing about a turn the user did not begin in person.
+    if waits_for_user(conn, session_id)? {
+        return Err(ApiError::conflict(NEEDS_APPROVAL_TEXT, Some(NEEDS_APPROVAL)));
+    }
+    Ok(session)
 }
 
 /// Whether the session is in a scheduled turn whose plan the user has not approved: then nobody may

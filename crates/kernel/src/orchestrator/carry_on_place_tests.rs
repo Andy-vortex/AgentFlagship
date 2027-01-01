@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::super::ask_again_tests::{limits_off, narrowed};
 use super::super::recovery_matrix_tests::{Fixture, Point, RUN_ID, git};
 use super::super::wrap_up::{At, Pause};
 use super::super::{control, recovery_ops, store};
@@ -596,6 +597,38 @@ async fn gone_before_anybody_was_asked_it_is_as_if_nobody_had_clicked() {
         assert_eq!(std::fs::read_to_string(f.workspace.join("api.txt")).unwrap(), NEW, "{at:?}");
         f.shutdown_current().await;
     }
+}
+
+/// The candidate of the go is made before the run is registered, and it is there that the supervisor is asked about. Refused,
+/// the run is what it was, and the candidate that was made for it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_go_the_supervisor_could_not_review_leaves_no_candidate_and_what_waits_as_it_was() {
+    let (mut f, state, before) = waiting("PASS", "REVIEWED").await;
+    let seen = f.preview(&state).await;
+    rules(&f, json!({"write": {"api.txt": NEW}}), json!({}));
+    let (was, trees) = (branches(&f), git(&f.workspace, &["worktree", "list", "--porcelain"]));
+    super::super::mention::test_hook::arm(&format!("dispatch_registers:{}", f.session_id), |state: Shared| async move {
+        let change = state.db.call(|conn| {
+            narrowed(conn);
+            Ok(())
+        });
+        change.await.unwrap();
+    });
+    let refused = click(&f, &state, &seen, "resume").await.unwrap_err().message;
+    assert!(refused.contains("没有派工：这一轮做完要由主控复核"), "{refused}");
+    assert_eq!((branches(&f), git(&f.workspace, &["worktree", "list", "--porcelain"])), (was, trees));
+    let mend = state.db.call(|conn| {
+        limits_off(conn);
+        Ok(())
+    });
+    mend.await.unwrap();
+    let (run, seen) = is_back(&f, &state, &before, 2).await;
+    assert!(!s(&run, "summary").contains("。。"), "{}", run["summary"]);
+    assert_eq!((started(&f, "api"), started(&f, "docs")), (0, 1));
+    click(&f, &state, &seen, "resume").await.unwrap();
+    ended(&f, "REVIEWED").await;
+    assert_eq!((started(&f, "api"), started(&f, "docs")), (1, 2));
+    f.shutdown_current().await;
 }
 
 /// A click that is refused where it is stored leaves no trace: the same request, sent again, is not taken for done.

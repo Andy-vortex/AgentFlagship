@@ -16,6 +16,7 @@ use super::graph::{self, GraphOptions};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{Run, RunCtl, RunRef, TaskState, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread};
 use super::planner::find_agent;
+use super::scheduled_turn::may_go_unasked;
 use super::{position_limits, recovery, runs, stopping, take_back, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
@@ -50,6 +51,9 @@ pub struct DispatchOptions {
     /// How the tasks came to their members, for a run nobody approved (a direct mention, the MCP tool),
     /// which has no record yet. With a record it is ignored: what the record says stands.
     pub way: Option<Way>,
+    /// Nobody was asked: the supervisor sends somebody by the MCP tool. Whether that is allowed is asked again once this
+    /// has waited, and where the run is registered (`scheduled_turn::may_go_unasked`).
+    pub unasked: bool,
     /// The turn of whoever decided that this run starts (`take_back::alone`). Without one it is taken here.
     pub turn: Option<take_back::Turn>,
     /// Who is waiting for the outcome if a stop overtakes this dispatch before registration.
@@ -244,7 +248,7 @@ pub async fn dispatch_direct(
         None => None,
     };
     // The click to go on was claimed before this waited, for the folder and then for whoever reads the copy: what it
-    // rests on has to be so now. Positions are asked again at the start of each member.
+    // rests on has to be so now. Positions are asked where the run is registered, and at the start of each member.
     if held.is_some() && opts.recovery.is_some() && !snapshot.is_null() {
         let rid = opts.run_id.clone();
         let stands = state.db.call(move |conn| {
@@ -301,14 +305,21 @@ pub async fn dispatch_direct(
         let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
         let ways: Vec<(String, Way)> = opts.way.map(|way| ids.map(|id| (id, way)).collect()).unwrap_or_default();
         let (st, sup, tasks, locks) = (state.clone(), supervisor.clone(), sorted.clone(), opts.locked.clone());
+        let unasked = opts.unasked.then(|| session_id.to_string());
         let begin = move |conn: &mut Connection| {
+            match unasked.map(|session| may_go_unasked(conn, &session)) {
+                Some(Err(failed)) if failed.code == Some("INTERNAL_ERROR") => return Err(failed),
+                Some(Err(refused)) => return Ok(Err(refused)),
+                _ => {}
+            }
             let positions = Positions::now(conn, &ways);
             let routes = Crew::read(&st, conn, &sup, None, asked, positions)?.routes(&tasks, &locks);
-            supervise::start_facts(&st, conn, &ways, Needed { supervisor: &sup, locked: &locks, tasks: &tasks, routes })
+            supervise::start_facts(&st, conn, &ways, Needed { supervisor: &sup, locked: &locks, tasks: &tasks, routes }).map(Ok)
         };
-        let (facts, routes) = state.db.call(begin).await.map_err(|e| {
+        let begun = state.db.call(begin).await.map_err(|e| {
             if supervise::is_refusal(&e) { DispatchError::Refused(e) } else { DispatchError::Other(e.told_of("读取派工设置")) }
         })?;
+        let (facts, routes) = begun.map_err(DispatchError::Refused)?;
         evidence.extend(facts);
         routes
     } else {
@@ -365,7 +376,9 @@ pub async fn dispatch_direct(
     let direct = opts.way.filter(|way| snapshot.is_null() && way.is_direct());
     // A run with a record was asked about when that was written. The organization may have changed since, and nobody was
     // started yet: it is asked again in the transaction that registers the run, for a resumed one too.
-    if effective::is_applied() && (direct.is_some() || !snapshot.is_null()) {
+    // So is whether anybody had to be asked, whatever the organization says.
+    let unasked = (opts.unasked && snapshot.is_null()).then(|| session_id.to_string());
+    if unasked.is_some() || effective::is_applied() && (direct.is_some() || !snapshot.is_null()) {
         #[cfg(test)]
         super::mention::test_hook::fire(state, &format!("dispatch_before_first_write:{session_id}")).await;
         // Read before the transaction (`start_facts`), so it may be stale: the position limit can be
@@ -391,6 +404,9 @@ pub async fn dispatch_direct(
             .call(move |conn: &mut Connection| {
                 let begin_err = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
                     Ok(tx) => {
+                        if let Some(Err(refused)) = unasked.as_deref().map(|session| may_go_unasked(&tx, session)) {
+                            return Ok(TxOutcome::Refused(refused));
+                        }
                         let asked = match direct {
                             Some(way) => super::given::check_all(&st, &tx, &sup, &locks_tx, &tasks_tx, way).map(|on| (on, None)),
                             None => {
@@ -426,6 +442,10 @@ pub async fn dispatch_direct(
                     }
                     Err(begin_err) => begin_err,
                 };
+                // The run may go on although this was not stored, but not past the user.
+                if let Some(Err(refused)) = unasked.as_deref().map(|session| may_go_unasked(conn, session)) {
+                    return Ok(TxOutcome::Refused(refused));
+                }
                 match effective::Applied::now(conn) {
                     Ok(org) if !org.in_force() => Ok(TxOutcome::UnenforcedWriteFailed(begin_err.into())),
                     Ok(_) => Ok(TxOutcome::TxFailed(TxStage::Begin { busy: is_busy_sqlite(&begin_err) }, begin_err.to_string())),

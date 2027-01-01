@@ -41,7 +41,7 @@ pub(crate) async fn in_line(held: &Hold) {
 type Change = Box<dyn FnOnce(&mut Connection) + Send>;
 
 /// Claude, who leads and reviews, may do neither.
-fn narrowed(conn: &mut Connection) {
+pub(crate) fn narrowed(conn: &mut Connection) {
     let org::store::Org { revision, mut draft, .. } = org::store::load(conn).unwrap();
     draft.enforced = true;
     draft.positions[0].grants.can_supervise = false;
@@ -49,6 +49,12 @@ fn narrowed(conn: &mut Connection) {
     let seat = json!({"agentId": "claude", "positionId": draft.positions[0].id, "departmentId": null, "reportsTo": null,
         "personalDuty": "", "limits": {}});
     draft.members = vec![serde_json::from_value(seat).unwrap()];
+    assert!(org::store::replace(conn, revision, draft, |_, _| Ok(())).is_ok());
+}
+
+pub(crate) fn limits_off(conn: &mut Connection) {
+    let org::store::Org { revision, mut draft, .. } = org::store::load(conn).unwrap();
+    draft.enforced = false;
     assert!(org::store::replace(conn, revision, draft, |_, _| Ok(())).is_ok());
 }
 
@@ -1083,4 +1089,230 @@ async fn a_reader_who_stays_makes_nobody_say_that_the_folder_was_not_changed() {
         f.assert_written("nobody reads").await;
         f.finished().await;
     }
+}
+
+// ---- what starts without anybody's click, and waited before it did ----
+
+/// Whether the user wants to be asked first.
+fn asks_first(yes: bool) -> Change {
+    Box::new(move |conn| {
+        conn.execute("UPDATE sessions SET require_plan_approval = ?1", [yes]).unwrap();
+    })
+}
+
+/// Codex, whom the task names, takes nothing the dispatcher gives out by itself; claude may lead and review.
+fn nobody_by_itself(conn: &mut Connection) {
+    let org::store::Org { revision, mut draft, .. } = org::store::load(conn).unwrap();
+    draft.enforced = true;
+    draft.positions.iter_mut().for_each(|p| p.grants.auto_dispatch = false);
+    draft.positions[0].grants.can_supervise = true;
+    draft.positions[0].grants.can_review = true;
+    let seat = |id: &str, position: usize| {
+        json!({"agentId": id, "positionId": draft.positions[position].id, "departmentId": null, "reportsTo": null,
+            "personalDuty": "", "limits": {}})
+    };
+    let last = draft.positions.len() - 1;
+    draft.members = [("claude", 0), ("codex", last)].map(|(id, at)| serde_json::from_value(seat(id, at)).unwrap()).into();
+    assert!(org::store::replace(conn, revision, draft, |_, _| Ok(())).is_ok());
+}
+
+impl Fixture {
+    async fn propose(&self) {
+        super::plans::propose_for_test(&self.state, &self.session, "m_user", vec![super::local_run_tests::task()]).await.unwrap();
+    }
+
+    async fn all_messages(&self) -> Vec<Value> {
+        let sid = self.session.clone();
+        self.state.db.call(move |conn| crate::repo::list_messages(conn, &sid)).await.unwrap()
+    }
+
+    async fn session_says(&self) -> Value {
+        let sid = self.session.clone();
+        self.state.db.call(move |conn| crate::repo::get_session(conn, &sid)).await.unwrap().unwrap()["planStatus"].clone()
+    }
+
+    /// Runs on record, threads of members, and runs that work.
+    async fn begun(&self) -> (usize, i64, usize) {
+        let counts = self.state.db.call(|conn| {
+            let threads = conn.query_row("SELECT count(*) FROM thread_nodes", [], |r| r.get(0))?;
+            Ok((crate::repo::list_managed_runs(conn, None)?.len(), threads))
+        });
+        let (runs, threads) = counts.await.unwrap();
+        (runs, threads, self.state.orchestrator.registry().all().len())
+    }
+}
+
+/// A card without what differs from one plan to the next.
+fn bare(card: &Value) -> Value {
+    let mut card = card.clone();
+    for key in ["id", "timestamp"] {
+        card.as_object_mut().unwrap().remove(key);
+    }
+    assert!(card["planPayload"].as_object_mut().unwrap().remove("planId").is_some(), "{card}");
+    card
+}
+
+// A plan that needs no approval waits for the folder too. "Ask me first", switched on meanwhile, counts: the plan is the
+// card it would have been, and nobody was started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_that_starts_by_itself_is_a_card_once_the_user_wants_to_be_asked() {
+    for way in [InTheWay::Lock, InTheWay::Reader] {
+        let f = Fixture::new("r6b2k-asked").await;
+        f.propose().await;
+        let (asked, status) = (f.all_messages().await, f.session_says().await);
+        assert_eq!((&asked.last().unwrap()["type"], asked.len()), (&json!("PLAN_APPROVAL_CARD"), 2));
+
+        f.change(asks_first(false)).await;
+        f.while_it_waits(way, f.propose(), asks_first(true)).await;
+        assert_eq!(f.begun().await, (0, 0, 0), "{way:?}: somebody was started");
+        let now = f.all_messages().await;
+        assert_eq!(now.len(), 3, "{way:?}: {now:?}");
+        let card = now.iter().find(|m| m["planPayload"].is_object() && m["id"] != asked[1]["id"]).unwrap();
+        assert_eq!(bare(card), bare(&asked[1]), "{way:?}");
+        assert_eq!(f.session_says().await, status, "{way:?}");
+        // Nothing is lost: a click begins it.
+        let plan = card["planPayload"]["planId"].as_str().unwrap();
+        f.approve(plan).await.unwrap_or_else(|e| panic!("{way:?}: {e}"));
+        assert_eq!(f.run(&format!("run_{plan}")).await.unwrap()["phase"], "RUNNING", "{way:?}");
+        f.end().await;
+    }
+}
+
+// The database may be what it waits for, after everything was asked. The other way round nothing begins by itself: who
+// was to be asked when the plan was made is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_switch_counts_as_it_is_when_the_plan_is_stored_and_never_begins_a_card() {
+    for (before, after) in [(false, true), (true, false)] {
+        let f = Fixture::new("r6b2k-stored").await;
+        f.change(asks_first(before)).await;
+        let (reached, seen) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), std::sync::atomic::Ordering::SeqCst);
+        let here = reached.clone();
+        super::mention::test_hook::arm(&format!("plan_stored:{}", f.session), move |state| async move {
+            let flip = state.db.call(move |conn| {
+                asks_first(after)(conn);
+                Ok(())
+            });
+            flip.await.unwrap();
+            here.store(true, seen);
+        });
+        f.propose().await;
+        assert!(reached.load(seen), "{before} -> {after}");
+        assert_eq!(f.begun().await, (0, 0, 0), "{before} -> {after}: somebody was started");
+        let card = f.all_messages().await.pop().unwrap();
+        assert_eq!((&card["type"], &card["planPayload"]["status"]), (&json!("PLAN_APPROVAL_CARD"), &json!("PENDING")), "{card}");
+        assert!(card["planPayload"]["runId"].is_null(), "{card}");
+        f.end().await;
+    }
+}
+
+// Who may take a task without being named was asked before the wait as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_nobody_may_take_any_more_is_a_card_with_the_reason() {
+    for way in [InTheWay::Lock, InTheWay::Reader] {
+        let f = Fixture::new("r6b2k-barred").await;
+        f.change(asks_first(false)).await;
+        f.while_it_waits(way, f.propose(), Box::new(nobody_by_itself)).await;
+        assert_eq!(f.begun().await, (0, 0, 0), "{way:?}: somebody was started");
+        let now = f.all_messages().await;
+        let card = now.iter().find(|m| m["planPayload"].is_object()).unwrap();
+        assert_eq!((&card["type"], &card["planPayload"]["status"]), (&json!("PLAN_APPROVAL_CARD"), &json!("PENDING")), "{card}");
+        let told = now.iter().find(|m| m["type"] == "SYSTEM_EVENT").unwrap_or_else(|| panic!("{way:?}: {now:?}"));
+        let told = told["content"].as_str().unwrap();
+        assert!(told.starts_with("方案没有自动开始，留在方案卡上等你批准。“改说明”："), "{told}");
+        f.end().await;
+    }
+}
+
+// The supervisor's own `dispatch_worker` asks the same two things, and waits for the folder after that.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_supervisors_tool_sends_nobody_once_the_user_wants_to_be_asked() {
+    let f = Fixture::new("r6b2k-mcp").await;
+    let args = json!({"agent_id": "codex", "task_title": "改说明", "execution_spec": "改 说明.txt", "target_files": ["说明.txt"]});
+    let send = || crate::mcp::tools::dispatch_worker(&f.state, &args, &f.session);
+    let first = send().await.unwrap_err();
+    assert_eq!(first.message, "当前会话要求先提出方案并由用户确认");
+    f.change(asks_first(false)).await;
+    let refused = f.while_it_waits(InTheWay::Lock, send(), asks_first(true)).await.expect_err("somebody was sent");
+    assert_eq!((refused.code, &refused.message), (first.code, &first.message));
+    assert_eq!(f.begun().await, (0, 0, 0), "somebody was started");
+
+    // A scheduled task began to plan meanwhile.
+    f.change(asks_first(false)).await;
+    let planning = |open: i64| -> Change {
+        Box::new(move |conn| {
+            conn.execute("UPDATE messages SET planning_open = ?1 WHERE id = 'm_user'", [open]).unwrap();
+        })
+    };
+    let refused = f.while_it_waits(InTheWay::Lock, send(), planning(1)).await.expect_err("somebody was sent");
+    assert_eq!(refused.code, Some("SCHEDULED_TURN_NEEDS_APPROVAL"), "{}", refused.message);
+    assert_eq!(f.begun().await, (0, 0, 0), "somebody was started");
+
+    // The last moment before the run is registered.
+    f.change(planning(0)).await;
+    super::mention::test_hook::arm(&format!("dispatch_registers:{}", f.session), |state| async move {
+        let flip = state.db.call(|conn| {
+            asks_first(true)(conn);
+            Ok(())
+        });
+        flip.await.unwrap();
+    });
+    let refused = send().await.expect_err("somebody was sent");
+    assert_eq!((refused.code, &refused.message), (first.code, &first.message));
+    assert_eq!(f.begun().await, (0, 0, 0), "somebody was started");
+
+    f.change(asks_first(false)).await;
+    f.while_it_waits(InTheWay::Lock, send(), Box::new(|_| ())).await.unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(f.begun().await, (1, 1, 1));
+    f.end().await;
+}
+
+// Another process writes for so long that the start cannot be stored. It may go on without that, but not past the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_supervisors_tool_asks_even_when_the_start_cannot_be_stored() {
+    let f = Fixture::new("r6b2k-mcp-busy").await;
+    f.change(asks_first(false)).await;
+    let (path, writes) = (f.data.join("history.db"), Arc::new(std::sync::Mutex::new(None)));
+    let keeps = writes.clone();
+    super::mention::test_hook::arm(&format!("dispatch_registers:{}", f.session), move |state| async move {
+        let flip = state.db.call(|conn| {
+            asks_first(true)(conn);
+            Ok(())
+        });
+        flip.await.unwrap();
+        let other = Connection::open(path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        *keeps.lock().unwrap() = Some(other);
+    });
+    let args = json!({"agent_id": "codex", "task_title": "改说明", "execution_spec": "改 说明.txt", "target_files": ["说明.txt"]});
+    let refused = crate::mcp::tools::dispatch_worker(&f.state, &args, &f.session).await.expect_err("somebody was sent");
+    assert!(writes.lock().unwrap().take().is_some(), "nobody wrote meanwhile");
+    assert_eq!(refused.message, "当前会话要求先提出方案并由用户确认");
+    assert_eq!(f.begun().await, (0, 0, 0), "somebody was started");
+    f.end().await;
+}
+
+// The position of who leads is asked where the run is registered, after the wait: what was claimed for the click is given
+// back whole, and the same click goes on once it is put right.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_supervisor_may_not_review_it_any_more_stays_as_it_was() {
+    let f = Fixture::new("r6b2k-refused").await;
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    f.leave("plan_a", json!({"phase": "INTERRUPTED", "interruptedPhase": "RUNNING", "cardBefore": null})).await;
+    let record = async || {
+        let mut run = f.run(RUN).await.unwrap();
+        // What is not there reads as null.
+        run.as_object_mut().unwrap().retain(|key, value| !["revision", "updatedAt"].contains(&key.as_str()) && !value.is_null());
+        run
+    };
+    let (before, threads) = (record().await, f.begun().await);
+    for way in [InTheWay::Reader, InTheWay::Lock] {
+        let refused = f.while_it_waits(way, f.click("resume"), Box::new(narrowed)).await.expect_err("went on").message;
+        assert!(refused.starts_with("没有派工：这一轮做完要由主控复核"), "{way:?}: {refused}");
+        assert_eq!((record().await, f.begun().await), (before.clone(), threads), "{way:?}");
+        f.change(Box::new(limits_off)).await;
+    }
+    f.click("resume").await.unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(f.run(RUN).await.unwrap()["phase"], "RUNNING");
+    f.end().await;
 }

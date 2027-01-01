@@ -30,6 +30,7 @@ use crate::local::publish::{self, Landing};
 use crate::local::work::LOCAL_FOLDER;
 use crate::local::{lost, settle, undo};
 use crate::org::effective::{Code, Way, stamp_ways};
+use crate::org::supervise::NOT_GIVEN;
 use crate::org::unreadable;
 use crate::repo;
 use crate::server::Shared;
@@ -777,7 +778,9 @@ fn claim_change(
 
 /// A click was stored, and then nothing could be started: `run` is again what it was before. What is told.
 async fn not_begun(state: &Shared, run: &Value, why: String) -> String {
-    let (before, rid, told) = (run.clone(), s(run, "runId").to_string(), why.clone());
+    let (before, rid) = (run.clone(), s(run, "runId").to_string());
+    // What the organization refuses with is a sentence of its own already.
+    let told = why.strip_prefix(NOT_GIVEN).unwrap_or(&why).trim_end_matches('。').to_string();
     let stored = state
         .db
         .call(move |conn: &mut Connection| {
@@ -981,6 +984,7 @@ async fn resume(
         disable_prerequisites: false,
         hold: None,
         way: None, // the record's
+        unasked: false,
         turn: Some(turn.clone()),
         caller: stopping::Caller::Sync,
         notice: None,

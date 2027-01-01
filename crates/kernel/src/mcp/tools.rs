@@ -216,17 +216,11 @@ async fn check_given(state: &Shared, sup: &str, member: &str, task: &Value, way:
 pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str) -> ApiResult<Value> {
     let asked = Asked::now(state, session);
     let sid = session.to_string();
-    let (found, waits) =
-        state.db.call(move |conn| Ok((repo::get_session(conn, &sid)?, scheduled_turn::waits_for_user(conn, &sid)?))).await?;
-    let Some(found) = found else { return Err(ApiError::not_found("会话不存在", None)) };
-    if found["requirePlanApproval"] != false {
-        return Err(ApiError::conflict("当前会话要求先提出方案并由用户确认", None));
-    }
-    // The session's setting says nothing about a turn the user did not begin in person.
-    if waits {
-        let text = format!("{}（{}）", scheduled_turn::NEEDS_APPROVAL_TEXT, scheduled_turn::NEEDS_APPROVAL);
-        return Err(ApiError::conflict(text, Some(scheduled_turn::NEEDS_APPROVAL)));
-    }
+    let found = state
+        .db
+        .call(move |conn| scheduled_turn::may_go_unasked(conn, &sid))
+        .await
+        .map_err(|e| if e.code == Some(scheduled_turn::NEEDS_APPROVAL) { format_refusal(e) } else { e })?;
     let agent = s(args, "agent_id").unwrap_or_default();
     let title = s(args, "task_title").unwrap_or_default();
     let task = json!({
@@ -251,6 +245,7 @@ pub(crate) async fn dispatch_worker(state: &Shared, args: &Value, session: &str)
         locked,
         allow_auto_publish: false,
         way: Some(way),
+        unasked: true,
         caller: stopping::Caller::Sync,
         ..Default::default()
     };

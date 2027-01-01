@@ -363,8 +363,13 @@ pub(super) struct Proposal {
 /// What became of a proposed plan: its message and the session, or what the session has of a plan the user
 /// had stopped by then.
 pub(super) enum Stored {
-    /// The last one: why a plan that begins by itself was kept as a card to approve.
-    InTime(Value, Option<Value>, Option<Value>),
+    /// `told`: why a plan that was to begin by itself is a card, unless the user asked for cards. `awaiting`: it is one.
+    InTime {
+        message: Value,
+        session: Option<Value>,
+        told: Option<Value>,
+        awaiting: bool,
+    },
     AfterStop(super::late::Put, Option<Value>),
 }
 
@@ -468,6 +473,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     let record = super::late::plan(&sid, (&sup, &sup_name), existing.as_deref(), &new_id, &plan, p.skill_name.as_deref());
     // One that starts by itself: nobody finds its record before it is registered.
     let turn = if awaiting { None } else { Some(super::take_back::alone(state, &format!("run_{plan_id}")).await) };
+    #[cfg(test)]
+    super::mention::test_hook::fire(state, &format!("plan_stored:{sid}")).await;
     let stored = super::late::store(state, record, move |tx, record| {
         if super::late::after_a_stop(tx, record)? {
             let done = super::late::put(tx, record)?;
@@ -483,16 +490,20 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         if !from_origin.is_some_and(|m| m["sessionId"] == sid.as_str() && m["type"] == "USER_TEXT") {
             return Err(ApiError::conflict("规划来源消息与当前会话不匹配", None));
         }
-        let (begins, held) = match approval.as_ref().map(|approval| first_record(&st, tx, &session, &sup, &plan, approval, level)) {
+        // Asked before this waited, for the folder and for the database. Whoever wants to be asked by now is, with the
+        // card they would have got then. It does not count the other way: a card stays one.
+        let approval = approval.as_ref().filter(|_| session["requirePlanApproval"] == false);
+        let (begins, held) = match approval.map(|approval| first_record(&st, tx, &session, &sup, &plan, approval, level)) {
             None => (None, None),
-            Some(Ok(record)) => (Some(record), None),
+            Some(Ok(Ok(record))) => (Some(record), None),
+            Some(Ok(Err(barred))) => (None, Some(barred)),
             Some(Err(why)) if supervise::is_refusal(&why) => (None, Some(why.message)),
             Some(Err(error)) => return Err(error),
         };
-        // The plan was paid for: the organization lets no run of it begin now, the user can later.
-        let (kind, plan) = match &held {
-            Some(_) => ("PLAN_APPROVAL_CARD", to_approve(&plan)),
-            None => (kind, plan.clone()),
+        // The plan was paid for: no run of it begins by itself now, the user can begin it later.
+        let (kind, plan) = match &begins {
+            None => ("PLAN_APPROVAL_CARD", to_approve(&plan)),
+            Some(_) => (kind, plan.clone()),
         };
         let content = plan["planMarkdown"].as_str().unwrap_or_default().to_string();
         let message = match &existing {
@@ -534,10 +545,10 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             }
             None => None,
         };
-        Ok(Stored::InTime(message, session, told))
+        Ok(Stored::InTime { message, session, told, awaiting: begins.is_none() })
     });
-    let (message, session, held) = match stored.await.map_err(msg)? {
-        Stored::InTime(message, session, held) => (message, session, held),
+    let (message, session, held, awaiting) = match stored.await.map_err(msg)? {
+        Stored::InTime { message, session, told, awaiting } => (message, session, told, awaiting),
         // No run begins, whatever the session says about approvals.
         Stored::AfterStop(done, session) => {
             tell_after_stop(state, &done, session, &p.supervisor).await;
@@ -549,7 +560,6 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     } else {
         emit(state, "MESSAGE_ADDED", "message", message);
     }
-    let awaiting = awaiting || held.is_some();
     if let Some(why) = held {
         emit(state, "MESSAGE_ADDED", "message", why);
     }
@@ -593,7 +603,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     Ok(())
 }
 
-/// The first record of a run that begins without an approval; its tasks go to whom the dispatcher picks.
+/// The first record of a run that begins without an approval; its tasks go to whom the dispatcher picks. Or why it does
+/// not: positions keep everybody from one of them (`barred_now`, which was asked before the wait for the folder).
 fn first_record(
     state: &Shared,
     conn: &Connection,
@@ -602,7 +613,7 @@ fn first_record(
     plan: &Value,
     approval: &Map<String, Value>,
     level: Level,
-) -> Result<Value, ApiError> {
+) -> Result<Result<Value, String>, ApiError> {
     let run_id = plan["runId"].as_str().unwrap_or_default();
     if run_id.is_empty() || super::runs::get_run(conn, run_id)?.is_some() {
         return Err(ApiError::conflict("方案运行标识缺失或已占用", None));
@@ -612,15 +623,19 @@ fn first_record(
     let tasks = plan["proposedTasks"].as_array().map_or(&[][..], Vec::as_slice);
     let ways: Vec<(String, Way)> = tasks.iter().filter_map(|t| t["id"].as_str()).map(|id| (id.to_string(), Way::Auto)).collect();
     let positions = Positions::now(conn, &ways);
-    let routes = Crew::read(state, conn, supervisor, Some(&record["policy"]), Some(level), positions)?.routes(tasks, &nobody);
+    let crew = Crew::read(state, conn, supervisor, Some(&record["policy"]), Some(level), positions)?;
+    let (routes, limits) = (crew.routes(tasks, &nobody), crew.limits(tasks, &nobody));
     let leads = session["supervisorAgentId"].as_str().unwrap_or("claude");
     let (facts, routes) = start_facts(state, conn, &ways, Needed { supervisor: leads, locked: &nobody, tasks, routes })?;
+    if !limits.is_empty() {
+        return Ok(Err(limits.message(tasks)));
+    }
     for (key, value) in facts {
         record[key] = value;
     }
     record["routes"] = routes;
     record["thinking"] = json!(level.as_str());
-    Ok(record)
+    Ok(Ok(record))
 }
 
 /// A plan that was to begin by itself, as a card that waits for the user.

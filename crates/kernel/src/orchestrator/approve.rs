@@ -251,6 +251,7 @@ async fn approve_card(
         disable_prerequisites: false,
         hold,
         way: None, // in the record already, task by task
+        unasked: false,
         turn: Some(turn.clone()),
         caller,
         notice: Some(notice),
