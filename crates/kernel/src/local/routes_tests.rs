@@ -281,6 +281,8 @@ async fn inspect_tells_git_from_local_and_writes_nothing() {
 async fn a_silent_git_is_not_a_missing_one() {
     use crate::process::pretend::{End, in_dir, pretend};
     let w = world("silent").await;
+    // The git that is missing here is not missing for the tests beside this one.
+    crate::git_version::pretend::just_started(&w.data);
     let plain = util::test_dir("local-routes-silent");
     put(&plain, "a.txt", b"a");
     let cases = [

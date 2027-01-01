@@ -8,6 +8,8 @@ import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { OrgSnapshot } from '@agent-office/shared';
+import { ORG_BADGES } from '@agent-office/shared/org';
+import { ORG_BADGE_NAME } from '../src/org/badges.ts';
 import { PICTURES, paintedOf, pictureOf } from './fixtures/badgePicture.ts';
 import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
 
@@ -141,6 +143,30 @@ test('the editor shows the badge of the position that is open, in words too, and
   for (const p of positions.slice(5)) {
     await user.mouse(at(`org-position-${p.id}`));
     assert.deepEqual(edited(), before.get(p.id), p.name);
+  }
+});
+
+test('every colour of the editor says its name on the page, and the chosen one has a tick', async () => {
+  await show(h(OrgSettingsTab));
+  await user.mouse(at('org-position-pos.staff'));
+  const choices = () => container.querySelector('[aria-label="职位颜色"]')!.querySelectorAll('button');
+  assert.deepEqual(choices().map((b) => b.textContent), ORG_BADGES.map((badge) => ORG_BADGE_NAME[badge]));
+  for (const b of choices()) {
+    assert.equal(b.getAttribute('aria-label') ?? b.textContent, b.textContent, 'read out as it is written');
+    for (const el of [b, ...b.querySelectorAll('span')]) {
+      assert.doesNotMatch(el.getAttribute('class') ?? '', /sr-only|opacity-0|invisible|(^|\s)hidden|group-hover|text-transparent/, `${b.textContent}: seen without pointing at it`);
+    }
+  }
+  const ticked = () => choices().filter((b) => b.querySelectorAll('[data-chosen]').length === 1).map((b) => b.textContent);
+  const pressed = () => choices().filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent);
+  assert.equal(pressed().length, 1);
+  assert.deepEqual(ticked(), pressed());
+  // By key: each is a button of its own.
+  for (const [key, name] of [['Enter', '琥珀'], [' ', '靛']] as const) {
+    choices().find((b) => b.textContent === name)!.focus();
+    await user.tap(key);
+    assert.deepEqual([pressed(), ticked()], [[name], [name]], `chosen with ${key}`);
+    assert.match(at('org-badge-words').textContent, new RegExp(`^${name}色`));
   }
 });
 

@@ -4,7 +4,7 @@ import React from 'react';
 import { Pin } from 'lucide-react';
 import { BadgeMedal } from './BadgeMedal';
 import { badgeProgress, type BadgeView } from './memberGrowth.ts';
-import { dayText } from './milestoneRecord.ts';
+import { badgeDayText, dayText } from './milestoneRecord.ts';
 
 interface BadgeWallProps {
   badges: readonly BadgeView[];
@@ -21,6 +21,7 @@ export const BadgeWall: React.FC<BadgeWallProps> = ({ badges, now, label, worn =
       const { definition: d, reached } = badge;
       const progress = badgeProgress(badge);
       const note = reached ? `${dayText(reached.achievedAt, now)}得到` : progress || '还没得到';
+      const shownNote = reached ? `${badgeDayText(reached.achievedAt, now)}得到` : note;
       const pinned = worn === d.id;
       const inside = (
         <>
@@ -34,7 +35,7 @@ export const BadgeWall: React.FC<BadgeWallProps> = ({ badges, now, label, worn =
           </span>
           <span className={`mt-1 text-ao-body font-medium ${reached ? 'text-ao-primary' : 'text-ao-secondary'}`}>{d.name}</span>
           <span className="text-ao-caption text-ao-muted leading-snug">{d.description}</span>
-          <span className="mt-auto pt-0.5 text-ao-caption text-ao-secondary font-mono-tabular">{pinned ? '别在名片上' : note}</span>
+          <span className="mt-auto pt-0.5 text-ao-caption text-ao-secondary tabular-nums whitespace-nowrap">{pinned ? '别在名片上' : shownNote}</span>
         </>
       );
       const box = 'w-full h-full min-w-0 px-1 py-2 rounded-lg border flex flex-col items-center text-center';

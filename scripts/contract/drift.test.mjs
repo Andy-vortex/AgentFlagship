@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
@@ -151,6 +151,35 @@ test('openapi.yaml declares revision and 409 LAYOUT_CONFLICT on every /api/world
     const codes = op.responses?.['409']?.content?.['application/json']?.schema?.['x-codes'] ?? [];
     assert.ok(codes.includes('LAYOUT_CONFLICT'), `${label} must declare 409 LAYOUT_CONFLICT in openapi.yaml`);
   }
+});
+
+/** The calls of a Python script that change the layout by hand, each up to its closing bracket, without a revision. */
+function layoutWritesWithoutRevision(text) {
+  const bare = [];
+  for (const m of text.matchAll(/\.call\(\s*(['"])(?:PUT|DELETE)\1\s*,\s*f?(['"])\/api\/world\/layout\//g)) {
+    let depth = 0, end = m.index + '.call'.length;
+    do {
+      if (text[end] === '(') depth++;
+      else if (text[end] === ')') depth--;
+      end++;
+    } while (depth && end < text.length);
+    const call = text.slice(m.index, end);
+    if (!/[?&]revision=\{|['"]revision['"]\s*:/.test(call)) bare.push(call);
+  }
+  return bare;
+}
+
+test('every script that changes the layout by hand says which revision it saw', () => {
+  assert.deepEqual(layoutWritesWithoutRevision(`
+    w.call('PUT', f"/api/world/layout/decor/{i['slot']}", {'ownedId': b['id']})
+    w.call('DELETE', '/api/world/layout/decor/wall')
+    w.call('PUT', f'/api/world/layout/decor/{s}', {'ownedId': b(1), 'revision': now()})
+    w.call('DELETE', f'/api/world/layout/decor/wall?revision={now()}')`).length, 2, 'the check itself');
+  const dir = path.join(repoRoot, 'scripts');
+  const scripts = readdirSync(dir).filter(f => f.endsWith('.py'));
+  const writing = scripts.filter(f => /\.call\(\s*['"](?:PUT|DELETE)['"]\s*,\s*f?['"]\/api\/world\/layout\//.test(readFileSync(path.join(dir, f), 'utf8')));
+  assert.ok(writing.includes('ui-screenshots.py') && writing.includes('world_arrange_checks.py'), 'the scripts that do are found');
+  assert.deepEqual(scripts.flatMap(f => layoutWritesWithoutRevision(readFileSync(path.join(dir, f), 'utf8')).map(call => `${f}: ${call}`)), []);
 });
 
 test('process.md and desktop launcher agree with instance_lock.rs on single-kernel instance lock exit code and refusal phrase', () => {

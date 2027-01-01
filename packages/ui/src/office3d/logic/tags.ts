@@ -1063,6 +1063,49 @@ export function raisedPlace(
   return tries.find(clear) ?? tries[0];
 }
 
+/**
+ * Where the small chip of a mood stands at its member's own tag: on the upper right corner, always the same, unless it would
+ * lie on another name tag there. Only then it moves: beside the tag, on its upper left corner or under it, where it covers
+ * no name tag (nor the words of its own), and as little as can be of `rest`, the controls and the other chips. With no such
+ * place it stays on its corner.
+ */
+export function chipPlace(
+  tag: { left: number; top: number; width: number; height: number },
+  size: { width: number; height: number },
+  tags: readonly Rect[],
+  rest: readonly Rect[],
+  view: { width: number; height: number },
+): { left: number; top: number; moved: boolean } {
+  const overlap = 6;
+  const margin = DEFAULT_MARGIN;
+  const right = tag.left + tag.width;
+  const above = tag.top - size.height + overlap;
+  const beside = tag.top + (tag.height - size.height) / 2;
+  const below = tag.top + tag.height + DEFAULT_GAP;
+  const at = (x: number, y: number): Rect => {
+    const left = Math.max(margin, Math.min(Math.max(margin, view.width - margin - size.width), Math.round(x)));
+    const top = Math.max(margin, Math.min(Math.max(margin, view.height - margin - size.height), Math.round(y)));
+    return { left, top, right: left + size.width, bottom: top + size.height };
+  };
+  const covered = (chip: Rect, rects: readonly Rect[]) => rects.reduce((sum, r) => sum + intersectionArea(chip, r), 0);
+  const corner = at(right - size.width + overlap, above);
+  const stay = { left: corner.left, top: corner.top, moved: false };
+  if (covered(corner, tags) === 0) return stay;
+  // Pushed back from the edge of the view it may come to lie on its own words: no better than on another tag.
+  const edge = 3; // the words begin that far inside the tag (.o3d-tag, office3d.css)
+  const kept = [{ left: tag.left + edge, top: tag.top + edge, right: right - edge, bottom: tag.top + tag.height - edge }, ...tags];
+  const free = [
+    at(right + DEFAULT_GAP, beside),
+    at(tag.left - size.width - DEFAULT_GAP, beside),
+    at(tag.left - overlap, tag.top - size.height + DEFAULT_GAP), // the name begins on this side: only the edge of the tag is touched
+    at(right - size.width, below),
+    at(tag.left, below),
+  ].filter(chip => covered(chip, kept) === 0);
+  if (free.length === 0) return stay;
+  const best = free.reduce((a, b) => (covered(b, rest) < covered(a, rest) ? b : a));
+  return { left: best.left, top: best.top, moved: true };
+}
+
 export interface BubbleBox {
   id: string;
   memberId: string;

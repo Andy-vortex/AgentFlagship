@@ -1,5 +1,5 @@
 import React, { useCallback, useId, useState } from 'react';
-import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { OrgGrantKey, OrgPositionInput } from '@agent-office/shared';
 import { ORG_BADGES, ORG_GRANT_INFO, ORG_LIMITS, ORG_MCP_TOOLS, ORG_TASK_ROLES } from '@agent-office/shared/org';
 import { ORG_BADGE_COLOR, ORG_BADGE_NAME } from '../../org/badges.ts';
@@ -89,7 +89,7 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
           <input
             id={inputId} type="checkbox" data-testid={`org-grant-${key}`} checked={value} aria-describedby={note ? noteId : undefined}
             onChange={(e) => onChange(patchGrants(draft, id, { [key]: e.target.checked }))}
-            className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
+            className="mt-0.5 w-3 h-3 accent-[var(--ao-accent)] cursor-pointer shrink-0"
           />
           {text}{!enforced && <NotInEffect />}
         </label>
@@ -105,7 +105,7 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
                 key={role} type="button" aria-pressed={grants.roles.includes(role)} data-testid={`org-role-${role}`}
                 onClick={() => onChange(patchGrants(draft, id, { roles: toggleRole(grants.roles, role) }))}
                 className={`h-6 px-2.5 rounded-full border text-ao-caption cursor-pointer transition-colors ${grants.roles.includes(role)
-                  ? 'border-sky-500/60 bg-sky-500/10 text-ao-primary font-medium' : 'border-ao-hairline text-ao-muted hover:text-ao-primary'}`}
+                  ? 'border-ao-accent bg-ao-accent-soft text-ao-primary font-medium' : 'border-ao-hairline text-ao-muted hover:text-ao-primary'}`}
               >
                 {ROLE_TEXT[role]}
               </button>
@@ -222,18 +222,25 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
           {removeNotTaken && <p role="alert" data-testid="org-position-remove-not-meant" className="text-ao-caption text-red-600 dark:text-red-400">{removeNotTaken}</p>}
         </div>
       )}
-      <div role="group" aria-label="职位颜色" className="flex items-center gap-1.5">
+      <div role="group" aria-label="职位颜色" className="flex flex-wrap items-center gap-x-1 gap-y-1">
         <BadgeMark look={look} color={ORG_BADGE_COLOR[position.badge]} size={20} className="mr-1" />
         <span className="mr-1 text-ao-body text-ao-secondary">颜色</span>
-        {ORG_BADGES.map((badge) => (
-          <button
-            key={badge} type="button" aria-label={ORG_BADGE_NAME[badge]} title={ORG_BADGE_NAME[badge]} aria-pressed={position.badge === badge}
-            onClick={() => onChange(patchPosition(draft, id, { badge }))}
-            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center cursor-pointer ${position.badge === badge ? 'border-ao-strong' : 'border-transparent'}`}
-          >
-            <span aria-hidden="true" className="w-3 h-3 rounded-full" style={{ backgroundColor: ORG_BADGE_COLOR[badge] }} />
-          </button>
-        ))}
+        {/* Each says its name: a colour alone is not told apart by everybody. */}
+        {ORG_BADGES.map((badge) => {
+          const chosen = position.badge === badge;
+          return (
+            <button
+              key={badge} type="button" aria-pressed={chosen}
+              onClick={() => onChange(patchPosition(draft, id, { badge }))}
+              className={`h-6 px-1.5 rounded-md border flex items-center gap-1 text-ao-caption cursor-pointer ${chosen ? 'border-ao-primary text-ao-primary font-medium' : 'border-transparent text-ao-secondary hover:bg-ao-hover'}`}
+            >
+              <span aria-hidden="true" className="w-3 h-3 rounded-full flex items-center justify-center" style={{ backgroundColor: ORG_BADGE_COLOR[badge] }}>
+                {chosen && <Check data-chosen="" className="w-2.5 h-2.5 text-white" strokeWidth={3.5} />}
+              </span>
+              {ORG_BADGE_NAME[badge]}
+            </button>
+          );
+        })}
         <span data-testid="org-badge-words" className="ml-1 text-ao-caption text-ao-muted">{look.inverse && '白底'}{ORG_BADGE_NAME[position.badge]}色{BADGE_SHAPES[look.shape].name}</span>
       </div>
       <p data-testid="org-badge-note" className="!mt-1 text-ao-caption text-ao-muted">

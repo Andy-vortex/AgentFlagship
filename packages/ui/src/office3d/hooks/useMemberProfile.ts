@@ -5,7 +5,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import type { EquippedItem, MemberAid, WorldCatalogItem, WorldMemberProfile } from '@agent-office/shared';
 import { GEAR_SLOTS, type GearSlot } from '@agent-office/shared/world';
-import { getCliTheme } from '../../utils/cliTheme';
+import { brandNameOf, getCliTheme } from '../../utils/cliTheme';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import {
   characterModelOf, looksOverride, resolveAppearance, resolveAppearances, type Appearance, type LookPlace, type LookProfile,
@@ -160,9 +160,10 @@ export function useMemberProfiles(ids: readonly string[], toolNames?: ReadonlyMa
     for (const id of list) {
       const agent = byId.get(id);
       const toolName = agent?.displayName || agent?.name || toolNames?.get(id) || id;
-      const theme = getCliTheme(`${id} ${toolName}`, agent?.kind);
+      const brand = brandNameOf(id, toolName);
+      const theme = getCliTheme(brand, agent?.kind);
       const look = all.get(id)!;
-      out.set(id, buildProfile({ id, toolName, kind: agent?.kind }, characterModelOf(look, id), theme, look));
+      out.set(id, buildProfile({ id, toolName, kind: agent?.kind, brand }, characterModelOf(look, id), theme, look));
     }
     return out;
   }, [agents, key, toolNames, looks]);
