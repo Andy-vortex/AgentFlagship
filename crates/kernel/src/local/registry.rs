@@ -178,19 +178,125 @@ pub fn git_marker(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// File-system identity of the folder: `posix:<dev>:<ino>` on Linux and macOS
-/// (`std::os::unix::fs::MetadataExt`); `None` on Windows and when the folder cannot be read.
+/// What tells the folder `path` leads to from others, as the registry keeps it; compare it with
+/// [`compare_identity`] only. It stays the same when the folder is renamed on its disk.
+///
+/// - Linux and macOS: `posix:<dev>:<ino>:<creation time>`, the time in nanoseconds; `posix:<dev>:<ino>` where the
+///   system or the disk does not tell the time, and in every row made before it was kept. The time goes with
+///   the inode number because ext4 and others give that number again, at once even. Linux has no ordinary
+///   call that sets it; on macOS a program can, which makes the folder another one here: the safe side.
+///   Its clock goes in steps (some milliseconds on Linux): two folders with one number made within a step are
+///   not told apart.
+/// - Windows: `windows:<file number>-<creation time>`, from `contain::volume::folder_identity`. NTFS and
+///   ReFS do not give a number twice. The time goes with it because the numbers of two disks can be equal:
+///   the top folder of every NTFS disk has the same one.
+///
+/// `None` means "not known", never "no folder": it cannot be read, or what the disk says is not
+/// reliable. On Windows that is FAT and exFAT (the number is a place on the disk), everything reached over the
+/// network (a server calls its disk NTFS whatever it is) and disks without a real path. The creation
+/// time alone is never used: any program can set it.
+///
+/// A copy of a whole disk, and a disk put back to a snapshot, has the same numbers and times: the folder there
+/// is the same one here. Whether that is right depends on what the caller is about to do with it.
 pub fn root_identity(path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(path).ok()?;
-        Some(format!("posix:{}:{}", meta.dev(), meta.ino()))
+        let made = meta.created().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_nanos());
+        let time = if made == 0 { String::new() } else { format!(":{made}") };
+        Some(format!("posix:{}:{}{time}", meta.dev(), meta.ino()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
-        None
+        let real = std::fs::canonicalize(path).ok()?;
+        if !on_a_drive(&real) {
+            return None;
+        }
+        contain::volume::folder_identity(&real).ok().map(|identity| format!("windows:{identity}"))
+    }
+}
+
+/// Whether `real`, as `std::fs::canonicalize` gives it, is on a drive of this computer. A drive letter that
+/// stands for a network share has become the `\\?\UNC\` path of the share there.
+#[cfg(windows)]
+fn on_a_drive(real: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(real.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_) | Prefix::Disk(_)))
+}
+
+/// What two identities say about the folder at the registered path. Three answers and no `bool`, so
+/// that a caller has to say what it does with each.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameFolder {
+    /// It is the folder that was registered.
+    Same,
+    /// It is another folder.
+    Different,
+    /// Nothing can be said. NEVER treat this as `Same`: it is no evidence that the folder is the one the
+    /// user agreed to.
+    Unknown,
+}
+
+/// Compares the identity kept at registration with the one [`root_identity`] gives now.
+///
+/// - `posix:`: the inode number and the creation time both have to be equal. The device number changes when
+///   a disk is mounted again, so it is not compared. A row made before the time was kept is compared by the
+///   inode number alone, as it always was: a number that was given again to a new folder then reads as
+///   `Same`. With a time in the row and none now, nothing can be said.
+/// - `windows:`: the number and the creation time both have to be equal. A program that sets the creation
+///   time of the folder makes it another one here.
+/// - [`SameFolder::Unknown`] when either is missing (every row made on Windows before there was an
+///   identity), cannot be read, or the two are of different kinds.
+pub fn compare_identity(registered: Option<&str>, now: Option<&str>) -> SameFolder {
+    match (registered.and_then(Identity::parse), now.and_then(Identity::parse)) {
+        (Some(Identity::Posix { ino: a, made: was }), Some(Identity::Posix { ino: b, made: is })) => match (was, is) {
+            (Some(_), None) => SameFolder::Unknown,
+            (Some(was), Some(is)) if was != is => SameFolder::Different,
+            _ if a == b => SameFolder::Same,
+            _ => SameFolder::Different,
+        },
+        (Some(a @ Identity::Windows { .. }), Some(b @ Identity::Windows { .. })) if a == b => SameFolder::Same,
+        (Some(Identity::Windows { .. }), Some(Identity::Windows { .. })) => SameFolder::Different,
+        _ => SameFolder::Unknown,
+    }
+}
+
+/// The part of an identity that is compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Identity {
+    /// `made` is `None` in the form without the creation time.
+    Posix {
+        ino: u64,
+        made: Option<u128>,
+    },
+    Windows {
+        number: u128,
+        made: u128,
+    },
+}
+
+impl Identity {
+    /// `None` for everything [`root_identity`] does not write, and for the number 0, with which a file system
+    /// says that it has none.
+    fn parse(text: &str) -> Option<Identity> {
+        /// Digits as `format!` writes them: no sign, no space, no leading zero.
+        fn number<T: std::str::FromStr + ToString>(text: &str) -> Option<T> {
+            text.parse::<T>().ok().filter(|n| n.to_string() == text)
+        }
+        if let Some(rest) = text.strip_prefix("posix:") {
+            let (dev, ino) = rest.split_once(':')?;
+            number::<u64>(dev)?;
+            let (ino, made) = match ino.split_once(':') {
+                Some((ino, made)) => (ino, Some(number::<u128>(made).filter(|made| *made != 0)?)),
+                None => (ino, None),
+            };
+            return number(ino).filter(|ino| *ino != 0).map(|ino| Identity::Posix { ino, made });
+        }
+        let (folder, made) = text.strip_prefix("windows:")?.split_once('-')?;
+        let (folder, made) = (number(folder)?, number(made)?);
+        (folder != 0 && made != 0).then_some(Identity::Windows { number: folder, made })
     }
 }
 
@@ -368,3 +474,7 @@ pub fn remove(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     }
     Ok(changed > 0)
 }
+
+#[cfg(test)]
+#[path = "registry_identity_tests.rs"]
+mod identity_tests;
