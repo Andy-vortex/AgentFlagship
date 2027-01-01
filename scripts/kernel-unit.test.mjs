@@ -29,7 +29,7 @@ const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `loc
 // Written out here too: a module that is taken off the list goes back to core, whose job has no time for it.
 const RUNS = ['lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
 const CARRY = ['orchestrator::carry_on::'];
-const POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::'].map(m => 'orchestrator::' + m);
+const POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::', 'supervisor_fit_tests::'].map(m => 'orchestrator::' + m);
 const GIT = ['orchestrator::git_'];
 const WORKTREES = ['orchestrator::take_back', 'worktree::', 'worktree_quarantine::'];
 const KEPT = ['away', 'in_use', 'kept', 'left'].map(m => `orchestrator::local_${m}_tests::`);

@@ -453,6 +453,29 @@ async fn who_ranks_too_high_to_be_reviewed_does_not_stand_in() {
     case.e.f.shutdown_current().await;
 }
 
+/// One who would only take over is raised between the record and the registration: he is off the list of the run that
+/// begins or goes on, in memory too, or the next time the run is stored would bring him back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stand_in_who_is_raised_before_the_run_is_registered_is_off_its_list() {
+    let ranked = |rank: i64| {
+        format!("UPDATE org_positions SET rank = {rank} WHERE id = (SELECT position_id FROM org_members WHERE agent_id = 'opencode');")
+    };
+    for entry in [Entry::Approve, Entry::Resume] {
+        let mut case = Case::new(entry).await;
+        case.e.sql(ranked(5)).await;
+        let raised = ranked(1);
+        test_hook::arm(&format!("dispatch_before_first_write:{}", case.e.f.session_id), move |state| async move {
+            let other = rusqlite::Connection::open(state.data_dir.join("history.db")).unwrap();
+            assert_eq!(other.execute(&raised, []).unwrap(), 1);
+        });
+        case.begin().await.unwrap();
+        let run = case.ended(&["PUBLISHED", "REVIEWED", "BLOCKED", "INTERRUPTED"]).await;
+        let on = |id: &str| run["routes"]["a1"].as_array().unwrap().iter().any(|e| e["agentId"] == id);
+        assert!(on("codex") && !on("opencode"), "{entry:?}: {}", run["routes"]);
+        case.e.f.shutdown_current().await;
+    }
+}
+
 /// For a run that goes on, everybody who worked on it counts, and what it began under: the review at its end asks both.
 #[tokio::test(flavor = "multi_thread")]
 async fn going_on_asks_what_the_review_will_ask() {

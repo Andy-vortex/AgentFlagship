@@ -763,7 +763,7 @@ const LEFT: &str = "没有开始：保存任务时出错，没有派工";
 /// becomes one its user can go on with or end, and the session no longer counts as working. What is told.
 pub(super) async fn left_unstarted(state: &Shared, session_id: &str, run_id: &str, why: &str) -> String {
     // A refusal is a sentence of its own, which begins and ends like one.
-    let why = why.strip_prefix(supervise::NOT_GIVEN).map_or(why, |why| why.trim_end_matches('。'));
+    let why = why.strip_prefix(supervise::NOT_GIVEN).unwrap_or(why).trim_end_matches('。');
     let told = format!("方案没有开始，也没有派工：{why}");
     if state.orchestrator.registry().run(run_id).is_some() {
         return told;
