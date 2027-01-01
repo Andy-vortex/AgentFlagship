@@ -232,7 +232,7 @@ export const MemberProfilePanel: React.FC<PanelProps> = ({ agentId, onClose, ini
               <button
                 key={key} type="button" ref={key === tab ? tabRef : undefined} data-testid={`member-profile-tab-${key}`} {...tabs.tab(key)} onClick={() => setTab(key)}
                 className={`h-8 px-3 -mb-px border-b-2 text-ao-body cursor-pointer transition-colors duration-ao-fast ${
-                  key === tab ? 'border-ao-accent text-ao-primary font-medium' : 'border-transparent text-ao-secondary hover:text-ao-primary'}`}
+                  key === tab ? 'border-[var(--ao-accent)] text-ao-primary font-medium' : 'border-transparent text-ao-secondary hover:text-ao-primary'}`}
               >
                 {label}
               </button>

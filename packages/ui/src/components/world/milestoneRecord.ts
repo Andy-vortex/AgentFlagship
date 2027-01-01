@@ -76,6 +76,13 @@ export function dayText(at: number, now: number): string {
   return `${d.getFullYear() === today.getFullYear() ? '' : `${d.getFullYear()} 年 `}${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
 
+/** The same for the narrow card of a badge: 「12月3日」, and only digits with the year of another one, so it fits on one line. */
+export function badgeDayText(at: number, now: number): string {
+  const d = new Date(at);
+  const text = dayText(at, now);
+  return /年/.test(text) ? `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ` : text.replaceAll(' ', '');
+}
+
 // ---- the open record ---------------------------------------------------------------------------
 
 interface RecordState {

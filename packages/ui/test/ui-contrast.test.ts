@@ -270,3 +270,43 @@ test('small text written straight on the canvas, the system messages first: >= 4
     }
   }
 });
+
+const office = readFileSync(new URL('../src/office3d/office3d.css', import.meta.url), 'utf8');
+const profilePanel = readFileSync(new URL('../src/components/world/MemberProfilePanel.tsx', import.meta.url), 'utf8');
+
+/** A colour of a theme, see-through or not, on what it lies on. */
+const on = (value: string, ground: Rgb): Rgb => (value.startsWith('rgba') ? rgbaOver(value, ground) : hexToRgb(value));
+/** What filter: grayscale(1) makes of a colour. */
+const grey = ([r, g, b]: Rgb): Rgb => { const v = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b); return [v, v, v]; };
+
+test('the Zz over a sleeper reads >= 4.5:1 on its chip, light and dark, in colour and in grey', () => {
+  const rule = office.match(/\.o3d-mood\[data-mood='lunch'\],\s*\.o3d-mood\[data-mood='asleep'\]\s*\{([^}]+)\}/)?.[1];
+  assert.ok(rule, 'the rule of the two sleeping chips');
+  const ink = rule.match(/(?:^|[\s;])color:\s*var\(--([a-z-]+)\)/)?.[1];
+  const ground = rule.match(/background:\s*var\(--([a-z-]+)\)/)?.[1];
+  const tint = rule.match(/linear-gradient\(var\(--([a-z-]+)\),\s*var\(--\1\)\)/)?.[1];
+  assert.ok(ink && ground && tint, 'ink, ground and tint are tokens');
+  for (const [name, block] of Object.entries(themes)) {
+    const chip = on(token(block, tint), hexToRgb(token(block, ground)));
+    const text = on(token(block, ink), chip);
+    for (const [how, ratio] of [['colour', contrastRatio(text, chip)], ['grey', contrastRatio(grey(text), grey(chip))]] as const) {
+      assert.ok(ratio >= 4.5, `${name}, ${how}: Zz ${ratio.toFixed(2)}:1 < 4.5:1`);
+    }
+  }
+});
+
+test('the line under the open tab of a profile is >= 3:1 on the panel, light and dark, in colour and in grey', () => {
+  const chosen = profilePanel.match(/key === tab \? '([^']+)'/)?.[1];
+  assert.ok(chosen, 'the classes of the open tab');
+  const named = chosen.split(' ').find((c) => c.startsWith('border-'))!;
+  const name = named.match(/^border-\[(?:color:)?var\(--([a-z-]+)\)\]$/)?.[1]
+    ?? css.match(new RegExp(`\\.${named}\\s*\\{\\s*border-color:\\s*var\\(--([a-z-]+)\\)`))?.[1];
+  assert.ok(name, `${named} is a colour of the theme`);
+  for (const [theme, block] of Object.entries(themes)) {
+    const panel = hexToRgb(token(block, 'ao-bg-surface'));
+    const line = on(token(block, name), panel);
+    for (const [how, ratio] of [['colour', contrastRatio(line, panel)], ['grey', contrastRatio(grey(line), grey(panel))]] as const) {
+      assert.ok(ratio >= 3, `${theme}, ${how}: tab line ${ratio.toFixed(2)}:1 < 3:1`);
+    }
+  }
+});
