@@ -121,7 +121,7 @@ async fn confirm_plan(state: &Shared, session: &Value, shown: Option<&str>) -> S
     }
     let plan = &card["planPayload"];
     let request = json!({"planId": plan["planId"], "messageId": card["id"], "revisionCount": plan["revisionCount"], "shown": shown});
-    super::approve::approve(state, session_id, &request).await.map_err(|refused| refused.message)
+    super::approve::approve_as(state, session_id, &request, super::stopping::Caller::Background).await.map_err(|refused| refused.message)
 }
 
 async fn plan_directive(

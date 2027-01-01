@@ -279,6 +279,55 @@ impl Halted {
 /// What the conversation says of a stop that found nothing it was too late for.
 const STOPPED: &str = "已紧急终止当前会话全部活跃执行线程。";
 
+/// Serializes the synchronous in-memory claim step of `stop_session` so concurrent clicks
+/// cannot both claim the same run or worker. Held with no `.await` and no disk I/O inside.
+struct StopClaim {
+    lock: std::sync::Mutex<()>,
+    #[cfg(test)]
+    held: std::sync::atomic::AtomicBool,
+}
+
+impl StopClaim {
+    const fn new() -> Self {
+        Self {
+            lock: std::sync::Mutex::new(()),
+            #[cfg(test)]
+            held: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn lock(&self) -> StopClaimGuard<'_> {
+        let guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        #[cfg(test)]
+        self.held.store(true, Ordering::SeqCst);
+        StopClaimGuard {
+            _guard: guard,
+            #[cfg(test)]
+            held: &self.held,
+        }
+    }
+
+    #[cfg(test)]
+    fn is_locked(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
+    }
+}
+
+struct StopClaimGuard<'a> {
+    _guard: std::sync::MutexGuard<'a, ()>,
+    #[cfg(test)]
+    held: &'a std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl Drop for StopClaimGuard<'_> {
+    fn drop(&mut self) {
+        self.held.store(false, Ordering::SeqCst);
+    }
+}
+
+static STOP_CLAIM: StopClaim = StopClaim::new();
+
 /// `stopAll` for one session: cancels its planning and its unfinished runs and stops their workers. When it
 /// returns, none of the runs it stopped merges or writes anything any more; the ones it came too late for
 /// are named. It counts from the click and never fails for a database that is busy: what is to be stored of
@@ -286,45 +335,67 @@ const STOPPED: &str = "已紧急终止当前会话全部活跃执行线程。";
 pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted> {
     let registry = state.orchestrator.registry();
     let clicked = util::now_ms();
-    // First, so that what was asked for before and is no run yet does not become one.
-    registry.stops.stop(session_id);
-    let planning = state.orchestrator.cancel_planner(session_id);
-    let runs = registry.runs_of_session(session_id);
-    let last = runs.last().cloned();
-    let mut landing = Vec::new();
-    let mut stopped = Vec::new();
-    let mut landed = Vec::new();
-    let mut unsure = false;
-    for (_, ctl) in runs.into_iter().filter(|(_, c)| !c.feedback.load(Ordering::SeqCst)) {
-        match ctl.stops.stop() {
-            // A merge that is only being recorded does not begin any more.
-            Phase::Stopped | Phase::Recording { .. } => stopped.push(ctl.run_id.clone()),
-            Phase::Landing { .. } => landing.push(ctl.clone()),
-            Phase::Landed => landed.push(ctl.clone()),
-            Phase::Unsure => unsure = true,
-            // It has ended by itself, without a merge.
-            Phase::Over | Phase::Open => continue,
+    before_stop_claim_for_test(session_id).await;
+    let (mut planning, last, landing, mut stopped, mut landed, mut unsure, worker_stopped) = {
+        let _claim = STOP_CLAIM.lock();
+        // First, so that what was asked for before and is no run yet does not become one.
+        registry.stops.stop(session_id);
+        let planning = state.orchestrator.cancel_planner(session_id);
+        let runs = registry.runs_of_session(session_id);
+        let last = runs.last().cloned();
+        let mut landing = Vec::new();
+        let mut stopped = Vec::new();
+        let mut landed = Vec::new();
+        let mut unsure = false;
+        for (_, ctl) in runs.into_iter().filter(|(_, c)| !c.feedback.load(Ordering::SeqCst)) {
+            let before = ctl.stops.phase();
+            between_phase_and_stop_for_test(session_id);
+            let claimed = matches!(before, Phase::Open | Phase::Recording { wanted: false } | Phase::Landing { wanted: false });
+            match ctl.stops.stop() {
+                // A merge that is only being recorded does not begin any more.
+                Phase::Stopped | Phase::Recording { .. } => {
+                    if claimed {
+                        stopped.push(ctl.run_id.clone());
+                    }
+                }
+                Phase::Landing { .. } => landing.push((ctl.clone(), claimed)),
+                Phase::Landed => landed.push(ctl.clone()),
+                Phase::Unsure => unsure = true,
+                // It has ended by itself, without a merge.
+                Phase::Over | Phase::Open => continue,
+            }
+            let _ = ctl.abort.send(true);
         }
-        let _ = ctl.abort.send(true);
+        let mut worker_stopped = false;
+        for rt in registry.runtimes().into_iter().filter(|r| r.session_id == session_id) {
+            if !rt.aborted_by_user.swap(true, Ordering::SeqCst) {
+                worker_stopped = true;
+            }
+            rt.cancel();
+            let (st, id) = (state.clone(), rt.thread_id.clone());
+            tokio::spawn(async move { st.pty.stop(&id).await });
+        }
+        (planning, last, landing, stopped, landed, unsure, worker_stopped)
+    };
+    // Claim waiting late-plan files outside `STOP_CLAIM`: directory scan is lock-free and each
+    // candidate is atomically flipped `stopped: false -> true` on disk under `late::FILES`.
+    if super::late::claim_waiting_plans(&state.data_dir, session_id) {
+        planning = true;
     }
     if !stopped.is_empty() {
         super::late::stop_reached(state, session_id, &stopped);
     }
     let waited = !landing.is_empty();
-    let mut halted = Halted { stopped: planning || !stopped.is_empty(), late: vec![], stored: false };
-    for rt in registry.runtimes().into_iter().filter(|r| r.session_id == session_id) {
-        halted.stopped = true;
-        rt.cancel();
-        let (st, id) = (state.clone(), rt.thread_id.clone());
-        tokio::spawn(async move { st.pty.stop(&id).await });
-    }
+    let mut halted = Halted { stopped: planning || !stopped.is_empty() || worker_stopped, late: vec![], stored: false };
     super::dispatch::schedule(state);
-    for ctl in landing {
+    for (ctl, claimed) in landing {
         if ctl.stops.landed().await {
             landed.push(ctl);
         } else if ctl.stops.stopped() {
-            halted.stopped = true;
-            stopped.push(ctl.run_id.clone());
+            if claimed {
+                halted.stopped = true;
+                stopped.push(ctl.run_id.clone());
+            }
         } else if ctl.stops.phase() == Phase::Unsure {
             unsure = true;
         }
@@ -344,7 +415,7 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
     if !halted.stopped
         && landed.is_empty()
         && let Some((run, ctl)) = last.filter(|(_, c)| c.stops.phase() == Phase::Landed)
-        && (session.is_some_and(|s| s["planStatus"] == "COMPLETED") || run.try_lock().is_err())
+        && (session.as_ref().is_some_and(|s| s["planStatus"] == "COMPLETED") || run.try_lock().is_err())
     {
         landed.push(ctl);
     }
@@ -360,6 +431,17 @@ pub async fn stop_session(state: &Shared, session_id: &str) -> ApiResult<Halted>
         }
     }
     let told = halted.told();
+    if !halted.stopped && told.is_none() {
+        let read_failed = session.is_none();
+        let stale_working = session.as_ref().is_some_and(|s| super::late::is_working_status(s["planStatus"].as_str().unwrap_or_default()));
+        let has_db_work = stored.iter().any(|run| super::late::at_work(run) && !super::runs::truthy(&run["cancelled"]));
+        if (!read_failed && (!stale_working || has_db_work)) || super::late::has_pending_idle_stop(&state.data_dir, session_id) {
+            halted.stored = true;
+            return Ok(halted);
+        }
+        halted.stored = super::late::stop(state, session_id, vec![super::late::Click::silent_idle(session_id, clicked)], stopped).await;
+        return Ok(halted);
+    }
     // A run that was merged after all sets the state of its session itself.
     let idle = told.is_none() || planning;
     let said = super::store::text_message(session_id, ("system", "系统"), "SYSTEM_EVENT", &told.unwrap_or_else(|| STOPPED.into()));
@@ -467,6 +549,95 @@ fn record_lifecycle_wait(state: &Shared, limit: Duration, waitable: usize, skipp
 #[cfg(not(test))]
 #[inline(always)]
 fn record_lifecycle_wait(_state: &Shared, _limit: Duration, _waitable: usize, _skipped: usize, _entered_timeout: bool, _timed_out: bool) {}
+
+#[cfg(test)]
+type StopRaceBarriers = (Arc<tokio::sync::Barrier>, Arc<std::sync::Barrier>);
+
+#[cfg(test)]
+static STOP_RACE_SEAM: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, StopRaceBarriers>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+struct StopRaceSeamGuard(String);
+
+#[cfg(test)]
+impl Drop for StopRaceSeamGuard {
+    fn drop(&mut self) {
+        STOP_RACE_SEAM.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+    }
+}
+
+#[cfg(test)]
+fn install_stop_race_seam(session_id: &str) -> StopRaceSeamGuard {
+    let start = Arc::new(tokio::sync::Barrier::new(2));
+    let handoff = Arc::new(std::sync::Barrier::new(2));
+    STOP_RACE_SEAM.lock().unwrap_or_else(|p| p.into_inner()).insert(session_id.to_string(), (start, handoff));
+    StopRaceSeamGuard(session_id.to_string())
+}
+
+#[cfg(test)]
+async fn before_stop_claim_for_test(session_id: &str) {
+    let start = STOP_RACE_SEAM.lock().unwrap_or_else(|p| p.into_inner()).get(session_id).map(|(s, _)| s.clone());
+    if let Some(barrier) = start {
+        barrier.wait().await;
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+async fn before_stop_claim_for_test(_session_id: &str) {}
+
+#[cfg(test)]
+fn between_phase_and_stop_for_test(session_id: &str) {
+    // Under `STOP_CLAIM`, the second click waits outside the lock and cannot reach this seam.
+    // Without `STOP_CLAIM`, both clicks deterministically meet at `handoff` after reading
+    // `Phase::Open` and before calling `ctl.stops.stop()`, failing every round.
+    if STOP_CLAIM.is_locked() {
+        return;
+    }
+    let handoff = STOP_RACE_SEAM.lock().unwrap_or_else(|p| p.into_inner()).get(session_id).map(|(_, h)| h.clone());
+    if let Some(handoff) = handoff {
+        tokio::task::block_in_place(|| handoff.wait());
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn between_phase_and_stop_for_test(_session_id: &str) {}
+
+#[cfg(test)]
+pub(crate) fn insert_open_run_for_test(state: &Shared, sid: &str, run_id: &str) -> Arc<RunCtl> {
+    let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+    let run = Arc::new(tokio::sync::Mutex::new(super::managed::Run {
+        run_id: run_id.into(),
+        session_id: sid.into(),
+        user_goal: "goal".into(),
+        thread_ids: vec![],
+        feedback_emitted: false,
+        workspace: state.workspace.clone(),
+        workspace_key: state.workspace.clone(),
+        policy: json!({}),
+        supervisor_id: "claude".into(),
+        tasks: vec![],
+        threads: vec![],
+        states: std::collections::HashMap::new(),
+        commits: std::collections::HashMap::new(),
+        locks: serde_json::Map::new(),
+        levels: std::collections::HashMap::new(),
+        cancelled: false,
+        finalizing: false,
+        evidence: serde_json::Map::new(),
+        integration: None,
+        allow_auto_publish: false,
+        abort: abort_rx,
+        candidate_sha: String::new(),
+        disable_prerequisites: false,
+        stops: Arc::default(),
+        not_begun: None,
+        unstarted: vec![],
+    }));
+    state.orchestrator.registry().insert(run, |o| RunCtl::new(run_id, sid, abort_tx, o)).unwrap()
+}
 
 #[cfg(test)]
 mod tests {
@@ -1061,3 +1232,23 @@ mod tests {
         super::super::exit_confirm::clear_for_test(&state);
     }
 }
+
+#[cfg(test)]
+#[path = "control_stop_tests.rs"]
+mod stop_tests;
+
+#[cfg(test)]
+#[path = "control_stop2d_tests.rs"]
+mod stop2d_tests;
+
+#[cfg(test)]
+#[path = "control_stop2e_tests.rs"]
+mod stop2e_tests;
+
+#[cfg(test)]
+#[path = "control_stop2e_entries_tests.rs"]
+mod stop2e_entries_tests;
+
+#[cfg(test)]
+#[path = "accstop2e_tests.rs"]
+mod accstop2e_tests;

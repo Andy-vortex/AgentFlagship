@@ -61,13 +61,21 @@ impl From<ApiError> for Refusal {
 
 /// `approvePlan`: marks the card approved, records the run and dispatches it. `req["shown"]` is the digest
 /// the card came with; it is compared before anything is begun, and again in the transaction that approves.
-pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), Refusal> {
-    stopping::on_behalf(Asked::now(state, session_id), carry_out(state, session_id, req)).await
+/// `caller` explicitly declares whether a synchronous caller waits for the answer or a background task runs it.
+pub async fn approve_as(state: &Shared, session_id: &str, req: &Value, caller: stopping::Caller) -> Result<(), Refusal> {
+    stopping::on_behalf(Asked::now(state, session_id), carry_out(state, session_id, req, caller)).await
 }
 
-async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), Refusal> {
+/// Test-only shorthand for synchronous button approval (`Caller::Sync`). Production entries must call
+/// [`approve_as`] with an explicit [`stopping::Caller`].
+#[cfg(test)]
+pub async fn approve(state: &Shared, session_id: &str, req: &Value) -> Result<(), Refusal> {
+    approve_as(state, session_id, req, stopping::Caller::Sync).await
+}
+
+async fn carry_out(state: &Shared, session_id: &str, req: &Value, caller: stopping::Caller) -> Result<(), Refusal> {
     let mut asked_for = None;
-    if let Err(why) = approve_card(state, session_id, req, &mut asked_for).await {
+    if let Err(why) = approve_card(state, session_id, req, caller, &mut asked_for).await {
         match asked_for {
             // Refused, and meanwhile another click on the same card was not: what the user wanted is under way.
             Some(card) if approved_meanwhile(state, &card).await.unwrap_or(false) => {}
@@ -79,7 +87,13 @@ async fn carry_out(state: &Shared, session_id: &str, req: &Value) -> Result<(), 
 }
 
 /// `asked_for`: the card, as long as this approval has not been recorded.
-async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: &mut Option<Value>) -> Result<(), Refusal> {
+async fn approve_card(
+    state: &Shared,
+    session_id: &str,
+    req: &Value,
+    caller: stopping::Caller,
+    asked_for: &mut Option<Value>,
+) -> Result<(), Refusal> {
     let plan_id = req["planId"].as_str().unwrap_or_default().to_string();
     let message_id = req["messageId"].as_str().map(str::to_string);
     // When another click before this one came to nothing, the card tells so, and this one was not given to that (`shown`).
@@ -212,8 +226,13 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
     let tasks = Some(Chosen { tasks: final_tasks.clone(), locked: locked.clone(), ways: ways.clone() });
     // The hold may have waited for long: what the user agreed to has to be so at this moment.
     let yes = Yes { sent, picked: shown::picked(req), disk: shown::disk(state, &folder).await?, tasks };
-    // The card stays as it is, to be approved again.
+    // The card stays, to be approved again. When nobody waits for the answer, the card and the conversation say so.
+    let notice = stopping::notice_of_approval(&run_id);
     if stopping::overtaken(state) {
+        if caller == stopping::Caller::Background {
+            let mark = take_back::to_mark(&card, stopping::NOT_STARTED, &approval);
+            stopping::tell_card_not_started(state, session_id, notice, mark).await;
+        }
         return Err(stopping::NOT_STARTED.into());
     }
     let start = Start { locked: locked.clone(), approval, ways };
@@ -233,8 +252,12 @@ async fn approve_card(state: &Shared, session_id: &str, req: &Value, asked_for: 
         hold,
         way: None, // in the record already, task by task
         turn: Some(turn.clone()),
+        caller,
+        notice: Some(notice),
     };
     match dispatch(state, session_id, &final_tasks, &goal, opts).await {
+        // The card went back with what the conversation was told, or will as soon as the database lets it.
+        Err(why) if caller == stopping::Caller::Background && why == stopping::NOT_STARTED => Err(why.into()),
         Err(why) => Err(take_back::take_back(state, &turn, &folder, &why).await.into()),
         begun => Ok(begun?),
     }
@@ -425,7 +448,7 @@ pub async fn as_shown(state: &Shared, session_id: &str, req: &Value) -> Result<(
     {
         req["shown"] = card["digest"].clone();
     }
-    approve(state, session_id, &req).await.map_err(|refused| refused.message)
+    approve_as(state, session_id, &req, stopping::Caller::Sync).await.map_err(|refused| refused.message)
 }
 
 /// The run record an approval writes with its card (`persistPlanMessage`).

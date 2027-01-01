@@ -754,7 +754,7 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 48] = [
+    const READERS: [&str; 50] = [
         "db.rs",
         "local/acc_lkr1r_tests.rs", // LKR1r: a dispatch by `@` while others read the folder; says its way only, reads no position
         "local/acclkr1s_tests.rs",  // ACCLKR1s: the same, checked by somebody else; says its way only, reads no position
@@ -768,6 +768,8 @@ fn nothing_else_reads_the_organization_yet() {
         "orchestrator/acck16d_tests.rs", // K16: the same while nothing is enforced, and when the organization cannot be read
         "orchestrator/approve.rs",       // R3b
         "orchestrator/batch_review.rs",  // R6: P1, P2 and G2 before the review and before the merge
+        "orchestrator/control_stop2d_tests.rs", // a stop before a task of the supervisor's tool: names that way in, reads no position
+        "orchestrator/control_stop_tests.rs", // a stop before the task of a member named with `@`: names that way in, reads no position
         "orchestrator/direct_late_refusal_tests.rs", // K16: positions that narrow between the first check and the first save
         "orchestrator/dispatch.rs",      // R3b
         "orchestrator/entry_limits_tests.rs",

@@ -598,8 +598,10 @@ async fn a_stop_that_is_stored_late_leaves_alone_what_came_after_it() {
         let f = Fixture::new(&format!("late-stop-{spoke}-{works}")).await;
         f.set_status("EXECUTING").await;
         for at in [1, 2] {
-            let (_, placed) =
-                put_down(&f.data, Record::Stop { session_id: f.session.clone(), clicks: vec![f.click(at)], runs: vec![RUN.into()] });
+            let (_, placed) = put_down(
+                &f.data,
+                Record::Stop { session_id: f.session.clone(), clicks: vec![f.click(at)], runs: vec![RUN.into()], not_started: vec![] },
+            );
             placed.unwrap();
         }
         assert_eq!(f.files(), 1);

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { before, describe, it } from 'node:test';
 import { suiteKernel, type EventSocket, type Kernel } from '../src/kernel.js';
+import { dbPath } from '../src/world-db.js';
 
 describe('sessions, messages and uploads', () => {
   const ref = suiteKernel();
@@ -217,10 +219,41 @@ describe('sessions, messages and uploads', () => {
     assert.equal((await kernel.api<any>('POST /api/sessions/{id}/compact', { params: { id: 'no-such-session' } })).status, 404);
   });
 
-  it('POST /api/sessions/{id}/stop-all answers ok', async () => {
+  it('POST /api/sessions/{id}/stop-all answers ok and writes nothing when nothing is active', async () => {
+    const before = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.messages.length;
+    const from = events.events.length;
     const stopped = await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: sessionId } });
     assert.equal(stopped.status, 200);
     assert.equal(stopped.body.ok, true);
+    const after = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } })).body.session.messages;
+    assert.equal(after.length, before, 'an idle stop-all writes no conversation message');
+    const added = events.events.slice(from).filter(e => e.type === 'MESSAGE_ADDED' && e.message?.sessionId === sessionId);
+    assert.equal(added.length, 0, 'an idle stop-all emits no MESSAGE_ADDED');
+  });
+
+  it('POST /api/sessions/{id}/stop-all resets stale EXECUTING with nothing active to IDLE without writing a message', async () => {
+    const created = await kernel.api<any>('POST /api/sessions', { body: { title: '陈旧执行态', workspacePath: kernel.workspace } });
+    assert.equal(created.status, 201);
+    const staleId = created.body.session.session.id;
+    const db = new DatabaseSync(dbPath(kernel.home));
+    try {
+      db.prepare("UPDATE sessions SET plan_status = 'EXECUTING' WHERE id = ?").run(staleId);
+    } finally {
+      db.close();
+    }
+    const beforeDetail = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: staleId } })).body.session;
+    assert.equal(beforeDetail.session.planStatus, 'EXECUTING');
+    const from = events.events.length;
+    const stopped = await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id: staleId } });
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.body.ok, true);
+    await events.waitFor('SESSION_UPDATED', e => e.session.id === staleId && e.session.planStatus === 'IDLE');
+    const afterDetail = (await kernel.api<any>('GET /api/sessions/{id}', { params: { id: staleId } })).body.session;
+    assert.equal(afterDetail.session.planStatus, 'IDLE');
+    assert.equal(afterDetail.messages.length, beforeDetail.messages.length, 'must write no stop message');
+    const added = events.events.slice(from).filter(e => e.type === 'MESSAGE_ADDED' && e.message?.sessionId === staleId);
+    assert.equal(added.length, 0, 'must emit no MESSAGE_ADDED');
+    assert.equal((await kernel.api<any>('DELETE /api/sessions/{id}', { params: { id: staleId } })).status, 200);
   });
 
   it('DELETE /api/sessions/{id} removes it; a second delete is 404', async () => {

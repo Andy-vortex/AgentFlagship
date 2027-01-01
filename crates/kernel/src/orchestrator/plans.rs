@@ -562,6 +562,7 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             allow_auto_publish: true,
             hold,
             turn: turn.clone(),
+            caller: super::stopping::Caller::Background,
             ..Default::default()
         };
         let tasks = plan_for_dispatch["proposedTasks"].as_array().cloned().unwrap_or_default();

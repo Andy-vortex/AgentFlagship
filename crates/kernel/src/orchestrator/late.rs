@@ -43,6 +43,7 @@ use sha2::{Digest, Sha256};
 
 use super::carry_on;
 use super::managed::{Run, emit};
+use super::stopping::Unstarted;
 use super::{runs, store as tables};
 use crate::db::Db;
 use crate::db::busy::NotStored;
@@ -65,6 +66,9 @@ const PLACE_OF_LATE_PLAN: &str = "这份方案在你点停止之后才到，放�
 const LATE_PLAN: &str = "下面这份方案在你点停止之后才到。它不会自动执行：要做就点批准，不做可以不管。";
 /// How the ids of the messages begin that tell a stop: a plan asks for them.
 pub const CLICK: &str = "msg_stop_";
+/// How the synthetic id of a silent stop click begins (resets a stale working `planStatus` to `IDLE`
+/// without inserting a conversation message or emitting `MESSAGE_ADDED`).
+const SILENT_CLICK: &str = "silent_stop_";
 /// The lists of a run's paid work, and what else of a snapshot was paid for: it is added also to a run that
 /// has ended meanwhile.
 const PAID: [&str; 2] = ["attempts", "calls"];
@@ -121,16 +125,40 @@ pub enum Record {
         clicks: Vec<Click>,
         /// The runs that were stopped.
         runs: Vec<String>,
+        /// The starts it overtook that nobody waited for; each has a click that tells of it.
+        #[serde(default)]
+        not_started: Vec<Unstarted>,
     },
 }
 
 /// One click on "stop", as the conversation tells it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Click {
-    /// The message, with its id ([`CLICK`]) and time.
+    /// The message, with its id ([`CLICK`]) and time. For a silent click ([`Click::silent_idle`]),
+    /// it is not inserted into `messages`; its `id` still deduplicates the click in a pending
+    /// `Record::Stop` file, and its `timestamp` is the click time for `spoke_since`.
     pub message: Value,
     /// Whether the session is idle after it.
     pub idle: bool,
+}
+
+impl Click {
+    /// A stop click that only clears a stale working `planStatus` (`PLANNING` / `EXECUTING`) to
+    /// `IDLE` without writing a conversation message or emitting `MESSAGE_ADDED`.
+    pub fn silent_idle(session_id: &str, clicked: i64) -> Self {
+        Self {
+            message: json!({
+                "id": format!("{SILENT_CLICK}{}", util::uuid_prefix(10)),
+                "sessionId": session_id,
+                "timestamp": clicked,
+            }),
+            idle: true,
+        }
+    }
+
+    pub(super) fn is_silent(&self) -> bool {
+        self.message["id"].as_str().is_some_and(|id| id.starts_with(SILENT_CLICK))
+    }
 }
 
 /// What became of a record in the database.
@@ -372,6 +400,10 @@ fn missing(conn: &Connection, run_id: &str, snapshot: &Value, message: Option<&V
 
 /// Whether `record` still belongs into the database. Reads only.
 fn check(conn: &Connection, record: &Record) -> ApiResult<Check> {
+    check_with(conn, record, None)
+}
+
+fn check_with(conn: &Connection, record: &Record, live: Option<&Shared>) -> ApiResult<Check> {
     let outdated = |why| Ok(Check::Outdated(why));
     match record {
         Record::Run { run_id, snapshot, message, threads } => {
@@ -417,11 +449,12 @@ fn check(conn: &Connection, record: &Record) -> ApiResult<Check> {
             Some(m) if m["planPayload"].is_object() => return outdated("那条消息已经有方案"),
             _ => {}
         },
-        Record::Stop { session_id, clicks, runs } => {
+        Record::Stop { session_id, clicks, runs, not_started } => {
             if repo::get_session(conn, session_id)?.is_none() {
                 return outdated("会话已经不在了");
             }
-            if new_clicks(conn, clicks)?.is_empty() && not_cancelled(conn, runs)?.is_empty() {
+            let stopped = all_stopped(runs, not_started);
+            if new_clicks(conn, session_id, clicks, &stopped, live)?.is_empty() && not_cancelled(conn, runs)?.is_empty() {
                 return Ok(Check::Stored);
             }
         }
@@ -429,11 +462,36 @@ fn check(conn: &Connection, record: &Record) -> ApiResult<Check> {
     Ok(Check::Go)
 }
 
-/// The clicks the conversation does not tell yet.
-fn new_clicks<'a>(conn: &Connection, clicks: &'a [Click]) -> ApiResult<Vec<&'a Click>> {
+/// Whether `status` is one of the session statuses that claim someone is working (`PLANNING` / `EXECUTING`).
+pub(super) fn is_working_status(status: &str) -> bool {
+    matches!(status, "PLANNING" | "EXECUTING")
+}
+
+/// Whether a silent stop click still needs to reset a stale working `planStatus` back to `IDLE`.
+pub(super) fn needs_idle_reset(conn: &Connection, session_id: &str, at: i64, stopped: &[String], live: Option<&Shared>) -> ApiResult<bool> {
+    if super::stopping::in_memory_work(live, session_id, stopped) {
+        return Ok(false);
+    }
+    let working = repo::get_session(conn, session_id)?.and_then(|s| s["planStatus"].as_str().map(is_working_status)).unwrap_or(false);
+    Ok(working && !spoke_since(conn, session_id, at)? && !works_on(conn, session_id, stopped)?)
+}
+
+/// The clicks the conversation does not tell yet (or silent clicks that still need to reset a stale working status).
+pub(super) fn new_clicks<'a>(
+    conn: &Connection,
+    session_id: &str,
+    clicks: &'a [Click],
+    stopped: &[String],
+    live: Option<&Shared>,
+) -> ApiResult<Vec<&'a Click>> {
     let mut new = Vec::new();
     for click in clicks {
-        if repo::get_message(conn, click.message["id"].as_str().unwrap_or_default())?.is_none() {
+        if click.is_silent() {
+            let at = click.message["timestamp"].as_i64().unwrap_or_default();
+            if click.idle && needs_idle_reset(conn, session_id, at, stopped, live)? {
+                new.push(click);
+            }
+        } else if repo::get_message(conn, click.message["id"].as_str().unwrap_or_default())?.is_none() {
             new.push(click);
         }
     }
@@ -441,7 +499,7 @@ fn new_clicks<'a>(conn: &Connection, clicks: &'a [Click]) -> ApiResult<Vec<&'a C
 }
 
 /// Those of the stopped `runs` that are not stored as such.
-fn not_cancelled(conn: &Connection, stopped: &[String]) -> ApiResult<Vec<(String, Value)>> {
+pub(super) fn not_cancelled(conn: &Connection, stopped: &[String]) -> ApiResult<Vec<(String, Value)>> {
     let mut open = Vec::new();
     for id in stopped {
         if let Some(run) = runs::get_run(conn, id)?.filter(|run| !runs::truthy(&run["cancelled"])) {
@@ -464,12 +522,18 @@ pub fn after_a_stop(conn: &Connection, record: &Record) -> ApiResult<bool> {
     Ok(*stopped || stopped_since(conn, session_id, *at)?.is_some())
 }
 
-fn spoke_since(conn: &Connection, session_id: &str, at: i64) -> ApiResult<bool> {
+pub(super) fn spoke_since(conn: &Connection, session_id: &str, at: i64) -> ApiResult<bool> {
     Ok(repo::list_messages(conn, session_id)?.iter().any(|m| m["type"] == "USER_TEXT" && m["timestamp"].as_i64() > Some(at)))
 }
 
 /// Stores what [`check`] let through.
+#[cfg(test)]
 fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
+    write_with(conn, record, None)
+}
+
+/// Stores what [`check_with`] let through.
+fn write_with(conn: &Connection, record: &Record, live: Option<&Shared>) -> ApiResult<Put> {
     let mut put = Put { new: true, ..Put::default() };
     match record {
         Record::Run { run_id, snapshot, message, threads } => {
@@ -537,19 +601,10 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
             let patch = tables::MessagePatch { content: Some(content.clone()), ..Default::default() };
             put.message = tables::update_message(conn, message_id, patch)?.map(|m| (m, false));
         }
-        Record::Stop { session_id, clicks, runs: stopped } => {
-            for (id, mut run) in not_cancelled(conn, stopped)? {
-                run["cancelled"] = json!(true);
-                runs::save_run(conn, &id, &run)?;
-            }
-            for click in new_clicks(conn, clicks)? {
-                repo::insert_message(conn, &click.message)?;
-                // Unless the session has gone on to something else before this could be stored.
-                let at = click.message["timestamp"].as_i64().unwrap_or_default();
-                if click.idle && !spoke_since(conn, session_id, at)? && !works_on(conn, session_id, stopped)? {
-                    tables::set_status(conn, session_id, "IDLE", None)?;
-                }
-            }
+        Record::Stop { session_id, clicks, runs: stopped, not_started } => {
+            let (changed, besides) = super::stopping::write_stop_record(conn, session_id, clicks, stopped, not_started, live)?;
+            put.besides.extend(besides);
+            put.new = changed;
         }
     }
     Ok(put)
@@ -558,8 +613,8 @@ fn write(conn: &Connection, record: &Record) -> ApiResult<Put> {
 /// Stores `record`; with the end of a run also, in the same transaction, that its session does not count as
 /// working any longer. Nobody reads the one without the other, and a kernel killed right after it leaves no
 /// session that works for ever: a start looks only at runs that have no end.
-fn put_with_rest(conn: &Connection, record: &Record) -> ApiResult<Put> {
-    let done = put(conn, record)?;
+fn put_with_rest_live(conn: &Connection, record: &Record, live: Option<&Shared>) -> ApiResult<Put> {
+    let done = put_with(conn, record, live)?;
     if let Record::Run { snapshot, .. } = record
         && let Some(session) = to_rest(conn, &done)?
     {
@@ -591,7 +646,7 @@ fn to_rest(conn: &Connection, done: &Put) -> ApiResult<Option<String>> {
 }
 
 /// Whether a run of the session is at work that is not one of the `stopped`.
-fn works_on(conn: &Connection, session_id: &str, stopped: &[String]) -> ApiResult<bool> {
+pub(super) fn works_on(conn: &Connection, session_id: &str, stopped: &[String]) -> ApiResult<bool> {
     Ok(repo::list_managed_runs(conn, Some(session_id))?
         .iter()
         .any(|run| at_work(run) && !runs::truthy(&run["cancelled"]) && !stopped.iter().any(|id| run["runId"] == id.as_str())))
@@ -646,24 +701,53 @@ fn late_plan(conn: &Connection, record: &Record, stop: i64) -> ApiResult<Put> {
 
 /// Stores `record` in the caller's transaction, once, unless something newer is there.
 pub fn put(conn: &Connection, record: &Record) -> ApiResult<Put> {
-    match check(conn, record)? {
-        Check::Go => write(conn, record),
+    put_with(conn, record, None)
+}
+
+/// Same as [`put`], checking live in-memory planning/run state while holding the SQLite write lock.
+pub(super) fn put_live(conn: &Connection, record: &Record, state: &Shared) -> ApiResult<Put> {
+    put_with(conn, record, Some(state))
+}
+
+fn put_with(conn: &Connection, record: &Record, live: Option<&Shared>) -> ApiResult<Put> {
+    match check_with(conn, record, live)? {
+        Check::Go => write_with(conn, record, live),
         Check::Outdated(why) => Ok(Put { dropped: Some(why), ..Put::default() }),
         Check::Stored => Ok(Put::default()),
     }
 }
 
+/// What a `Record::Stop` actually wrote in this transaction (empty when `Check::Stored` / no-op).
+struct StoredStop {
+    session_id: String,
+    messages: Vec<(Value, bool)>,
+}
+
+impl StoredStop {
+    fn from_put(record: &Record, done: &Put) -> Option<Self> {
+        let Record::Stop { session_id, .. } = record else { return None };
+        done.new.then(|| Self { session_id: session_id.clone(), messages: done.besides.clone() })
+    }
+}
+
 /// Does `job` for `record`, after storing the stop of its session that still waits, if there is one: what
-/// the user stopped does not come before the stop. Also returns that stop, to be told first.
-fn in_order<T>(tx: &Transaction, dir: &Path, record: &Record, job: impl FnOnce() -> ApiResult<T>) -> ApiResult<(Option<Record>, T)> {
+/// the user stopped does not come before the stop. Also returns that stop when it actually wrote changes, to be told first.
+fn in_order<T>(
+    tx: &Transaction,
+    dir: &Path,
+    record: &Record,
+    live: Option<&Shared>,
+    job: impl FnOnce() -> ApiResult<T>,
+) -> ApiResult<(Option<StoredStop>, T)> {
     let stop = match record {
         Record::Plan { session_id, .. } => read(&stop_file(dir, session_id)),
         _ => None,
     };
-    if let Some(stop) = &stop {
-        put(tx, stop)?;
-    }
-    Ok((stop, job()?))
+    let stored = match &stop {
+        Some(stop) => StoredStop::from_put(stop, &put_with(tx, stop, live)?),
+        None => None,
+    };
+    Ok((stored, job()?))
 }
 
 // ---- the files ----
@@ -690,20 +774,78 @@ pub(super) fn file_named(data_dir: &Path, name: &str) -> PathBuf {
 /// Held to replace or remove a file, so that a newer record never goes with an older one.
 static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Whether `there` on disk has no newer content than `record` and can be removed after `record` is stored.
+/// Flipping `stopped: false -> true` on a `Record::Plan` only marks it as claimed by a stop and does not
+/// carry newer plan payload that must be re-stored once the plan is already in the database.
+fn same_for_remove(there: &Record, record: &Record) -> bool {
+    if there == record {
+        return true;
+    }
+    match (there, record) {
+        (
+            Record::Plan { session_id: s1, message_id: m1, message: msg1, payload: p1, skill: sk1, at: a1, .. },
+            Record::Plan { session_id: s2, message_id: m2, message: msg2, payload: p2, skill: sk2, at: a2, .. },
+        ) => s1 == s2 && m1 == m2 && msg1 == msg2 && p1 == p2 && sk1 == sk2 && a1 == a2,
+        _ => false,
+    }
+}
+
 /// Removes the file of a record that is dealt with, unless a newer one took its place.
 fn remove(path: &Path, record: &Record) -> bool {
     let _turn = FILES.lock().unwrap_or_else(|p| p.into_inner());
-    let newer = read(path).is_some_and(|there| there != *record);
+    let newer = read(path).is_some_and(|there| !same_for_remove(&there, record));
     if !newer {
         let _ = fs::remove_file(path);
     }
     !newer
 }
 
+/// Whether a pending `Record::Stop` file on disk for `session_id` already carries an `idle: true` click.
+pub(super) fn has_pending_idle_stop(data_dir: &Path, session_id: &str) -> bool {
+    matches!(read(&stop_file(data_dir, session_id)), Some(Record::Stop { clicks, .. }) if clicks.iter().any(|c| c.idle))
+}
+
 /// Puts down which runs a stop has reached, before anything is waited for: the [`stop`] that follows takes
 /// it along, and a kernel killed before that leaves it to the next one.
 pub fn stop_reached(state: &Shared, session: &str, runs: &[String]) {
-    let _ = put_down(&state.data_dir, Record::Stop { session_id: session.into(), clicks: vec![], runs: runs.to_vec() });
+    let rec = Record::Stop { session_id: session.into(), clicks: vec![], runs: runs.to_vec(), not_started: vec![] };
+    let _ = put_down(&state.data_dir, rec);
+}
+
+/// Claims any unclaimed `Record::Plan` files waiting in `late-verdicts` for `session_id` by atomically
+/// flipping `stopped: false -> true` on disk under `FILES`.
+///
+/// The directory scan runs outside `FILES` (and outside any global stop lock) so disk I/O never blocks
+/// stops on other sessions; each candidate is re-read and updated atomically under `FILES`, so concurrent
+/// clicks or a post-restart click can claim a waiting plan at most once.
+pub(super) fn claim_waiting_plans(data_dir: &Path, session_id: &str) -> bool {
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(data_dir.join(DIR)).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path.extension().is_some_and(|e| e == "json")
+            && let Some(Record::Plan { session_id: sid, stopped: false, .. }) = read(&path)
+            && sid == session_id
+        {
+            candidates.push(path);
+        }
+    }
+    if candidates.is_empty() {
+        return false;
+    }
+    let mut claimed = false;
+    for path in candidates {
+        let _turn = FILES.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(Record::Plan { session_id: sid, message_id, message, payload, skill, at, stopped: false }) = read(&path)
+            && sid == session_id
+        {
+            let updated = Record::Plan { session_id: sid, message_id, message, payload, skill, at, stopped: true };
+            if place(data_dir, &path, &updated).is_ok() {
+                claimed = true;
+            }
+        }
+    }
+    claimed
 }
 
 /// Puts `record` down, with what is there of its run already, and returns it as it is in the file now. Not
@@ -718,13 +860,19 @@ fn put_down(data_dir: &Path, mut record: Record) -> (Record, io::Result<PathBuf>
             threads.extend(new);
             *message = message.take().or(said);
         }
-        (Record::Stop { clicks, runs, .. }, Some(Record::Stop { clicks: earlier, runs: stopped, .. })) => {
+        (
+            Record::Stop { clicks, runs, not_started, .. },
+            Some(Record::Stop { clicks: earlier, runs: stopped, not_started: earlier_ns, .. }),
+        ) => {
             let new = std::mem::take(clicks);
             *clicks = earlier.into_iter().filter(|c| !new.iter().any(|n| n.message["id"] == c.message["id"])).collect();
             clicks.extend(new);
             let new = std::mem::take(runs);
             *runs = stopped.into_iter().filter(|id| !new.contains(id)).collect();
             runs.extend(new);
+            let new = std::mem::take(not_started);
+            *not_started = earlier_ns.into_iter().filter(|start| !new.contains(start)).collect();
+            not_started.extend(new);
         }
         _ => {}
     }
@@ -890,7 +1038,9 @@ async fn replay(data_dir: &Path, db: &Db) -> (usize, Waiting, Vec<String>) {
             Ok(Check::Go) if locked => Err(NotStored::NotNow(ApiError::unavailable())),
             Ok(Check::Go) => {
                 let (record, dir) = (record.clone(), data_dir.to_path_buf());
-                db.write_late(|| false, move |tx| in_order(tx, &dir, &record, || put_left_alone(tx, &record))).await.map(|(_, done)| done)
+                db.write_late(|| false, move |tx| in_order(tx, &dir, &record, None, || put_left_alone(tx, &record)))
+                    .await
+                    .map(|(_, done)| done)
             }
         };
         match done {
@@ -919,6 +1069,20 @@ async fn replay(data_dir: &Path, db: &Db) -> (usize, Waiting, Vec<String>) {
 fn runs_of(record: &Record) -> Vec<String> {
     match record {
         Record::Run { run_id, .. } => vec![run_id.clone()],
+        Record::Stop { runs, not_started, .. } => all_stopped(runs, not_started),
+        _ => vec![],
+    }
+}
+
+/// The runs a stop has reached, and those it kept from starting.
+pub(super) fn all_stopped(runs: &[String], not_started: &[Unstarted]) -> Vec<String> {
+    runs.iter().chain(not_started.iter().filter_map(|start| start.run_id.as_ref())).cloned().collect()
+}
+
+/// Runs that need `interrupt` once `record` is stored: one that was kept from starting has its end by then.
+fn interrupt_runs_of(record: &Record) -> Vec<String> {
+    match record {
+        Record::Run { run_id, .. } => vec![run_id.clone()],
         Record::Stop { runs, .. } => runs.clone(),
         _ => vec![],
     }
@@ -939,7 +1103,7 @@ where
     T: Send + 'static,
     F: Fn(&Transaction, &Record) -> ApiResult<T> + Clone + Send + 'static,
 {
-    let (work, told) = begin(state, record, job);
+    let (work, told) = begin(state, record, job, |_| None);
     tokio::spawn(work);
     async move { told.await.unwrap_or_else(|_| Err(ApiError::unavailable())) }
 }
@@ -947,7 +1111,12 @@ where
 type Told<T> = tokio::sync::oneshot::Receiver<ApiResult<T>>;
 
 /// Puts `record` down; what is left to do for it, and where its outcome is told.
-fn begin<T, F>(state: &Shared, record: Record, job: F) -> (impl Future<Output = ()> + Send + use<T, F>, Told<T>)
+fn begin<T, F>(
+    state: &Shared,
+    record: Record,
+    job: F,
+    stop_put: fn(&T) -> Option<&Put>,
+) -> (impl Future<Output = ()> + Send + use<T, F>, Told<T>)
 where
     T: Send + 'static,
     F: Fn(&Transaction, &Record) -> ApiResult<T> + Clone + Send + 'static,
@@ -964,7 +1133,7 @@ where
         Kept::Memory(Box::new(record.clone()), error)
     });
     let (tell, told) = tokio::sync::oneshot::channel();
-    (carry(state.clone(), record, verdict, kept, job, tell), told)
+    (carry(state.clone(), record, verdict, kept, job, stop_put, tell), told)
 }
 
 /// Where a record is until the database takes it.
@@ -1031,6 +1200,7 @@ async fn carry<T, F>(
     verdict: Option<Value>,
     kept: Kept,
     job: F,
+    stop_put: fn(&T) -> Option<&Put>,
     tell: tokio::sync::oneshot::Sender<ApiResult<T>>,
 ) where
     T: Send + 'static,
@@ -1039,13 +1209,13 @@ async fn carry<T, F>(
     let ending = || state.orchestrator.shutting_down();
     // Before the try: a write that gets through right after it counts.
     let written = state.db.written();
-    let (to_store, dir) = (record.clone(), state.data_dir.clone());
-    match state.db.write_late(ending, move |tx| in_order(tx, &dir, &to_store, || job(tx, &to_store))).await {
+    let (to_store, dir, st) = (record.clone(), state.data_dir.clone(), state.clone());
+    match state.db.write_late(ending, move |tx| in_order(tx, &dir, &to_store, Some(&st), || job(tx, &to_store))).await {
         Ok((stop, done)) => {
             // First the file: the caller may look for it (`held_up`).
             kept.done_with(&record);
-            if let Some(stop) = stop.as_ref().or(matches!(record, Record::Stop { .. }).then_some(&record)) {
-                tell_stop(&state, stop).await;
+            if let Some(stop) = stop.or_else(|| stop_put(&done).and_then(|p| StoredStop::from_put(&record, p))) {
+                tell_stop(&state, &stop).await;
             }
             let _ = tell.send(Ok(done));
         }
@@ -1081,10 +1251,17 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
         }
         written = state.db.written();
         let Some(record) = kept.read() else { return };
-        let (to_store, dir) = (record.clone(), state.data_dir.clone());
+        let (to_store, dir, st) = (record.clone(), state.data_dir.clone(), state.clone());
         let left_alone = matches!(&record, Record::Run { run_id, .. } if state.orchestrator.registry().run(run_id).is_none());
-        let put = if left_alone { put_left_alone } else { put_with_rest };
-        let (stop, done) = match state.db.write_soon(move |tx| in_order(tx, &dir, &to_store, || put(tx, &to_store))).await {
+        let (stop, done) = match state
+            .db
+            .write_soon(move |tx| {
+                in_order(tx, &dir, &to_store, Some(&st), || {
+                    if left_alone { put_left_alone(tx, &to_store) } else { put_with_rest_live(tx, &to_store, Some(&st)) }
+                })
+            })
+            .await
+        {
             Ok(done) => done,
             Err(why) => {
                 let again = matches!(why, NotStored::Refused(_));
@@ -1101,18 +1278,22 @@ async fn later(state: Shared, kept: Kept, mut written: Written) {
         if let Some(why) = done.dropped {
             dropped(&record, why);
         }
-        if let Some(stop) = stop.as_ref().or(matches!(record, Record::Stop { .. }).then_some(&record)) {
-            tell_stop(&state, stop).await;
+        if let Some(stop) = stop {
+            tell_stop(&state, &stop).await;
         }
         if done.new {
-            stored_late(&state, &record, done).await;
+            if let Some(stop) = StoredStop::from_put(&record, &done) {
+                tell_stop(&state, &stop).await;
+            } else {
+                stored_late(&state, &record, done).await;
+            }
         }
         if !kept.done_with(&record) {
             (pause, refused) = (PAUSE, false);
             continue;
         }
         // Left alone at the start, and nobody works for it. One that waits for another record goes with that.
-        for left in runs_of(&record) {
+        for left in interrupt_runs_of(&record) {
             interrupt(&state, left).await;
         }
         return;
@@ -1174,21 +1355,18 @@ pub fn tell_messages(state: &Shared, done: &Put) {
     }
 }
 
-/// Tells the clients of a stop that is stored now. A message they know already changes nothing.
-async fn tell_stop(state: &Shared, stop: &Record) {
-    let Record::Stop { session_id, clicks, .. } = stop else { return };
-    let (sid, ids) = (session_id.clone(), clicks.iter().filter_map(|c| c.message["id"].as_str().map(str::to_string)).collect::<Vec<_>>());
-    let stored = state.db.call(move |conn| {
-        let told: Vec<Value> = ids.iter().filter_map(|id| repo::get_message(conn, id).transpose()).collect::<ApiResult<_>>()?;
-        Ok((told, repo::get_session(conn, &sid)?))
-    });
-    let Ok((told, session)) = stored.await else { return };
-    for message in told {
-        emit(state, "MESSAGE_ADDED", "message", message);
+/// Tells the clients of a stop that wrote new changes just now.
+async fn tell_stop(state: &Shared, stop: &StoredStop) {
+    for (message, new) in &stop.messages {
+        emit(state, if *new { "MESSAGE_ADDED" } else { "MESSAGE_UPDATED" }, "message", message.clone());
     }
-    if let Some(session) = session {
+    let sid = stop.session_id.clone();
+    if let Ok(Some(session)) = state.db.call(move |conn| repo::get_session(conn, &sid)).await {
+        if stop.messages.iter().any(|(_, new)| !new) && session["planStatus"] == "AWAITING_PLAN_APPROVAL" {
+            super::take_back::waits_again(state, session["supervisorAgentId"].as_str().unwrap_or_default());
+        }
         emit(state, "SESSION_UPDATED", "session", session);
-        let _ = state.announce_agents_of(session_id).await;
+        let _ = state.announce_agents_of(&stop.session_id).await;
     }
 }
 
@@ -1200,8 +1378,16 @@ const STOP_ANSWER: Duration = Duration::from_secs(2);
 ///
 /// Not `async`: the file is there when this returns.
 pub fn stop(state: &Shared, session: &str, clicks: Vec<Click>, runs: Vec<String>) -> impl Future<Output = bool> + Send + use<> {
-    let record = Record::Stop { session_id: session.into(), clicks, runs };
-    let (work, mut told) = begin(state, record, |tx, record| put(tx, record).map(|_| ()));
+    stop_record(state, Record::Stop { session_id: session.into(), clicks, runs, not_started: vec![] })
+}
+
+pub(super) fn stop_not_started(state: &Shared, session: &str, click: Click, start: Unstarted) -> impl Future<Output = bool> + Send + use<> {
+    stop_record(state, Record::Stop { session_id: session.into(), clicks: vec![click], runs: vec![], not_started: vec![start] })
+}
+
+fn stop_record(state: &Shared, record: Record) -> impl Future<Output = bool> + Send + use<> {
+    let st = state.clone();
+    let (work, mut told) = begin(state, record, move |tx, record| put_live(tx, record, &st), |p| Some(p));
     // Carried on by itself if the click's request goes away, and by the click as long as it is there.
     let work = work.boxed().shared();
     tokio::spawn(work.clone());
@@ -1212,7 +1398,7 @@ pub fn stop(state: &Shared, session: &str, clicks: Vec<Click>, runs: Vec<String>
             () = work => told.await,
         }
     };
-    async move { matches!(tokio::time::timeout(STOP_ANSWER, answer).await, Ok(Ok(Ok(())))) }
+    async move { matches!(tokio::time::timeout(STOP_ANSWER, answer).await, Ok(Ok(Ok(_)))) }
 }
 
 /// The place of a plan whose planning was stopped says so, also when the database is busy.
@@ -1290,7 +1476,7 @@ pub async fn keep(state: &Shared, run: &Run, phase: &str, result: &str, sender: 
     snapshot["feedbackId"] = message["id"].clone();
     let planned = runs::truthy(&snapshot["planId"]);
     let record = Record::Run { run_id: run.run_id.clone(), snapshot, message: Some(message.clone()), threads: Vec::new() };
-    match store(state, record.clone(), |tx, record| put_with_rest(tx, record)).await {
+    match store(state, record.clone(), |tx, record| put_with_rest_live(tx, record, None)).await {
         Ok(Put { dropped: None, .. }) => {
             let id = run.run_id.clone();
             let run = state.db.call(move |conn| runs::get_run(conn, &id)).await.ok().flatten();
