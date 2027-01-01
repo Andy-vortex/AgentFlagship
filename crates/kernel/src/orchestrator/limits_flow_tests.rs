@@ -80,11 +80,13 @@ impl World {
         }
     }
 
+    /// Given back too, not only stored as ended: until then the recovery list does not show it, and refuses a click.
     async fn ends(&self, round: usize) -> Value {
         let began = Instant::now();
         loop {
             let run = self.run(round).await;
-            if ["INTERRUPTED", "BLOCKED"].contains(&run["phase"].as_str().unwrap_or_default()) {
+            let over = self.registry().run(&format!("run_p{round}")).is_none_or(|(_, c)| c.feedback.load(Ordering::SeqCst));
+            if over && ["INTERRUPTED", "BLOCKED"].contains(&run["phase"].as_str().unwrap_or_default()) {
                 return run;
             }
             assert!(began.elapsed() < LIMIT, "does not end: {run}");

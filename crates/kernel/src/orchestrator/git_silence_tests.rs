@@ -1035,10 +1035,12 @@ async fn begun_by_itself(f: &Fixture) -> String {
     runs[0]["runId"].as_str().unwrap().to_string()
 }
 
+/// The end of a run that is stored and given back: until then the recovery list does not show it, and refuses a click.
 async fn stored_end(f: &Fixture, id: &str) -> Value {
     for _ in 0..600 {
         let run = f.run(id).await.unwrap();
-        if run["settled"] == true {
+        let over = f.state.orchestrator.registry().run(id).is_none_or(|(_, c)| c.feedback.load(Ordering::SeqCst));
+        if over && run["settled"] == true {
             return run;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
