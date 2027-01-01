@@ -461,7 +461,8 @@ fn an_unknown_status_in_the_table_is_an_error_not_a_guess() {
     assert!(matches!(err, rusqlite::Error::FromSqlConversionFailure(..)), "{err:?}");
 }
 
-// L1: T14 - root_identity returns posix:<dev>:<ino> on unix, None on Windows, and None for missing paths.
+// L1: T14 - root_identity returns posix:<dev>:<ino>[:<creation time>] on unix, windows:<number>-<creation time> on Windows where the disk
+// keeps file numbers (None elsewhere), and None for missing paths.
 #[test]
 fn root_identity_by_platform() {
     let conn = db();
@@ -475,15 +476,26 @@ fn root_identity_by_platform() {
     {
         use std::os::unix::fs::MetadataExt;
         let meta = fs::metadata(&*dir1).unwrap();
-        let expected = format!("posix:{}:{}", meta.dev(), meta.ino());
+        let mut expected = format!("posix:{}:{}", meta.dev(), meta.ino());
+        if let Ok(made) = meta.created() {
+            expected += &format!(":{}", made.duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        }
         assert_eq!(root_identity(&dir1), Some(expected));
         assert_eq!(root_identity(&dir1), root_identity(&dir1.join(".")));
         assert_ne!(root_identity(&dir1), root_identity(&dir2));
     }
     #[cfg(windows)]
     {
-        let _ = &dir2;
-        assert_eq!(root_identity(&dir1), None);
+        // The test folder is on a drive of this computer; NTFS and ReFS have to give an identity there.
+        let disk = contain::volume::volume_info(&dir1).unwrap().fs_type;
+        if ["NTFS", "ReFS"].contains(&disk.as_str()) {
+            let expected = format!("windows:{}", contain::volume::folder_identity(&dir1).unwrap());
+            assert_eq!(root_identity(&dir1), Some(expected));
+            assert_eq!(root_identity(&dir1), root_identity(&dir1.join(".")));
+            assert_ne!(root_identity(&dir1), root_identity(&dir2));
+        } else {
+            assert_eq!(root_identity(&dir1), None, "{disk}");
+        }
     }
 
     let project = register(&conn, conn.dir(), &dir1, consent()).unwrap();

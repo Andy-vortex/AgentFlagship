@@ -7,6 +7,7 @@
 //! `Compliant`.
 
 mod git_dir;
+pub mod keep;
 pub mod plan;
 mod scan_places;
 pub mod verify;
