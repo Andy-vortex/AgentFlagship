@@ -942,3 +942,145 @@ async fn a_deletion_that_finds_the_users_own_version_asks_again() {
     assert!(!kept.exists());
     s.f.end().await;
 }
+
+// ---- where the line of readers meets this one: the folder is waited for, then its readers, and then it is asked ----
+
+/// What keeps a click from the folder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum InTheWay {
+    /// Somebody else who has the project.
+    Lock,
+    /// Somebody who reads in the copy, when the click has the project already.
+    Reader,
+}
+
+impl Fixture {
+    /// The click `send`, during which `change` is made: it waits, and what it waits for is over only after that.
+    async fn while_it_waits<T>(&self, way: InTheWay, send: impl Future<Output = T>, change: Change) -> T {
+        let folder = self.user.to_string_lossy().into_owned();
+        let id = work::find(&self.state, &folder).await.unwrap().unwrap().id;
+        // Only against a slow machine: the reader is gone as soon as the change is made.
+        work::test_hooks::set_readers_wait(&id, HANG_GUARD);
+        let (held, reading) = match way {
+            InTheWay::Lock => (work::hold(&self.state, &folder).await.unwrap(), None),
+            InTheWay::Reader => (None, Some(work::reading_folder_as(&self.state, &folder, work::ReaderKind::Planning).await.unwrap())),
+        };
+        let waits = work::test_hooks::on_wait(&id);
+        let meanwhile = async {
+            match &held {
+                Some(held) => in_line(held).await,
+                None => tokio::time::timeout(HANG_GUARD, waits).await.expect("nobody ever waited for the reader").unwrap(),
+            }
+            self.change(change).await;
+            drop((held, reading));
+        };
+        let answer = tokio::join!(send, meanwhile).0;
+        work::test_hooks::clear_readers_wait(&id);
+        answer
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_taken_back_while_the_click_waits_for_a_reader_stops_the_write_back() {
+    let f = Fixture::new("r6b2j-publish").await;
+    f.delivered(three).await;
+    let before = contents(&f.user);
+    let refused = f.while_it_waits(InTheWay::Reader, f.click("publish"), f.checks(json!([]))).await.expect_err("written");
+    assert_eq!((refused.code, refused.message.as_str()), (Some("WRITEBACK_FAILED"), REVOKED));
+    assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "something was written");
+    f.change(f.checks(json!(["test"]))).await;
+
+    // "Use the member's version" waits before it is claimed.
+    std::fs::write(f.user.join("说明.txt"), "用户自己改的\r\n").unwrap();
+    let before = contents(&f.user);
+    assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+    let seen = f.seen_of("说明.txt").await;
+    let decisions = json!([{"path": "说明.txt", "choice": "useMember", "seen": seen}]);
+    let click = f.click_overwrite(decisions.clone());
+    let refused = f.while_it_waits(InTheWay::Reader, click, f.checks(json!([]))).await.expect_err("overwritten");
+    assert!(refused.message.contains("授权已撤销"), "{}", refused.message);
+    assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "something was written");
+    f.change(f.checks(json!(["test"]))).await;
+    f.click_overwrite(decisions).await.unwrap_or_else(|e| panic!("{}", e.message));
+    f.assert_written("granted again").await;
+    f.finished().await;
+}
+
+// The end of a run by itself asks `land` in the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_is_asked_only_once_nobody_reads_any_more() {
+    let f = Fixture::new("r6b2j-order").await;
+    let run = f.delivered(three).await;
+    let before = contents(&f.user);
+    let integration = candidate(&run, run["candidateSha"].as_str().unwrap()).await;
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (asked, left) = (order.clone(), order.clone());
+    let allowed = async move {
+        asked.lock().unwrap().push("asked");
+        Some(NotAllowed { reason: "CHECK_PERMISSION", why: "不行。".into() })
+    };
+    let landing = publish::land(&f.state, &integration, &run, None, allowed, || false);
+    let leaves: Change = Box::new(move |_| left.lock().unwrap().push("the reader goes"));
+    let landing = f.while_it_waits(InTheWay::Reader, landing, leaves).await;
+    assert!(matches!(&landing, Landing::NotAllowed(_)), "{landing:?}");
+    assert_eq!(*order.lock().unwrap(), ["the reader goes", "asked"]);
+    assert_eq!((contents(&f.user), f.open_journals()), (before, 0), "something was written");
+    f.finished().await;
+}
+
+// Going on waits for the folder too, and was agreed to before that: no member starts on what was taken back meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_taken_back_while_the_click_waits_keeps_a_run_from_going_on() {
+    let f = Fixture::new("r6b2j-resume").await;
+    f.change(f.checks(json!(["test"]))).await;
+    f.card("plan_a", json!({})).await;
+    f.approve("plan_a").await.unwrap();
+    f.leave("plan_a", json!({"phase": "INTERRUPTED", "interruptedPhase": "RUNNING", "cardBefore": null})).await;
+    let other = |supervisor: &'static str| -> Change {
+        Box::new(move |conn| {
+            conn.execute("UPDATE sessions SET supervisor_agent_id = ?1", [supervisor]).unwrap();
+        })
+    };
+    for way in [InTheWay::Reader, InTheWay::Lock] {
+        let cases: [(Change, &str, Change); 3] = [
+            (f.checks(json!([])), "授权已撤销", f.checks(json!(["test"]))),
+            (Box::new(damaged), "", f.checks(json!(["test"]))),
+            (other("codex"), "原方案、主控或工作区无法核对", other("claude")),
+        ];
+        for (change, why, undone) in cases {
+            let refused = f.while_it_waits(way, f.click("resume"), change).await.expect_err("went on").message;
+            assert!(refused.contains(why), "{way:?}: {refused}");
+            assert!(f.state.orchestrator.registry().all().is_empty(), "{way:?}: {why}: it works");
+            let now = f.run(RUN).await.unwrap();
+            assert_eq!(now["phase"], "INTERRUPTED", "{way:?}: {now}");
+            f.change(undone).await;
+        }
+    }
+    // Put right, the same click goes on.
+    f.click("resume").await.unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(f.run(RUN).await.unwrap()["phase"], "RUNNING");
+    f.end().await;
+}
+
+// What is half in the folder, or in it in full, is not told as a folder that was not changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_who_stays_makes_nobody_say_that_the_folder_was_not_changed() {
+    let (half, _) = half_and_refused("r6b2j-half").await;
+    half.change(half.checks(json!(["test"]))).await;
+    for f in [half, behind("r6b2j-behind").await] {
+        let folder = f.user.to_string_lossy().into_owned();
+        let id = work::find(&f.state, &folder).await.unwrap().unwrap().id;
+        let was = contents(&f.user);
+        work::test_hooks::set_readers_wait(&id, Duration::from_millis(50));
+        let reading = work::reading_folder_as(&f.state, &folder, work::ReaderKind::Planning).await.unwrap();
+        let refused = f.click("publish").await.expect_err("somebody reads").message;
+        assert!(refused.contains("正在规划") && refused.contains("这次没有动你的文件夹"), "{refused}");
+        assert!(!refused.contains("你的文件夹没有改动") && !refused.contains("保持原样"), "{refused}");
+        assert_eq!(contents(&f.user), was);
+        drop(reading);
+        work::test_hooks::clear_readers_wait(&id);
+        f.click("publish").await.unwrap_or_else(|e| panic!("{}", e.message));
+        f.assert_written("nobody reads").await;
+        f.finished().await;
+    }
+}

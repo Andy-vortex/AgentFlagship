@@ -335,9 +335,11 @@ pub(super) fn given_up(record: &Value) -> Option<Value> {
 /// it was, or forget whose journal it is.
 pub fn not_begun(run: &Value, why: impl std::fmt::Display) -> Value {
     let earlier = &run["writeBack"];
+    // Of a folder that has something of this run already, only this try can say that it changed nothing.
+    let this_time = || why.to_string().replace("你的文件夹没有改动", "这次没有动你的文件夹");
     if earlier["state"] == "written" && earlier["undo"].is_null() {
         let mut record = earlier.clone();
-        record["message"] = json!(format!("{}但程序里保存的那一份没有跟上：{why}", text(earlier, "done")));
+        record["message"] = json!(format!("{}但程序里保存的那一份没有跟上：{}", text(earlier, "done"), this_time()));
         return record;
     }
     if !is_half(run) {
@@ -348,7 +350,7 @@ pub fn not_begun(run: &Value, why: impl std::fmt::Display) -> Value {
     } else {
         "上次写回还没有确认收尾，现在也没法接着确认"
     };
-    let now = waiting("unfinished", format!("{half}：{why}{AGAIN}"));
+    let now = waiting("unfinished", format!("{half}：{}{AGAIN}", this_time()));
     still(&Theirs::of(earlier), EARLIER, onto(earlier.clone(), now))
 }
 

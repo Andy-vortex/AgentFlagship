@@ -16,7 +16,7 @@ use super::graph::{self, GraphOptions};
 use super::lineup::{self, Crew, Positions};
 use super::managed::{Run, RunCtl, RunRef, TaskState, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread};
 use super::planner::find_agent;
-use super::{position_limits, runs, stopping, take_back, worker};
+use super::{position_limits, recovery, runs, stopping, take_back, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
 use crate::org::supervise::{self, Needed};
@@ -224,6 +224,16 @@ pub async fn dispatch_direct(
         Some(project) => Some(work::mark(state, project, &opts.run_id).await?),
         None => None,
     };
+    // The click to go on was claimed before this waited, for the folder and then for whoever reads the copy: what it
+    // rests on has to be so now. Positions are asked again at the start of each member.
+    if held.is_some() && opts.recovery.is_some() && !snapshot.is_null() {
+        let rid = opts.run_id.clone();
+        let stands = state.db.call(move |conn| {
+            let run = runs::get_run(conn, &rid)?.unwrap_or(Value::Null);
+            Ok(recovery::assert_approved(conn, &run).and_then(|_| recovery::assert_policy(conn, &run)))
+        });
+        stands.await.map_err(|e| e.told_of("读取这一轮的记录"))??;
+    }
     let calls: Vec<Value> = snapshot["calls"]
         .as_array()
         .cloned()
