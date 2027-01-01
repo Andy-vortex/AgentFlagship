@@ -442,6 +442,15 @@ export function getCliTheme(agentIdOrName?: string | null, kind?: 'cli' | 'api')
 }
 
 /**
+ * 一个成员按什么认品牌：编号认得出就按编号（和名单一样），认不出再看名字。
+ * 两个不能拼成一串去认：有的工具（Amp）要整个相等才算，拼起来就成了没有品牌的。
+ */
+export function brandNameOf(id: string, name: string): string {
+  const known = (token: string) => getCliTheme(token).key !== 'api';
+  return !known(id) && known(name) ? name : id;
+}
+
+/**
  * 生成原生 App Icon 瓷砖容器样式
  */
 export function getCliTileStyle(

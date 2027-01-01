@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use super::batch_review::MERGE_LEFT;
 use super::delivery::{ASIDE, affected_tasks, held};
 use super::git_run::{Found, GitError, RunIntegration};
+pub use super::kept_refs::{KEPT_REFS, REWORK_NOTE, kept_refs_note};
 use super::managed::Run;
 use super::recovery::{Tries, tries_of};
 use super::stopping::has_ended_task;
@@ -214,7 +215,12 @@ fn not_asked() -> Found {
 pub async fn why_refused(candidate: &RunIntegration, error: &GitError) -> String {
     // A look of its own: a folder that is gone is no silent Git, and a silent Git is no candidate that is gone.
     if candidate.is_there().await == Found::Changed {
-        return "续做另开的候选分支或它的工作树对不上了，可能被别的操作删掉或改过".into();
+        return if candidate.origin().is_some() {
+            "续做另开的候选分支或它的工作树对不上了，可能被别的操作删掉或改过"
+        } else {
+            "候选分支或它的工作树对不上了，可能被别的操作删掉或改过"
+        }
+        .into();
     }
     match error {
         // Nothing is known then of the candidate, and nothing is wrong with the delivery.
@@ -228,6 +234,27 @@ pub async fn why_refused(candidate: &RunIntegration, error: &GitError) -> String
             format!("没有放行，原因是“{}”；先处理好它，不然下次也收不进来", js_head(&said, 200))
         }
     }
+}
+
+/// Truthful summary for an ordinary-run attempt that completed its delivery but could not be staged
+/// into the candidate (non-position refusal). Shared by `finish.rs` and `recovery.rs`.
+pub fn stage_refused_note(attempt: &Value) -> Option<String> {
+    if attempt["receipt"] != "PASSED"
+        || attempt.get("after").is_some_and(|v| !v.is_null())
+        || attempt[super::position_limits::REFUSED].is_object()
+    {
+        return None;
+    }
+    let why = attempt[REFUSED].as_str().filter(|w| !w.is_empty())?;
+    let path = s(attempt, "path");
+    let branch = s(attempt, "branch");
+    let branch_part = if branch.is_empty() { String::new() } else { format!("（分支 `{branch}`）") };
+    let place = if Path::new(path).is_dir() {
+        format!("成果留在工作树 `{path}`{branch_part}，可直接从该目录取用")
+    } else {
+        format!("成果原来在工作树 `{path}`{branch_part}，这个目录现在已经不在了")
+    };
+    Some(format!("成员已完成改动，但没能收进候选：{why}。{place}"))
 }
 
 /// `attempts` of goes that came to nothing, as they stay on record: each is a try that was used. One whose member was
@@ -452,11 +479,19 @@ fn branch_at(run: &Value, branch: &Value) -> String {
 /// Where the things of one go are (`made`). Ends a sentence.
 fn places(run: &Value, made: &Value) -> Option<String> {
     let branch = made["branch"].is_string().then(|| branch_at(run, made));
-    let path = made["path"].as_str().map(|p| format!("它的工作树 `{p}`"));
-    let open = arr(&made["paths"]).iter().filter_map(|p| Some(format!("工作树 `{}`（没有做完，或者没有通过核验）", p.as_str()?)));
+    // Somebody may have deleted the folder since.
+    let there = |path: &str| Path::new(path).is_dir();
+    let gone = "这个目录现在已经不在了";
+    let path =
+        made["path"].as_str().map(|p| if there(p) { format!("它的工作树 `{p}`") } else { format!("它的工作树 `{p}`（{gone}）") });
+    let open = arr(&made["paths"]).iter().filter_map(Value::as_str).map(|p| {
+        let now = if there(p) { String::new() } else { format!("；{gone}") };
+        format!("工作树 `{p}`（没有做完，或者没有通过核验{now}）")
+    });
     let refused = arr(&made["refused"]).iter().map(|r| {
         let why = r["why"].as_str().map_or("内核在收进之前停了".to_string(), str::to_string);
-        format!("工作树 `{}`（做完了，但没能收进候选：{why}。可以直接从这里取用）", s(r, "path"))
+        let now = if there(s(r, "path")) { "可以直接从这里取用" } else { gone };
+        format!("工作树 `{}`（做完了，但没能收进候选：{why}。{now}）", s(r, "path"))
     });
     let all: Vec<String> = branch.into_iter().chain(path).chain(refused).chain(open).collect();
     (!all.is_empty()).then(|| format!("{}。", all.join("、")))
@@ -478,7 +513,7 @@ pub fn left_behind(run: &Value, only_last: bool) -> Option<String> {
     let all = arr(&run[LEFT]);
     let of = if only_last { &all[all.len().saturating_sub(1)..] } else { all };
     let places: Vec<String> = of.iter().filter_map(|left| places(run, left)).collect();
-    (!places.is_empty()).then(|| format!("没做成的续做留下的改动没有丢，也没有算进这份交付：{}", places.concat()))
+    (!places.is_empty()).then(|| format!("没做成的续做留下的改动没有算进这份交付，在这些地方：{}", places.concat()))
 }
 
 /// How often a click can at most still do each of `again`. `saved`: the limit stored with the thread of a task.

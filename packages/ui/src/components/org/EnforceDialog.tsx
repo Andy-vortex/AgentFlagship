@@ -111,7 +111,7 @@ const EnforceBody: React.FC<Omit<EnforceDialogProps, 'open'>> = ({ mode, told, d
                   disabled={!confirmable}
                   checked={confirmable && ticked.has(asRead(d))}
                   onChange={() => { if (confirmable) toggle(asRead(d)); }}
-                  className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer disabled:cursor-not-allowed shrink-0"
+                  className="mt-0.5 w-3 h-3 accent-[var(--ao-accent)] cursor-pointer disabled:cursor-not-allowed shrink-0"
                 />
                 <span className="min-w-0 break-words">
                   {findingText(d, nameOf)}

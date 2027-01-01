@@ -101,19 +101,36 @@ pub async fn readback(input: &ReceiptInput<'_>, ctx: &Context, files: &[Value]) 
     let delivered: Vec<(String, bool)> =
         files.iter().filter_map(|f| f["path"].as_str().map(|p| (p.to_string(), f["status"] == "deleted"))).collect();
     let (root, task, prior) = (ctx.execution_path.clone(), task.clone(), input.prior.to_vec());
-    let read = tokio::task::spawn_blocking(move || read_back(&root, &task, &delivered, &base, &prior))
+    let read = tokio::task::spawn_blocking(move || read_back_with_bytes(&root, &task, &delivered, &base, &prior))
         .await
         .unwrap_or_else(|_| Err("工作树回读中断".to_string()));
-    match read {
-        Ok(blobs) => {
-            keep(&thread_id, Some(blobs));
-            Ok(())
-        }
+    let (mut blobs, raw_files) = match read {
+        Ok(found) => found,
         Err(error) => {
             keep(&thread_id, None);
-            Err(error)
+            return Err(error);
+        }
+    };
+    if ctx.is_git_worktree && !raw_files.is_empty() {
+        let answers = Answers::within(GIT_TIME_LIMIT);
+        for (name, data) in raw_files {
+            match answers.hash_object(&ctx.execution_path, &name, &data).await {
+                Ok(normalized) => {
+                    if let Some(raw) = blobs.get_mut(&name)
+                        && *raw != normalized
+                    {
+                        *raw = format!("{raw}|{normalized}");
+                    }
+                }
+                Err(silent) => {
+                    keep(&thread_id, None);
+                    return Err(format!("{name} 无法计算规范化校验值：{silent}"));
+                }
+            }
         }
     }
+    keep(&thread_id, Some(blobs));
+    Ok(())
 }
 
 /// The blobs the last successful read-back of a thread kept, taken for staging.
@@ -129,14 +146,28 @@ fn within(file: &str, dir: &str) -> bool {
     file == dir || file.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
 }
 
+type ReadFiles = Vec<(String, Vec<u8>)>;
+
 /// `readback(root, task, files, base, priorFiles)`: `files` are the attempt's changed paths, each
 /// with whether it was deleted.
+#[cfg(test)]
 pub fn read_back(root: &Path, task: &Value, files: &[(String, bool)], base: &str, prior: &[String]) -> Result<Blobs, String> {
+    read_back_with_bytes(root, task, files, base, prior).map(|(blobs, _)| blobs)
+}
+
+fn read_back_with_bytes(
+    root: &Path,
+    task: &Value,
+    files: &[(String, bool)],
+    base: &str,
+    prior: &[String],
+) -> Result<(Blobs, ReadFiles), String> {
     let mut blobs = Blobs::new();
+    let mut raw_files = Vec::new();
     let scope = strings(&task["writeScope"]);
     let role = task["role"].as_str().unwrap_or_default();
     if role == "verify" || role == "design" || scope.as_ref().is_some_and(Vec::is_empty) {
-        return Ok(blobs);
+        return Ok((blobs, raw_files));
     }
     let targets: Vec<String> = strings(&task["targetFiles"])
         .unwrap_or_default()
@@ -165,7 +196,7 @@ pub fn read_back(root: &Path, task: &Value, files: &[(String, bool)], base: &str
         }
     }
     if files.is_empty() && scope.as_ref().is_some_and(|s| !s.is_empty()) && (role == "implement" || role == "docs") {
-        return Err("未检测到本次写入，请在授权范围内提交实际文件变更".into());
+        return Err("未检测到本次写入，请在授权范围内写入实际文件变更".into());
     }
     // What is inherited lies within a target, and so within the scope.
     let outside: Vec<&str> =
@@ -186,10 +217,11 @@ pub fn read_back(root: &Path, task: &Value, files: &[(String, bool)], base: &str
             return Err(format!("{name}{}{issue}", if issue.starts_with(':') { "" } else { " " }));
         }
         if !inherited.contains(&name) {
-            blobs.insert(name, blob_id(base, &data));
+            blobs.insert(name.clone(), blob_id(base, &data));
+            raw_files.push((name, data));
         }
     }
-    Ok(blobs)
+    Ok((blobs, raw_files))
 }
 
 /// Names the files outside of the write scope: the member reads this before the next attempt, which is
@@ -501,6 +533,14 @@ fn json_line_column(text: &str, offset: usize) -> (usize, usize) {
     (line, text[start..offset].encode_utf16().count() + 1)
 }
 
+/// Whether `actual` matches the raw or Git-normalized blob id recorded from the bytes read back.
+fn matches_blob(expected: &str, actual: &str) -> bool {
+    if expected == "deleted" || actual.is_empty() {
+        return false;
+    }
+    expected.split('|').take(2).any(|id| !id.is_empty() && id == actual)
+}
+
 /// The staged commit `snapshot` must change exactly the files that were read back, with the same
 /// content (`DeliveryChangedError` otherwise). Read-only Git calls in `cwd`.
 pub async fn verify_staged(cwd: &Path, expected_base: &str, snapshot: &str, blobs: &Blobs) -> Result<(), GitError> {
@@ -513,7 +553,9 @@ pub async fn verify_staged(cwd: &Path, expected_base: &str, snapshot: &str, blob
         let entry = answers.entry(cwd, snapshot, &file).await?;
         let same = match (&entry, blobs.get(&file).map(String::as_str)) {
             (None, Some("deleted")) => true,
-            (Some(entry), Some(blob)) => matches!(entry.mode.as_str(), "100644" | "100755") && entry.kind == "blob" && entry.id == blob,
+            (Some(entry), Some(blob)) => {
+                matches!(entry.mode.as_str(), "100644" | "100755") && entry.kind == "blob" && matches_blob(blob, &entry.id)
+            }
             _ => false,
         };
         if !same {
@@ -682,7 +724,7 @@ mod tests {
             "targets come before the empty write"
         );
         let no_targets = task("docs", Some(&["src"]), &[]);
-        assert_eq!(read(&no_targets, &[], &[]).unwrap_err(), "未检测到本次写入，请在授权范围内提交实际文件变更");
+        assert_eq!(read(&no_targets, &[], &[]).unwrap_err(), "未检测到本次写入，请在授权范围内写入实际文件变更");
         assert_eq!(read(&task("other", Some(&["src"]), &[]), &[], &[]).unwrap(), Blobs::new());
         // Outside the scope, unreadable names, broken content.
         let outside = |files: &[(&str, bool)]| read(&no_targets, files, &[]).unwrap_err();
@@ -755,5 +797,166 @@ mod tests {
         assert!(KEPT.lock().unwrap().threads.len() <= KEPT_THREADS);
         assert_eq!(take_blobs("thread-keep-many-0"), None, "the oldest is pushed out");
         assert!(take_blobs(&format!("thread-keep-many-{}", KEPT_THREADS + 4)).is_some());
+    }
+
+    async fn run_git_test(dir: &Path, args: &[&str]) -> String {
+        let out = crate::worktree::git(dir, args).await;
+        assert!(out.ok, "git {args:?} failed: {}", out.stderr);
+        out.stdout.trim().to_string()
+    }
+
+    async fn make_repo_with_lf(tag: &str, name: &str, content: &str) -> (crate::util::TestDir, String) {
+        let dir = crate::util::test_dir(tag);
+        run_git_test(&dir, &["init", "-b", "main"]).await;
+        run_git_test(&dir, &["config", "user.name", "Test"]).await;
+        run_git_test(&dir, &["config", "user.email", "test@example.invalid"]).await;
+        run_git_test(&dir, &["config", "core.autocrlf", "false"]).await;
+        if let Some(parent) = dir.join(name).parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(dir.join(name), content).unwrap();
+        run_git_test(&dir, &["add", "--", name]).await;
+        run_git_test(&dir, &["commit", "-m", "init"]).await;
+        let sha = run_git_test(&dir, &["rev-parse", "HEAD"]).await;
+        (dir, sha)
+    }
+
+    #[tokio::test]
+    async fn autocrlf_true_crlf_edit_stages_without_delivery_changed() {
+        let (ws, _base) = make_repo_with_lf("readback-autocrlf", "src/note.txt", "line1\nline2\n").await;
+        // Explicitly enable core.autocrlf=true (CI disables it globally, so the test must set it).
+        run_git_test(&ws, &["config", "core.autocrlf", "true"]).await;
+        let integ = super::super::git_run::RunIntegration::open(&ws, "run-autocrlf").await.unwrap();
+        let base = integ.source_ref().await;
+        let wt_dir = crate::util::test_dir("readback-autocrlf-wt");
+        let work_path = wt_dir.join("child");
+        run_git_test(&ws, &["worktree", "add", "-b", "agentoffice/t-autocrlf", &work_path.to_string_lossy(), &base]).await;
+        // Worker edits the tracked LF file preserving CRLF line endings.
+        std::fs::write(work_path.join("src/note.txt"), b"line1\r\nline2\r\nline3\r\n").unwrap();
+        let ctx = Context {
+            is_git_worktree: true,
+            workspace_path: ws.to_path_buf(),
+            execution_path: work_path.clone(),
+            branch_name: Some("agentoffice/t-autocrlf".into()),
+            base_commit: Some(base.clone()),
+            shared_links: vec![],
+            setup_notes: vec![],
+        };
+        let thread = json!({"id": "th-autocrlf"});
+        let task = json!({"id": "t1", "role": "implement", "writeScope": ["src"], "targetFiles": ["src/note.txt"]});
+        let exit = super::super::receipt::Exit { code: Some(0), timed_out: false, started: true };
+        let input = ReceiptInput {
+            thread: &thread,
+            task: &task,
+            ctx: Some(&ctx),
+            exit: &exit,
+            log: "",
+            aborted: false,
+            checkpoint: false,
+            started_at: 0,
+            agent: "codex",
+            goal: "edit note",
+            prior: &[],
+            assistant: "",
+        };
+        let files = vec![json!({"path": "src/note.txt", "status": "modified"})];
+        readback(&input, &ctx, &files).await.expect("readback should succeed");
+        let blobs = take_blobs("th-autocrlf").expect("blobs recorded");
+        let staged = integ.stage(&ctx, &base, Some(&["src".into()]), Some(blobs)).await;
+        assert!(staged.is_ok(), "stage must accept CRLF normalized by core.autocrlf=true: {staged:?}");
+        let _ = integ.close(false).await;
+    }
+
+    #[tokio::test]
+    async fn gitattributes_text_auto_crlf_edit_stages_without_delivery_changed() {
+        let (ws, _) = make_repo_with_lf("readback-gitattr", ".gitattributes", "*.txt text=auto\n").await;
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(ws.join("src/note.txt"), b"alpha\nbeta\n").unwrap();
+        run_git_test(&ws, &["add", "--", "src/note.txt"]).await;
+        run_git_test(&ws, &["commit", "-m", "add note"]).await;
+        let integ = super::super::git_run::RunIntegration::open(&ws, "run-gitattr").await.unwrap();
+        let base = integ.source_ref().await;
+        let wt_dir = crate::util::test_dir("readback-gitattr-wt");
+        let work_path = wt_dir.join("child");
+        run_git_test(&ws, &["worktree", "add", "-b", "agentoffice/t-gitattr", &work_path.to_string_lossy(), &base]).await;
+        std::fs::write(work_path.join("src/note.txt"), b"alpha\r\nbeta\r\ngamma\r\n").unwrap();
+        let ctx = Context {
+            is_git_worktree: true,
+            workspace_path: ws.to_path_buf(),
+            execution_path: work_path.clone(),
+            branch_name: Some("agentoffice/t-gitattr".into()),
+            base_commit: Some(base.clone()),
+            shared_links: vec![],
+            setup_notes: vec![],
+        };
+        let thread = json!({"id": "th-gitattr"});
+        let task = json!({"id": "t1", "role": "implement", "writeScope": ["src"], "targetFiles": ["src/note.txt"]});
+        let exit = super::super::receipt::Exit { code: Some(0), timed_out: false, started: true };
+        let input = ReceiptInput {
+            thread: &thread,
+            task: &task,
+            ctx: Some(&ctx),
+            exit: &exit,
+            log: "",
+            aborted: false,
+            checkpoint: false,
+            started_at: 0,
+            agent: "codex",
+            goal: "edit note",
+            prior: &[],
+            assistant: "",
+        };
+        let files = vec![json!({"path": "src/note.txt", "status": "modified"})];
+        readback(&input, &ctx, &files).await.expect("readback should succeed");
+        let blobs = take_blobs("th-gitattr").expect("blobs recorded");
+        let staged = integ.stage(&ctx, &base, Some(&["src".into()]), Some(blobs)).await;
+        assert!(staged.is_ok(), "stage must accept CRLF normalized by .gitattributes: {staged:?}");
+        let _ = integ.close(false).await;
+    }
+
+    #[tokio::test]
+    async fn real_post_readback_tampering_is_still_refused_with_autocrlf() {
+        let (ws, _) = make_repo_with_lf("readback-tamper", "src/note.txt", "line1\nline2\n").await;
+        run_git_test(&ws, &["config", "core.autocrlf", "true"]).await;
+        let integ = super::super::git_run::RunIntegration::open(&ws, "run-tamper").await.unwrap();
+        let base = integ.source_ref().await;
+        let wt_dir = crate::util::test_dir("readback-tamper-wt");
+        let work_path = wt_dir.join("child");
+        run_git_test(&ws, &["worktree", "add", "-b", "agentoffice/t-tamper", &work_path.to_string_lossy(), &base]).await;
+        std::fs::write(work_path.join("src/note.txt"), b"line1\r\nline2\r\nline3\r\n").unwrap();
+        let ctx = Context {
+            is_git_worktree: true,
+            workspace_path: ws.to_path_buf(),
+            execution_path: work_path.clone(),
+            branch_name: Some("agentoffice/t-tamper".into()),
+            base_commit: Some(base.clone()),
+            shared_links: vec![],
+            setup_notes: vec![],
+        };
+        let thread = json!({"id": "th-tamper"});
+        let task = json!({"id": "t1", "role": "implement", "writeScope": ["src"], "targetFiles": ["src/note.txt"]});
+        let exit = super::super::receipt::Exit { code: Some(0), timed_out: false, started: true };
+        let input = ReceiptInput {
+            thread: &thread,
+            task: &task,
+            ctx: Some(&ctx),
+            exit: &exit,
+            log: "",
+            aborted: false,
+            checkpoint: false,
+            started_at: 0,
+            agent: "codex",
+            goal: "edit note",
+            prior: &[],
+            assistant: "",
+        };
+        let files = vec![json!({"path": "src/note.txt", "status": "modified"})];
+        readback(&input, &ctx, &files).await.expect("readback should succeed");
+        let blobs = take_blobs("th-tamper").expect("blobs recorded");
+        // Tamper with the file AFTER readback and BEFORE stage.
+        std::fs::write(work_path.join("src/note.txt"), b"line1\r\nTAMPERED\r\n").unwrap();
+        let err = integ.stage(&ctx, &base, Some(&["src".into()]), Some(blobs)).await.unwrap_err();
+        assert!(matches!(err, GitError::DeliveryChanged(_)), "tampered file must still be refused: {err:?}");
+        let _ = integ.close(false).await;
     }
 }

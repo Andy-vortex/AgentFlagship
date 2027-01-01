@@ -14,6 +14,7 @@ use super::carry_on;
 use super::delivery::has_review;
 use super::dispatch::{DispatchOptions, ResumeRow, dispatch};
 use super::git_run::{self, Base, Merge};
+use super::kept_refs;
 use super::lineup::{self, Crew, Positions};
 use super::managed::{TaskState, emit};
 use super::position_limits;
@@ -332,6 +333,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
     let (tid, aid, roster_tx) = (task_id.clone(), agent_id.clone(), roster.clone());
     let expected_tx = s(&request, "expectedSha").to_string();
     let asked = stopping::asked();
+    let kept_now = if action == "end" { kept_refs::look(state, run_id, &run).await } else { Value::Null };
     // Offered for a task that is blocked: only a position does that.
     let held = arr(&preview["tasks"]).iter().any(|t| t["id"] == task_id.as_str() && t["status"] == "blocked");
     let open_ids: std::collections::HashSet<String> = arr(&preview["tasks"])
@@ -383,15 +385,38 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
             let mut said = None;
             if result.is_ok() && act == "end" {
                 let mut ended = runs::get_run(&tx, &rid)?.unwrap_or(Value::Null);
+                let mut changed = false;
                 if let Some(record) = write_back_then {
                     ended["summary"] = json!(format!("已结束。{}", s(&record, "message")));
                     ended["writeBack"] = record;
+                    changed = true;
+                }
+                let kept_note = carry_on::kept_refs_note(&kept_now);
+                if let Some(ref kept) = kept_note {
+                    let prev = s(&ended, "summary").to_string();
+                    ended["summary"] = json!(if prev.is_empty() { kept.clone() } else { format!("{prev}\n\n{kept}") });
+                    changed = true;
+                }
+                if changed {
                     runs::save_run(&tx, &rid, &ended)?;
                 }
-                // The recovery list forgets the run now: the session says where the user's versions are.
-                if let Some(theirs) = publish::said_of_theirs(&ended["writeBack"]) {
-                    let told = format!("这一轮已经结束。{theirs}");
-                    said = Some(super::store::add_message(&tx, &sid, ("system", "写回"), "SYSTEM_EVENT", &told)?);
+                // The recovery list forgets the run now: the session says where the user's versions or kept commits are.
+                let theirs = publish::said_of_theirs(&ended["writeBack"]);
+                match (theirs, kept_note) {
+                    (Some(theirs), Some(kept)) => {
+                        let told = format!("这一轮已经结束。{theirs}\n\n{kept}");
+                        said = Some(super::store::add_message(&tx, &sid, ("system", "写回"), "SYSTEM_EVENT", &told)?);
+                    }
+                    (Some(theirs), None) => {
+                        let told = format!("这一轮已经结束。{theirs}");
+                        said = Some(super::store::add_message(&tx, &sid, ("system", "写回"), "SYSTEM_EVENT", &told)?);
+                    }
+                    (None, Some(kept)) => {
+                        let stays = if kept_refs::any_there(&kept_now) { "原现场与保留提交均未删除" } else { "原现场没有删除" };
+                        let told = format!("这一轮已经结束，{stays}。\n\n{kept}");
+                        said = Some(super::store::add_message(&tx, &sid, ("system", "保留现场"), "SYSTEM_EVENT", &told)?);
+                    }
+                    (None, None) => {}
                 }
             }
             if result.is_ok() {
@@ -964,6 +989,12 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
     if super::delivery::unfinished_of(run).is_some() {
         text.push_str("\n\n⚠️ 有成员因为账号的用量或付款问题停下了，这个结果可能没做完。");
     }
+    // Nothing was merged: they stay, and are told again with what replaces the summary.
+    if phase == "NO_CHANGES"
+        && let Some(kept) = carry_on::kept_refs_note(&kept_refs::look(state, &run_id, run).await)
+    {
+        text.push_str(&format!("\n\n{kept}"));
+    }
     let (st, rid, sid, expected) = (state.clone(), run_id.clone(), session_id.clone(), run["revision"].clone());
     let recorded = state
         .db
@@ -1003,6 +1034,10 @@ pub async fn settle(state: &Shared, run: &Value, content: &str) -> bool {
         })
         .await;
     let Ok(Some(message)) = recorded else { return false };
+    let ws = s(run, "workspace");
+    if phase == "PUBLISHED" && !ws.is_empty() {
+        kept_refs::merged(state, &session_id, &run_id, Path::new(ws)).await;
+    }
     if let Some(m) = message {
         emit(state, "MESSAGE_ADDED", "message", m);
     }

@@ -24,7 +24,7 @@ import {
 } from '../../src/office3d/logic/bubbles.ts';
 import { drinkingNow, setDrinking, subscribeDrinking } from '../../src/office3d/logic/drinking.ts';
 import { STATUS_ICON, type Activity, type OfficeMember, type Phase } from '../../src/office3d/logic/members.ts';
-import { layoutBubbles, type BubbleBox, type Rect, type TagPlacement } from '../../src/office3d/logic/tags.ts';
+import { chipPlace, layoutBubbles, type BubbleBox, type Rect, type TagPlacement } from '../../src/office3d/logic/tags.ts';
 import { voiceLine } from '../../src/office3d/logic/voice.ts';
 
 function member(id: string, activity: Activity, extra: Partial<OfficeMember> = {}): OfficeMember {
@@ -398,6 +398,54 @@ test('say switch: read once, at most 8, only known kinds, lines still from the t
     voiceLine(mixed.offers[0].fact, { tone: mixed.offers[0].tone, catchphrase: '' }),
     '「登录校验」交给我！冲！',
   );
+});
+
+test('chipPlace: on the corner of its own tag, or beside it when another tag is there; whoever is near stays whole', () => {
+  const view = { width: 1200, height: 720 };
+  const size = { width: 39, height: 22 };
+  const rect = (t: { left: number; top: number; width: number; height: number }): Rect => ({ left: t.left, top: t.top, right: t.left + t.width, bottom: t.top + t.height });
+  const covers = (at: { left: number; top: number }, r: Rect) => at.left < r.right && r.left < at.left + size.width && at.top < r.bottom && r.top < at.top + size.height;
+  // Where the chip stood before it could move at all.
+  const corner = (t: TagPlacement) => ({
+    left: Math.max(8, Math.min(view.width - 8 - size.width, Math.round(t.left + t.width - size.width + 6))),
+    top: Math.max(8, Math.min(view.height - 8 - size.height, Math.round(t.top - size.height + 6))),
+    moved: false,
+  });
+  // Tags in a pile, as over the sofa at noon: each right above the next one, 3px apart.
+  const pile = [makeTag('codex', 420, 300, 96), makeTag('aider', 418, 339, 76), makeTag('claude', 306, 361, 110), makeTag('auggie', 276, 406, 100)];
+  const taken: Rect[] = [];
+  for (const own of pile) {
+    const others = pile.filter(t => t !== own).map(rect);
+    const at = chipPlace(own, size, others, taken, view);
+    for (const r of [...others, ...taken]) assert.ok(!covers(at, r), `${own.id}: ${JSON.stringify(at)} on ${JSON.stringify(r)}`);
+    const text = { left: own.left + 3, top: own.top + 3, right: own.left + own.width - 3, bottom: own.top + own.height - 3 };
+    assert.ok(!at.moved || !covers(at, text), `${own.id}: on its own words`);
+    assert.ok(at.left + size.width >= own.left - 2 && at.left <= own.left + own.width + 2 && at.top + size.height >= own.top - 2 && at.top <= own.top + own.height + 2, `${own.id}: right at its tag`);
+    taken.push({ left: at.left, top: at.top, right: at.left + size.width, bottom: at.top + size.height });
+  }
+  assert.equal(chipPlace(pile[1], size, [rect(pile[0])], [], view).moved, true, 'the corner was taken');
+
+  // No other tag there: exactly the old corner, in the middle and at every edge, whatever control or chip is near, and with a tag right beside it.
+  const all: Rect = { left: 0, top: 0, right: view.width, bottom: view.height };
+  for (const own of [...pile, makeTag('edge', 1094, 8, 98), makeTag('left', 8, 300, 30), makeTag('half', 659.6, 343, 101.6)]) {
+    const beside = rect(makeTag('beside', corner(own).left + size.width, own.top, 100));
+    assert.deepEqual(chipPlace(own, size, [], [], view), corner(own), own.id);
+    assert.deepEqual(chipPlace(own, size, [beside], [all], view), corner(own), `${own.id}: a control and a chip move nobody`);
+  }
+  // The tag of the neighbour begins 3px before the chip ends (codex and cursor in verify-office3d-bubbles.py).
+  const codex = makeTag('codex', 300, 343, 97);
+  const cursor = rect(makeTag('cursor', 400, 324, 99));
+  assert.ok(covers(corner(codex), cursor));
+  const aside = chipPlace(codex, size, [cursor], [], view);
+  assert.ok(aside.moved && !covers(aside, cursor), JSON.stringify(aside));
+  // On the upper left corner it touches the edge of its own tag, not the name that begins there.
+  const blocked = [cursor, rect(makeTag('left', 200, 343, 90))];
+  const left = chipPlace(codex, size, blocked, [], view);
+  assert.ok(left.moved && left.left === 294 && left.top + size.height <= 343 + 3, JSON.stringify(left));
+  // Of the free places the one where no control or chip is; with no free place it stays on its corner.
+  const next = chipPlace(codex, size, [cursor], [{ left: aside.left, top: aside.top, right: aside.left + 10, bottom: aside.top + 10 }], view);
+  assert.ok(next.moved && !covers(next, cursor) && (next.left !== aside.left || next.top !== aside.top), JSON.stringify(next));
+  assert.deepEqual(chipPlace(codex, size, [all], [], view), corner(codex));
 });
 
 test('layoutBubbles: never on a tag, a coin band, the toolbar or another bubble; inside the view; dropped when there is no room', () => {

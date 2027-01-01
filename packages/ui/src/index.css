@@ -266,11 +266,12 @@
   --ao-bg-active: rgba(15, 23, 42, 0.08);
   --ao-border-hairline: rgba(15, 23, 42, 0.08);
   --ao-border-strong: rgba(15, 23, 42, 0.16);
-  --ao-border-accent: rgba(2, 132, 199, 0.42);
+  /* 强调色三件套，test/ui-contrast.test.ts 在每一种底色上都查：当文字用的强调色 4.5:1，表示选中和正在看哪一块的强调边框 3:1 */
+  --ao-border-accent: rgba(4, 98, 150, 0.8);
   --ao-text-primary: #0f172a;
   --ao-text-secondary: #334155;
   --ao-text-muted: #64748b;
-  --ao-accent: #0284c7;
+  --ao-accent: #046296;
   --ao-accent-soft: rgba(2, 132, 199, 0.08);
   --ao-btn-bg: #0f172a;
   --ao-btn-bg-hover: #1e293b;
@@ -283,8 +284,8 @@
   --ao-composer-focus-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   --ao-scroll-thumb: rgba(15, 23, 42, 0.16);
   --ao-scroll-thumb-hover: rgba(15, 23, 42, 0.3);
-  /* 焦点环：不透明的强调色，对画布、面板和悬停底色都在 3:1 以上（test/focus-ring.test.ts 会查） */
-  --ao-focus-ring: #0284c7;
+  /* 焦点环：不透明的强调色，对画布、面板和悬停底色都在 3:1 以上（test/dialog.test.ts 和 test/ui-contrast.test.ts 会查） */
+  --ao-focus-ring: #046296;
   --ao-xterm-bg: #0f172a;
 
   /* 两种材质：玻璃（通透、细边、不模糊）与毛玻璃（磨砂、模糊、更不透明），一个元素只用其一，互不嵌套 */
@@ -333,7 +334,7 @@
   --ao-bg-active: rgba(255, 255, 255, 0.095);
   --ao-border-hairline: rgba(255, 255, 255, 0.075);
   --ao-border-strong: rgba(255, 255, 255, 0.15);
-  --ao-border-accent: rgba(56, 189, 248, 0.45);
+  --ao-border-accent: rgba(56, 189, 248, 0.7);
   --ao-text-primary: #f1f5f9;
   --ao-text-secondary: #cbd5e1;
   --ao-text-muted: #7c8799;
