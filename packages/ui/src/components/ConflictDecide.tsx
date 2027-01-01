@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   Ban,
@@ -18,6 +18,7 @@ import { apiClient } from '../api/client';
 import { explainAny } from '../api/errors';
 import {
   INCOMPLETE_CONTENT_NOTE,
+  INVALID_SUBMIT_NOTE,
   NOT_SUBMITTED_NOTE,
   SENT_UNTRACKED_NOTE,
   applyContentError,
@@ -28,9 +29,12 @@ import {
   canSelectUseMember,
   chooseAllKeepMine,
   chooseForRow,
+  conflictConfirmSignature,
+  confirmBlocker,
   confirmSummaryText,
   createConflictDecideState,
   hasIncompleteDisplay,
+  positionNoticeSignature,
   startContentLoad,
   summarizeDecisions,
   syncConflictScope,
@@ -40,7 +44,7 @@ import {
   type ConflictEntry,
   type ConflictRowState,
 } from '../localFolder/conflictDecisions.ts';
-import { countText, shownPath, sizeText } from '../localFolder/model.ts';
+import { countText, sizeText, wholePath } from '../localFolder/model.ts';
 import type { RecoveryConfirmOutcome } from '../store/recoverySlice';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel.tsx';
@@ -139,6 +143,8 @@ function ConflictRow({
   const loading = row.content.status === 'loading';
   const failed = row.content.status === 'error' ? row.content : null;
   const incomplete = loaded ? hasIncompleteDisplay(loaded.data) : false;
+  const sidesId = useId();
+  const fullPath = wholePath(row.path);
 
   return (
     <li
@@ -154,7 +160,7 @@ function ConflictRow({
               data-testid="conflict-row-path"
               className="font-mono text-ao-body font-medium text-ao-primary break-all select-text"
             >
-              {shownPath(row.path)}
+              {fullPath}
             </bdi>
           </div>
           <p data-testid="conflict-row-reason" className="text-ao-caption text-ao-secondary break-words">
@@ -219,6 +225,9 @@ function ConflictRow({
           <button
             type="button"
             data-testid="conflict-view-btn"
+            aria-expanded={false}
+            aria-controls={sidesId}
+            aria-label={loading ? `正在读取 ${fullPath} 的两边内容` : `查看 ${fullPath} 的两边内容`}
             disabled={busy || loading}
             onClick={() => onLoad(row.path)}
             className={`${BUTTON} inline-flex items-center gap-1`}
@@ -235,6 +244,9 @@ function ConflictRow({
             <button
               type="button"
               data-testid="conflict-toggle-btn"
+              aria-expanded={loaded.expanded}
+              aria-controls={sidesId}
+              aria-label={loaded.expanded ? `收起 ${fullPath} 的两边内容` : `查看 ${fullPath} 的两边内容`}
               disabled={busy}
               onClick={() => onToggleExpand(row.path)}
               className={`${BUTTON} inline-flex items-center gap-1`}
@@ -249,6 +261,7 @@ function ConflictRow({
             <button
               type="button"
               data-testid="conflict-reload-btn"
+              aria-label={`重新读取 ${fullPath} 的两边内容`}
               disabled={busy}
               onClick={() => onLoad(row.path)}
               className={`${BUTTON} inline-flex items-center gap-1`}
@@ -263,6 +276,7 @@ function ConflictRow({
           type="button"
           data-testid="conflict-keep-mine-btn"
           aria-pressed={row.choice === 'keepMine'}
+          aria-label={`留我的：${fullPath}`}
           disabled={busy}
           onClick={() => onChoose(row.path, 'keepMine')}
           className={`${BUTTON} inline-flex items-center gap-1 ${
@@ -277,6 +291,7 @@ function ConflictRow({
           type="button"
           data-testid="conflict-use-member-btn"
           aria-pressed={row.choice === 'useMember'}
+          aria-label={`用成员的：${fullPath}`}
           disabled={busy || !useMemberGate.allowed}
           onClick={() => onChoose(row.path, 'useMember')}
           className={`${BUTTON} inline-flex items-center gap-1 ${
@@ -323,7 +338,7 @@ function ConflictRow({
       )}
 
       {loaded && loaded.expanded && (
-        <div data-testid="conflict-sides" className="grid grid-cols-2 gap-2">
+        <div id={sidesId} data-testid="conflict-sides" className="grid grid-cols-2 gap-2">
           <SideColumn
             title="你的文件夹里现在的"
             side={loaded.data.user}
@@ -356,9 +371,13 @@ export async function runConflictSubmit(args: {
   onRejected: (next: ConflictDecideState) => void;
   onNotSubmitted: (notice: string) => void;
   onDetached: (next: ConflictDecideState, notice: string) => void;
+  onInvalid?: (notice: string) => void;
 }): Promise<'invalid' | 'closed' | 'rejected' | 'not-submitted' | 'detached'> {
   const decisions = buildOverwriteDecisions(args.conflicts, args.state);
-  if (!decisions) return 'invalid';
+  if (!decisions) {
+    args.onInvalid?.(INVALID_SUBMIT_NOTE);
+    return 'invalid';
+  }
   const outcome = await args.confirmRecovery(args.preview, 'overwrite', undefined, decisions);
   if (!outcome) {
     args.onNotSubmitted(NOT_SUBMITTED_NOTE);
@@ -372,7 +391,10 @@ export async function runConflictSubmit(args: {
     args.onClose();
     return 'closed';
   }
-  const displayMsg = outcome.serverMessage || outcome.message;
+  const displayMsg =
+    outcome.code === 'SHOWN_CHANGED' || outcome.code === 'SHOWN_MISSING'
+      ? outcome.message
+      : outcome.serverMessage || outcome.message;
   args.onRejected(applySubmitRejection(args.state, outcome.code, displayMsg, outcome.unsure));
   return 'rejected';
 }
@@ -381,7 +403,7 @@ export function ConflictDecide({
   preview,
   disabled,
   onClose,
-  unfinishedNote,
+  unfinishedNote: rawUnfinishedNote,
 }: {
   preview: RecoveryPreview;
   disabled: boolean;
@@ -389,6 +411,8 @@ export function ConflictDecide({
   unfinishedNote?: string;
 }) {
   const confirmRecovery = useOfficeStore((s) => s.confirmRecovery);
+  // Drawn, signed and compared without the blanks around it: they are nothing the user can see change.
+  const unfinishedNote = rawUnfinishedNote?.trim();
   const conflicts = useMemo(() => preview.writeBack?.conflicts ?? [], [preview.writeBack?.conflicts]);
 
   const [state, setState] = useState<ConflictDecideState>(() =>
@@ -399,7 +423,6 @@ export function ConflictDecide({
   const [notSubmitted, setNotSubmitted] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLElement>(null);
-  const cancelRef = useRef<HTMLButtonElement>(null);
   const scopeGenRef = useRef(0);
   const loadSeqRef = useRef<Map<string, number>>(new Map());
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -423,7 +446,7 @@ export function ConflictDecide({
 
   useEffect(() => {
     const controllers = abortControllersRef.current;
-    cancelRef.current?.focus({ preventScroll: true });
+    containerRef.current?.focus({ preventScroll: true });
     return () => {
       for (const ctrl of controllers.values()) ctrl.abort();
       controllers.clear();
@@ -431,12 +454,14 @@ export function ConflictDecide({
   }, []);
 
   const summary = useMemo(() => summarizeDecisions(state), [state]);
+  const blocker = useMemo(() => confirmBlocker(conflicts, state), [conflicts, state]);
+  const canConfirm = blocker === null;
   const summaryLine = useMemo(
     () =>
-      summary.allDecided
+      canConfirm
         ? confirmSummaryText(summary.useMemberCount, summary.keepMineCount)
-        : `还有 ${countText(summary.undecidedCount)} 个文件还没决定，全部表态后才能确认。`,
-    [summary],
+        : blocker,
+    [canConfirm, blocker, summary.useMemberCount, summary.keepMineCount],
   );
 
   const decisionsKey = useMemo(
@@ -446,10 +471,32 @@ export function ConflictDecide({
       ),
     [state.rows],
   );
-  const shows = useMemo(
-    () => JSON.stringify([preview.runId, preview.revision, summaryLine, decisionsKey]),
-    [preview.runId, preview.revision, summaryLine, decisionsKey],
+  const { shows, guardName } = useMemo(
+    () =>
+      conflictConfirmSignature({
+        runId: preview.runId,
+        revision: preview.revision,
+        summaryLine,
+        decisionsKey,
+        shown: preview.shown,
+        positionNotice: preview.positionNotice,
+        unfinishedNote,
+      }),
+    [preview.runId, preview.revision, summaryLine, decisionsKey, preview.shown, preview.positionNotice, unfinishedNote],
   );
+  const externalSig = useMemo(
+    () => JSON.stringify([preview.shown ?? '', positionNoticeSignature(preview.positionNotice), unfinishedNote ?? '']),
+    [preview.shown, preview.positionNotice, unfinishedNote],
+  );
+  const currentScope = `${preview.runId}:${preview.revision}`;
+  const [seenExternal, setSeenExternal] = useState({ scope: currentScope, sig: externalSig });
+  if (seenExternal.scope !== currentScope) {
+    setSeenExternal({ scope: currentScope, sig: externalSig });
+  } else if (seenExternal.sig !== externalSig) {
+    setSeenExternal({ scope: currentScope, sig: externalSig });
+    setNotSubmitted(null);
+    setNotTaken('changed');
+  }
 
   const onSecondChanged = useCallback(() => {
     setNotSubmitted(null);
@@ -518,6 +565,7 @@ export function ConflictDecide({
           setNotSubmitted(null);
           setState(next);
         },
+        onInvalid: (notice) => setNotSubmitted(notice),
       });
     } finally {
       setSubmitting(false);
@@ -525,7 +573,7 @@ export function ConflictDecide({
   }, [conflicts, state, confirmRecovery, preview, onClose]);
 
   const handleConfirmPress = (waited: boolean): boolean => {
-    if (disabled || submitting || !summary.allDecided) return false;
+    if (disabled || submitting || !canConfirm) return false;
     const pressed = second.press(shows, shows, false, waited);
     if (!waited || pressed !== 'agree') {
       setNotSubmitted(null);
@@ -539,13 +587,13 @@ export function ConflictDecide({
   };
 
   const busy = disabled || submitting;
-  const guardName = `conflict-overwrite ${preview.runId} ${preview.revision} ${decisionsKey}`;
-  const cooling = useGuardCooling(!busy && summary.allDecided ? guardName : '');
-  const showCooling = cooling && !busy && summary.allDecided;
+  const cooling = useGuardCooling(!busy && canConfirm ? guardName : '');
+  const showCooling = cooling && !busy && canConfirm;
 
   return (
     <section
       ref={containerRef}
+      tabIndex={-1}
       aria-label="处理冲突的文件"
       data-focus-place
       data-testid="conflict-decide"
@@ -555,7 +603,12 @@ export function ConflictDecide({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h4 className="text-ao-body font-semibold text-ao-primary">处理冲突的文件</h4>
-          <p data-testid="conflict-progress-count" className="text-ao-caption text-ao-secondary">
+          <p
+            data-testid="conflict-progress-count"
+            aria-live="polite"
+            aria-atomic="true"
+            className="text-ao-caption text-ao-secondary"
+          >
             共 {countText(summary.total)} 个，已决定 {countText(summary.decided)} 个
           </p>
         </div>
@@ -618,13 +671,14 @@ export function ConflictDecide({
         <p
           data-agreed-text
           data-testid="conflict-confirm-summary"
+          aria-live="polite"
+          aria-atomic="true"
           className="text-ao-body text-ao-primary break-words"
         >
           {summaryLine}
         </p>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <button
-            ref={cancelRef}
             type="button"
             data-testid="conflict-cancel-btn"
             disabled={submitting}
@@ -636,8 +690,8 @@ export function ConflictDecide({
           <button
             type="button"
             data-testid="conflict-confirm-submit"
-            disabled={busy || !summary.allDecided}
-            aria-disabled={busy || !summary.allDecided || cooling || undefined}
+            disabled={busy || !canConfirm}
+            aria-disabled={busy || !canConfirm || cooling || undefined}
             {...readFirst}
             {...agreesTo(
               guardName,
@@ -649,16 +703,25 @@ export function ConflictDecide({
             )}
             className={`${PRIMARY}${showCooling ? ` ${GUARD_COOLING_CLASS}` : ''}`}
           >
-            {submitting ? '正在提交…' : <GuardLabel label={CONFIRM_LABEL} cooling={showCooling} />}
+            <span
+              data-submitting-room="正在提交…"
+              className="inline-grid items-center justify-items-center whitespace-nowrap [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-submitting-room)]"
+            >
+              <span className={submitting ? 'invisible' : undefined} aria-hidden={submitting || undefined}>
+                <GuardLabel label={CONFIRM_LABEL} cooling={showCooling} />
+              </span>
+              {submitting && <span>正在提交…</span>}
+            </span>
           </button>
         </div>
         <div
           data-room={longestWhyNot('没有写回', '处理摘要', CONFIRM_LABEL, 'overwrite')}
-          className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:content-[attr(data-room)]"
+          className="grid text-ao-caption [&>*]:[grid-area:1/1] before:[grid-area:1/1] before:invisible before:pl-5 before:content-[attr(data-room)]"
         >
           {notTaken ? (
-            <p role="alert" data-testid="conflict-not-meant" className="text-red-700 dark:text-red-300">
-              {whyNot(notTaken, '没有写回', '处理摘要', CONFIRM_LABEL, 'overwrite')}
+            <p role="alert" data-testid="conflict-not-meant" className="flex items-start gap-1.5 text-red-700 dark:text-red-300">
+              <TriangleAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span className="min-w-0 flex-1">{whyNot(notTaken, '没有写回', '处理摘要', CONFIRM_LABEL, 'overwrite')}</span>
             </p>
           ) : notSubmitted ? (
             <p

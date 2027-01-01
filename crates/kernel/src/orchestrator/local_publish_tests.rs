@@ -138,8 +138,9 @@ impl Fixture {
     }
 
     pub(crate) async fn finished(self) {
-        let run = self.run(RUN).await.unwrap();
-        if let Some(path) = run["candidatePath"].as_str().filter(|p| Path::new(p).exists()) {
+        if let Some(run) = self.run(RUN).await
+            && let Some(path) = run["candidatePath"].as_str().filter(|p| Path::new(p).exists())
+        {
             let dir = Path::new(path).parent().unwrap().to_path_buf();
             std::fs::remove_dir_all(dir).unwrap();
         }

@@ -119,18 +119,39 @@ async fn unreadable_prior_conflict_during_look_reports_busy_not_changed() {
 
     let err = f.click_overwrite(json!([{"path": "A.txt", "choice": "keepMine"}])).await.unwrap_err();
     assert_ne!(err.code, Some("WRITEBACK_CONFLICT"), "unreadable A must not be reported as conflict: {}", err.message);
+    assert_ne!(err.code, Some("SHOWN_CHANGED"), "unreadable A must not be reported as SHOWN_CHANGED: {}", err.message);
     assert_eq!(read(f.user.join("C.txt")), "base-C\n");
 
     let run = f.run(RUN).await.unwrap();
     let wb = &run["writeBack"];
-    assert_eq!(wb["state"], "busy", "outcome must be busy: {wb}");
-    assert_eq!(wb["busy"], json!(["A.txt"]), "{wb}");
+    let msg = wb["message"].as_str().unwrap_or("");
+    assert!(!wb.to_string().contains("-look"), "must not leak -look: {wb}");
     assert!(wb.get("conflicts").is_none(), "must not put A as Changed in conflicts: {wb}");
+    assert!(msg.contains("没有写回，你的文件夹保持原样。"), "{msg}");
+    assert!(msg.contains("写回文件夹"), "{msg}");
+
+    // Verify recovery really offers the "写回文件夹" (`publish`) action named in the message, and not `overwrite`.
+    let preview = f.preview().await;
+    let actions = preview["actions"].as_array().unwrap();
+    assert!(actions.contains(&json!("publish")), "recovery must offer publish button: {preview}");
+    assert!(!actions.contains(&json!("overwrite")), "recovery must not offer overwrite outside conflict state: {preview}");
 
     #[cfg(windows)]
-    drop(_hold_a);
+    {
+        // Exclusive open (`share_mode(0)`) produces an in-use error -> `busy` + busy list.
+        assert_eq!(wb["state"], "busy", "outcome must be busy on exclusive open: {wb}");
+        assert_eq!(wb["busy"], json!(["A.txt"]), "{wb}");
+        drop(_hold_a);
+    }
     #[cfg(unix)]
     {
+        // `chmod 000` produces EACCES (PermissionDenied) -> `failed` + `denied` list + truthful read-only message.
+        assert_eq!(wb["state"], "failed", "outcome must be failed on permission denied: {wb}");
+        assert_eq!(wb["denied"], json!(["A.txt"]), "{wb}");
+        assert!(msg.contains("系统不让程序读取“A.txt”"), "{msg}");
+        for forbidden in ["改名或删除", "新建", "临时文件"] {
+            assert!(!msg.contains(forbidden), "read-only look denial must not mention `{forbidden}`: {msg}");
+        }
         let (p, orig) = _hold_a;
         fs::set_permissions(&p, orig).unwrap();
     }
@@ -188,6 +209,89 @@ async fn case_spelling_diff_in_prior_conflict_matches_first_conflict_row() {
     assert_eq!(second_row["text"], first_row["text"]);
     assert_eq!(second_row["canUseMember"], first_row["canUseMember"]);
     assert!(rows.iter().any(|r| r["path"] == "B.txt"));
+    f.finished().await;
+}
+
+// 21b. L9CK5 #1: on a case-sensitive volume, `readme.md` and `README.md` are two distinct files:
+//      each gets its own conflict row and `seen` credential, decisions do not cross-apply,
+//      overwrite writes only the `useMember` file while leaving `keepMine` untouched, and undo
+//      restores only what was written.
+#[tokio::test(flavor = "multi_thread")]
+async fn case_sensitive_volume_keeps_distinct_case_files_separate_across_conflict_and_overwrite() {
+    let f = Fixture::new("l9ck5-case-sensitive").await;
+    if crate::local::writeback::volume_ignores_case(&f.user) {
+        f.finished().await;
+        return;
+    }
+
+    fs::write(f.user.join("readme.md"), "base-lower\n").unwrap();
+    fs::write(f.user.join("README.md"), "base-upper\n").unwrap();
+    fs::write(f.user.join("other.txt"), "base-other\n").unwrap();
+    f.delivered(|cand| {
+        fs::write(cand.join("readme.md"), "member-lower\n").unwrap();
+        fs::write(cand.join("README.md"), "member-upper\n").unwrap();
+        fs::write(cand.join("other.txt"), "member-other\n").unwrap();
+    })
+    .await;
+
+    fs::write(f.user.join("readme.md"), "user-lower\n").unwrap();
+    fs::write(f.user.join("README.md"), "user-upper\n").unwrap();
+
+    assert_eq!(f.click("publish").await.unwrap_err().code, Some("WRITEBACK_CONFLICT"));
+    let run1 = f.run(RUN).await.unwrap();
+    let mut conflict_paths: Vec<&str> =
+        run1["writeBack"]["conflicts"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap()).collect();
+    conflict_paths.sort();
+    assert_eq!(conflict_paths, vec!["README.md", "readme.md"], "both case-distinct files must conflict separately");
+
+    let view_lower = conflict_content(&f.state, &f.session, RUN, "readme.md").await.unwrap();
+    let view_upper = conflict_content(&f.state, &f.session, RUN, "README.md").await.unwrap();
+    assert_eq!(view_lower["user"]["content"], "user-lower\n");
+    assert_eq!(view_lower["member"]["content"], "member-lower\n");
+    assert_eq!(view_upper["user"]["content"], "user-upper\n");
+    assert_eq!(view_upper["member"]["content"], "member-upper\n");
+    let seen_lower = view_lower["seen"].as_str().unwrap().to_string();
+    let seen_upper = view_upper["seen"].as_str().unwrap().to_string();
+    assert_ne!(seen_lower, seen_upper, "distinct case paths must produce distinct seen credentials");
+
+    // Swapping `seen` between `readme.md` and `README.md` must be rejected without touching disk.
+    let swapped = f
+        .click_overwrite(json!([
+            {"path": "readme.md", "choice": "useMember", "seen": seen_upper},
+            {"path": "README.md", "choice": "keepMine"},
+        ]))
+        .await
+        .unwrap_err();
+    assert_eq!(swapped.code, Some("OVERWRITE_SEEN_STALE"), "{}", swapped.message);
+    assert_eq!(read(f.user.join("readme.md")), "user-lower\n");
+    assert_eq!(read(f.user.join("README.md")), "user-upper\n");
+    assert_eq!(read(f.user.join("other.txt")), "base-other\n");
+
+    // Apply distinct decisions: `readme.md` -> useMember, `README.md` -> keepMine.
+    f.click_overwrite(json!([
+        {"path": "readme.md", "choice": "useMember", "seen": seen_lower},
+        {"path": "README.md", "choice": "keepMine"},
+    ]))
+    .await
+    .unwrap();
+
+    assert_eq!(read(f.user.join("readme.md")), "member-lower\n");
+    assert_eq!(read(f.user.join("README.md")), "user-upper\n");
+    assert_eq!(read(f.user.join("other.txt")), "member-other\n");
+
+    let run2 = f.run(RUN).await.unwrap();
+    let wb = &run2["writeBack"];
+    assert_eq!(wb["state"], "written");
+    assert_eq!(wb["keptByUser"], json!(["README.md"]));
+    assert_eq!(wb["keptByUserCount"], json!(1));
+    let replaced_dir = PathBuf::from(wb["replaced"].as_str().unwrap());
+    assert_eq!(contents(&replaced_dir), vec![("readme.md".to_string(), b"user-lower\n".to_vec())]);
+
+    // Undo restores `readme.md` and `other.txt` without touching `README.md`.
+    f.undo().await.unwrap();
+    assert_eq!(read(f.user.join("readme.md")), "user-lower\n");
+    assert_eq!(read(f.user.join("README.md")), "user-upper\n");
+    assert_eq!(read(f.user.join("other.txt")), "base-other\n");
     f.finished().await;
 }
 

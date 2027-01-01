@@ -685,3 +685,58 @@ async fn conflict_rows_carry_can_use_member_and_legacy_fallback() {
 
     make_writable(&f.user.join("ro.txt"));
 }
+
+// 8. L9CUIR-3: keep kernel OVERWRITE_NOT_ALLOWED_FOR_FILE button name in lockstep with `ConflictDecide.tsx`.
+#[tokio::test]
+async fn overwrite_not_allowed_button_name_matches_conflict_decide_ui() {
+    let ui_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/ui/src/components/ConflictDecide.tsx");
+    let ui_src = fs::read_to_string(&ui_path).unwrap_or_else(|e| panic!("cannot read {}: {e}", ui_path.display()));
+
+    let badge_re = regex::Regex::new(r#"keepMine\s*:\s*\{\s*label:\s*'([^']+)'"#).unwrap();
+    let ui_badge_label =
+        badge_re.captures(&ui_src).expect("ConflictDecide.tsx CHOICE_BADGE.keepMine.label pattern changed").get(1).unwrap().as_str();
+
+    let btn_re = regex::Regex::new(r#"data-testid="conflict-keep-mine-btn"[\s\S]*?<span>([^<]+)</span>"#).unwrap();
+    let ui_btn_label =
+        btn_re.captures(&ui_src).expect("ConflictDecide.tsx conflict-keep-mine-btn label pattern changed").get(1).unwrap().as_str();
+
+    assert_eq!(ui_badge_label, ui_btn_label, "ConflictDecide.tsx keepMine badge and button labels drifted");
+    assert_eq!(OPT_KEEP_MINE, ui_btn_label, "OPT_KEEP_MINE drifted from ConflictDecide.tsx");
+
+    // Exercise prepare_overwrite on a ReadOnly row (canUseMember == false) and verify the actual error message.
+    let f = conflict_fixture(
+        "l9cuir-not-allowed-btn",
+        &[("ro.txt", b"base")],
+        |cand| fs::write(cand.join("ro.txt"), b"member-ro").unwrap(),
+        |user| {
+            fs::write(user.join("ro.txt"), b"user-ro").unwrap();
+            let mut perms = fs::metadata(user.join("ro.txt")).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(user.join("ro.txt"), perms).unwrap();
+        },
+    )
+    .await;
+
+    let res = prepare_overwrite(
+        &f.state,
+        &f.session,
+        RUN,
+        &f.user.to_string_lossy(),
+        &[OverwriteDecision { path: "ro.txt".into(), choice: OverwriteChoice::UseMember { seen: "a".repeat(64) } }],
+    )
+    .await;
+    make_writable(&f.user.join("ro.txt"));
+
+    let err = res.err().expect("useMember on ReadOnly row must be rejected");
+    assert_eq!(err.code, Some("OVERWRITE_NOT_ALLOWED_FOR_FILE"));
+    assert!(
+        err.message.contains(&format!("“{ui_btn_label}”")),
+        "OVERWRITE_NOT_ALLOWED_FOR_FILE must use UI button name “{ui_btn_label}”, got: {}",
+        err.message
+    );
+    assert!(
+        !err.message.contains("保留我的版本"),
+        "OVERWRITE_NOT_ALLOWED_FOR_FILE must not use stale button name 保留我的版本, got: {}",
+        err.message
+    );
+}

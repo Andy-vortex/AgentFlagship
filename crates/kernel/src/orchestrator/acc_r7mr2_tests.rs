@@ -303,28 +303,18 @@ async fn acc_b_planless_all_actions_and_concurrency_replay() {
     }
 }
 
-/// C: User sees card -> before clicking publish, position widens/narrows/deleted/swapped (same count 3 -> different 3),
-/// candidate gets extra commit, or 62 out-of-scope files with long/special names change on #62.
-/// Also tests localFolder user-edit before publish.
+/// C (flow): User sees card -> before clicking publish, position widens/narrows/deleted/swapped
+/// (same count 3 -> different 3), candidate gets extra commit, or localFolder user-edit before publish.
+/// High-cardinality 62-file non-truncation & #62 mutation digest checks live in
+/// `acc3_r7mr5_notice_no_truncation_and_shown_covers_62nd_file` so this end-to-end flow stays fast and deterministic.
 #[tokio::test(flavor = "multi_thread")]
-async fn acc_c_shown_binding_mutations_and_truncation() {
+async fn acc_c_shown_binding_mutations() {
     let mut e = Env::new().await;
     e.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
 
-    let long_special = format!("extra/dir [1]/file (a'b) 测试_{}.txt", "x".repeat(50));
-    let mut files_owned: Vec<String> = vec![
-        "docs/d1.txt".into(),
-        "docs/d2.txt".into(),
-        "docs/d3.txt".into(),
-        "src/s1.txt".into(),
-        "src/s2.txt".into(),
-        "src/s3.txt".into(),
-        long_special.clone(),
-    ];
-    for i in 1..=55 {
-        files_owned.push(format!("extra/f_{i:02}.txt"));
-    }
-    let files_ref: Vec<&str> = files_owned.iter().map(String::as_str).collect();
+    let special_name = "extra/dir [1]/file (a'b) 测试.txt";
+    let files_ref: Vec<&str> =
+        vec!["docs/d1.txt", "docs/d2.txt", "docs/d3.txt", "src/s1.txt", "src/s2.txt", "src/s3.txt", special_name, "extra/f_01.txt"];
     add_plan_as(
         &e,
         "p1",
@@ -373,14 +363,14 @@ async fn acc_c_shown_binding_mutations_and_truncation() {
     e.organize(true, &[("codex", json!({"canWrite": false})), ("opencode", json!({}))]).await;
     let p_all = e.preview(&reviewed).await;
     let list_all = p_all["positionNotice"][0]["files"].as_array().unwrap();
-    assert_eq!(list_all.len(), 62, "positionNotice must include all 62 files without truncation");
-    assert!(list_all.contains(&json!(long_special)), "long+special filename must be intact in positionNotice");
+    assert_eq!(list_all.len(), 8, "positionNotice must include all 8 files without truncation");
+    assert!(list_all.contains(&json!(special_name)), "special filename must be intact in positionNotice");
 
     e.organize(true, &[("codex", json!({"writeScope": ["docs/"]})), ("opencode", json!({}))]).await;
-    let pub_59 = json!({"action": "publish", "revision": p_all["revision"], "expectedSha": p_all["expectedSha"],
-        "idempotencyKey": "k-c-59", "shown": p_all["shown"]});
-    let err_59 = recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &pub_59).await.unwrap_err();
-    assert_eq!(err_59.code, Some(shown::CHANGED), "{err_59:?}");
+    let pub_5 = json!({"action": "publish", "revision": p_all["revision"], "expectedSha": p_all["expectedSha"],
+        "idempotencyKey": "k-c-5", "shown": p_all["shown"]});
+    let err_5 = recovery_ops::confirm(&e.state, &e.f.session_id, "run_p1", &pub_5).await.unwrap_err();
+    assert_eq!(err_5.code, Some(shown::CHANGED), "{err_5:?}");
 
     let p_fresh = e.preview(&reviewed).await;
     let cand_path = Path::new(reviewed["candidatePath"].as_str().unwrap());
@@ -826,6 +816,9 @@ async fn r7mr3_recollect_interrupted_after_stage_before_db_then_restart_and_resu
     assert!(!Path::new(&wt).exists(), "worktree must be cleaned up after successful DB commit");
     let diff = git(&e.f.workspace, &["diff", "--name-only", done["originalSha"].as_str().unwrap(), done["candidateSha"].as_str().unwrap()]);
     assert_eq!(diff.trim(), "a1.txt", "candidate must have exact file content: {diff}");
+    let att = done["attempts"].as_array().unwrap().iter().rfind(|a| a["taskId"] == "a1").unwrap();
+    assert_ne!(att["before"], att["after"], "recollected attempt must have before != after: {att}");
+    assert_eq!(att["files"], json!(["a1.txt"]), "recollected attempt files must be [\"a1.txt\"]: {att}");
     assert_candidate_matches_db_deliveries(&e.f.workspace, &done);
     e.f.shutdown_current().await;
 }

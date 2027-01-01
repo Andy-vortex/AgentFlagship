@@ -8,7 +8,7 @@ fn write(w: &World, files: &[(&str, &[&str], i64)], verdict: &str) {
     let rule = |(task, files, exit): &(&str, &[&str], i64)| {
         let write: serde_json::Map<String, Value> =
             files.iter().map(|f| (f.to_string(), json!(format!("{task} {verdict} {exit}\n")))).collect();
-        json!({"match": format!("[执行单] {task} "), "exit": exit, "lines": ["已写入，完成。"], "lineDelayMs": 1, "write": write})
+        json!({"match": format!("[执行单] {task} "), "exit": exit, "lines": ["已经按要求全部处理完了，没有别的需要说明。"], "lineDelayMs": 1, "write": write})
     };
     let script = json!({"review": {"verdict": verdict}, "workers": files.iter().map(rule).collect::<Vec<_>>()});
     std::fs::write(w.f.root.join("script.json"), script.to_string()).unwrap();
@@ -320,8 +320,10 @@ async fn a_delivery_refused_by_position_leaves_a_recovery_card() {
     w.f.shutdown_current().await;
 }
 
-// Fix B: after staging and review, narrowing the member's position before merge stops the merge after taking
-// the merge lock, leaves the user branch untouched, and produces the same recovery card as Fix A.
+// Fix B: after staging and review, narrowing the member's position before merge stops the automatic merge
+// after taking the merge lock, leaves the user branch untouched, and leaves a recovery card offering
+// `["end", "publish"]` with `positionNotice` and a `shown` digest (consistent with local folder projects)
+// so the user can review the out-of-scope files and explicitly confirm publishing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_position_narrowed_before_merge_stops_the_merge_as_a_recovery_card() {
     let mut w = two().await;
@@ -347,15 +349,101 @@ async fn a_position_narrowed_before_merge_stops_the_merge_as_a_recovery_card() {
     assert!(recovery::visible(&w.state, &run), "must leave a recovery card: {run}");
 
     let seen = w.preview(&run).await;
-    assert!(!has(&seen, "publish"), "must not offer publish while position refuses: {seen}");
-    assert!(has(&seen, "end") && has(&seen, "reassign"), "must offer end and reassign: {seen}");
-    let a1 = row(&seen, "a1");
-    assert_eq!(a1["status"], "blocked", "{seen}");
-    let reason = a1["reason"].as_str().unwrap();
-    assert!(
-        reason.contains("现在的职位不许改这些文件：a1.txt") && reason.contains("员工") && reason.contains("只允许改 docs/"),
-        "{reason}"
+    assert_eq!(seen["actions"], json!(["end", "publish"]), "actions must be exactly end and publish: {seen}");
+    assert_eq!(row(&seen, "a1")["status"], "reuse", "{seen}");
+    assert_eq!(row(&seen, "b1")["status"], "reuse", "{seen}");
+
+    let notices = seen["positionNotice"].as_array().expect("positionNotice must be present");
+    assert_eq!(notices.len(), 2, "must list both out-of-scope tasks: {seen}");
+    assert_eq!(notices[0]["taskId"], "a1", "{seen}");
+    assert_eq!(notices[0]["files"], json!(["a1.txt"]), "{seen}");
+    assert_eq!(notices[1]["taskId"], "b1", "{seen}");
+    assert_eq!(notices[1]["files"], json!(["b1.txt"]), "{seen}");
+    for notice in notices {
+        let r = notice["reason"].as_str().unwrap();
+        assert!(r.contains("员工") && r.contains("只允许改 docs/"), "notice reason must name position and scope: {r}");
+    }
+    let card_reason = seen["reason"].as_str().unwrap();
+    assert!(card_reason.contains("a1.txt、b1.txt"), "same member/reason must merge file names into one sentence: {card_reason}");
+    assert_eq!(
+        card_reason.matches("请留意，现在的职位已经不许改其中的文件：").count(),
+        1,
+        "same member/reason must not repeat sentence per task: {card_reason}"
     );
-    assert_eq!(seen["suggestion"]["alternatives"][0]["id"], "opencode", "{seen}");
+    let current_shown = seen["shown"].as_str().expect("shown must be present when positionNotice is non-empty").to_string();
+
+    // Publish without `shown` -> rejected, user branch untouched.
+    let no_shown =
+        json!({"action": "publish", "revision": seen["revision"], "expectedSha": seen["expectedSha"], "idempotencyKey": "k-nbm-missing"});
+    let err_missing = recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &no_shown).await.unwrap_err();
+    assert_eq!(err_missing.code, Some(shown::MISSING), "{err_missing:?}");
+    assert_eq!(git(&w.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must not move on missing shown");
+
+    // Obtain a stale `shown` (from a different position scope), restore `docs/`, and try publishing with it -> rejected.
+    w.organize(true, &[("codex", json!({"writeScope": ["src/"]})), ("opencode", json!({}))]).await;
+    let stale_shown = w.preview(&run).await["shown"].as_str().unwrap().to_string();
+    assert_ne!(stale_shown, current_shown, "different scope reason must produce different shown");
+    w.organize(true, &[("codex", json!({"writeScope": ["docs/"]})), ("opencode", json!({}))]).await;
+    let with_stale = json!({"action": "publish", "revision": seen["revision"], "expectedSha": seen["expectedSha"],
+        "idempotencyKey": "k-nbm-stale", "shown": stale_shown});
+    let err_stale = recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &with_stale).await.unwrap_err();
+    assert_eq!(err_stale.code, Some(shown::CHANGED), "{err_stale:?}");
+    assert_eq!(git(&w.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must not move on stale shown");
+
+    // Publish with `shown` computed for a different run -> rejected, user branch untouched.
+    let mut other_run = run.clone();
+    other_run["runId"] = json!("run_other");
+    let other_run_shown = shown::publish_git(&other_run, notices);
+    assert_ne!(other_run_shown, current_shown);
+    let with_other = json!({"action": "publish", "revision": seen["revision"], "expectedSha": seen["expectedSha"],
+        "idempotencyKey": "k-nbm-other", "shown": other_run_shown});
+    let err_other = recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &with_other).await.unwrap_err();
+    assert_eq!(err_other.code, Some(shown::CHANGED), "{err_other:?}");
+    assert_eq!(git(&w.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must not move on other-run shown");
+
+    // Publish with current `shown` -> merges cleanly and lands both files on the user branch.
+    let with_current = json!({"action": "publish", "revision": seen["revision"], "expectedSha": seen["expectedSha"],
+        "idempotencyKey": "k-nbm-ok", "shown": current_shown});
+    recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &with_current).await.map_err(|e| e.message).unwrap();
+    assert_ne!(git(&w.f.workspace, &["rev-parse", "HEAD"]), head, "user branch must advance after confirmed publish");
+    assert!(w.f.workspace.join("a1.txt").is_file() && w.f.workspace.join("b1.txt").is_file(), "both files must land on user branch");
+    assert_eq!(w.run(1).await["phase"], "PUBLISHED");
+    w.f.shutdown_current().await;
+}
+
+// Relaxing the position back after pre-merge narrowing clears `positionNotice` and lets `publish` proceed normally.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_narrowed_before_merge_then_relaxed_clears_notice_and_publishes() {
+    let mut w = two().await;
+    w.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    w.card(1).await;
+    write(&w, &[("a1", &["a1.txt"], 0), ("b1", &["b1.txt"], 0)], "PASS");
+    let head = git(&w.f.workspace, &["rev-parse", "HEAD"]);
+    let trigger = "CREATE TRIGGER narrow_relax_ins AFTER INSERT ON app_settings
+        WHEN NEW.key = 'orchestration_run:run_p1' AND json_extract(NEW.value_json, '$.phase') = 'PUBLISHING'
+        BEGIN UPDATE org_positions SET grants_json = json_set(grants_json, '$.writeScope', json('[\"docs/\"]')) WHERE id = 'pos_0000000000000000'; END;
+        CREATE TRIGGER narrow_relax_upd AFTER UPDATE ON app_settings
+        WHEN NEW.key = 'orchestration_run:run_p1' AND json_extract(NEW.value_json, '$.phase') = 'PUBLISHING'
+        BEGIN UPDATE org_positions SET grants_json = json_set(grants_json, '$.writeScope', json('[\"docs/\"]')) WHERE id = 'pos_0000000000000000'; END;";
+    w.sql(trigger.into()).await;
+    let (_, request) = w.shown_with(1, json!({})).await;
+    w.press(&request).await.unwrap();
+    let run = w.comes_to(1, &["INTERRUPTED", "BLOCKED", "REVIEWED", "PUBLISHED"]).await;
+    w.sql("DROP TRIGGER narrow_relax_ins; DROP TRIGGER narrow_relax_upd;".into()).await;
+    assert_eq!(run["phase"], "INTERRUPTED", "{run}");
+    assert_eq!(git(&w.f.workspace, &["rev-parse", "HEAD"]), head);
+
+    // Relax codex back to unrestricted -> `positionNotice` disappears and `publish` works without `shown`.
+    w.organize(true, &[("codex", json!({})), ("opencode", json!({}))]).await;
+    let relaxed = w.preview(&run).await;
+    assert_eq!(relaxed["actions"], json!(["end", "publish"]), "{relaxed}");
+    assert!(relaxed.get("positionNotice").is_none(), "positionNotice must be absent after relaxing: {relaxed}");
+    assert!(relaxed.get("shown").is_none(), "shown must be absent for Git publish without notice: {relaxed}");
+
+    let publish = json!({"action": "publish", "revision": relaxed["revision"], "expectedSha": relaxed["expectedSha"], "idempotencyKey": "k-nbm-relax-pub"});
+    recovery_ops::confirm(&w.state, &w.f.session_id, "run_p1", &publish).await.map_err(|e| e.message).unwrap();
+    assert_ne!(git(&w.f.workspace, &["rev-parse", "HEAD"]), head);
+    assert!(w.f.workspace.join("a1.txt").is_file() && w.f.workspace.join("b1.txt").is_file());
+    assert_eq!(w.run(1).await["phase"], "PUBLISHED");
     w.f.shutdown_current().await;
 }

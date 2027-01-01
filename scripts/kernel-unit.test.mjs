@@ -27,9 +27,17 @@ const workflow = withoutScope(readFileSync(path.join(root, '.github', 'workflows
 const NAMES = [...SHARDS.flatMap(s => s.owns.map(p => p + (p.endsWith('_') ? 'x_tests::' : 'tests::') + 'works')), 'full_cycle'];
 const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `local::writeback::tests::${m}::`);
 // Written out here too: a module that is taken off the list goes back to core, whose job has no time for it.
-const RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'batch_review::', 'carry_on::', 'late::', 'lineup_flow_tests::', 'position_accept_tests::', 'position_planless_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
-const GIT = ['worktree::', 'worktree_quarantine::', 'orchestrator::git_', 'orchestrator::take_back'];
-const UNDO = ['early_undo', 'lost', 'reasons', 'settle'].map(m => `orchestrator::local_${m}_tests::`);
+const RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
+const CARRY = ['orchestrator::carry_on::'];
+const POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::'].map(m => 'orchestrator::' + m);
+const GIT = ['orchestrator::git_'];
+const WORKTREES = ['orchestrator::take_back', 'worktree::', 'worktree_quarantine::'];
+const KEPT = ['away', 'in_use', 'kept', 'left'].map(m => `orchestrator::local_${m}_tests::`);
+const LOST = ['orchestrator::local_lost_tests::'];
+const UNDO = ['early_undo', 'gone', 'reasons', 'settle'].map(m => `orchestrator::local_${m}_tests::`);
+// Of core-modules only these: the modules of the orchestrator have a test of their own below.
+const MODULES = ['db::', 'history::', 'org::', 'pty::', 'world::'];
+const named = name => SHARDS.find(s => s.name === name);
 /** A copy of SHARDS in which the shard `name` is changed. */
 const changed = (name, change) => SHARDS.map(s => (s.name === name ? { ...s, ...change(s) } : s));
 
@@ -42,7 +50,7 @@ test('every test is in exactly one shard', () => {
 });
 
 test('a shard that lost a prefix is refused', () => {
-  const lost = changed('core', s => ({ owns: s.owns.filter(p => p !== 'world::') }));
+  const lost = changed('core-modules', s => ({ owns: s.owns.filter(p => p !== 'world::') }));
   assertProblem(shardProblems(NAMES, lost), /^world::tests::works: belongs to no shard$/);
   // Here the tests would still run, in the rest, but not where the table says.
   const moved = changed('local-runs', () => ({ owns: ['orchestrator::local_a'] }));
@@ -76,7 +84,7 @@ const modulesOf = (...file) => [...readFileSync(path.join(root, 'crates', 'kerne
 test('every top-level module of the kernel is in exactly one shard', () => {
   const modules = modulesOf('main.rs').map(m => m + '::tests::works');
   assert.ok(modules.includes('local::tests::works') && modules.includes('tests::tests::works'));
-  const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', ...CRASH.map(p => p + 'works'), ...[...RUNS, ...GIT.slice(2), ...UNDO].map(p => p + '::works'), 'full_cycle'];
+  const runs = ['orchestrator::local_x_tests::works', 'local::small_model_tests::works', ...CRASH.map(p => p + 'works'), ...[...RUNS, ...GIT, WORKTREES[0], ...UNDO, ...CARRY, ...POSITIONS, ...KEPT, ...LOST, 'orchestrator::tests'].map(p => p + '::works'), 'full_cycle'];
   assert.deepEqual(shardProblems([...modules, ...runs]), []);
 });
 
@@ -85,14 +93,15 @@ test('every module of the orchestrator is named in the table, and nothing in the
   assert.ok(modules.includes('orchestrator::worker::') && modules.includes('orchestrator::local_run_tests::') && modules.includes('orchestrator::tests::'));
   const others = NAMES.filter(n => !n.startsWith('orchestrator::'));
   const problems = shardProblems([...others, ...modules.map(m => m + 'works')]).filter(p => !p.startsWith('shard '));
-  assert.deepEqual(problems, [], 'put the module into ORCHESTRATOR_RUNS, ORCHESTRATOR_GIT or ORCHESTRATOR_CORE in scripts/kernel-unit.mjs, by how long its tests take on Windows');
-  const core = SHARDS[0].owns.filter(p => p.startsWith('orchestrator::'));
+  assert.deepEqual(problems, [], 'put the module into ORCHESTRATOR_RUNS, _CARRY, _POSITIONS, _GIT or _CORE in scripts/kernel-unit.mjs, by how long its tests take on Windows');
+  const core = named('core-modules').owns.filter(p => p.startsWith('orchestrator::'));
+  assert.ok(core.length > 0 && !named('core').owns.some(p => p.startsWith('orchestrator::')));
   assert.deepEqual(core.filter(p => !modules.includes(p)), []);
 });
 
 test('a filter that also matches inside another name is refused', () => {
   // libtest matches anywhere in the name, so `local::` would take this one away from core.
-  assert.deepEqual(shardProblems([...NAMES, 'world::local::works']), ['world::local::works: belongs to core but is run by local']);
+  assert.deepEqual(shardProblems([...NAMES, 'uploads::local::works']), ['uploads::local::works: belongs to core but is run by local']);
 });
 
 test('a shard without tests, and a table without exactly one rest, are refused', () => {
@@ -102,13 +111,21 @@ test('a shard without tests, and a table without exactly one rest, are refused',
 });
 
 test('filters are read as libtest reads them', () => {
-  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', ...CRASH.flatMap(p => ['--skip', p]), '--skip', 'local::small_model_tests::', '--skip', 'orchestrator::local_', ...[...RUNS, ...GIT, ...UNDO].flatMap(p => ['--skip', p])]);
+  const modules = named('core-modules').owns;
+  assert.deepEqual(modules.filter(p => !p.startsWith('orchestrator::')), MODULES);
+  assert.deepEqual(shardFilters(SHARDS[0]), ['--skip', 'local::', ...CRASH.flatMap(p => ['--skip', p]), '--skip', 'local::small_model_tests::', '--skip', 'orchestrator::local_', ...[...RUNS, ...GIT, ...UNDO, ...CARRY, ...POSITIONS, ...modules, ...WORKTREES, ...KEPT, ...LOST].flatMap(p => ['--skip', p])]);
   assert.deepEqual(shardFilters(SHARDS[1]), ['local::', '--skip', 'local::small_model_tests::', ...CRASH.flatMap(p => ['--skip', p])]);
   assert.deepEqual(shardFilters(SHARDS[2]), CRASH);
   assert.deepEqual(shardFilters(SHARDS[5]), RUNS);
   assert.deepEqual(shardFilters(SHARDS[6]), GIT);
-  assert.deepEqual(shardFilters(SHARDS[4]), ['orchestrator::local_', ...UNDO.flatMap(p => ['--skip', p])]);
+  assert.deepEqual(shardFilters(SHARDS[4]), ['orchestrator::local_', ...[...KEPT, ...LOST, ...UNDO].flatMap(p => ['--skip', p])]);
   assert.deepEqual(shardFilters(SHARDS[7]), UNDO);
+  assert.deepEqual(shardFilters(SHARDS[8]), CARRY);
+  assert.deepEqual(shardFilters(SHARDS[9]), POSITIONS);
+  assert.deepEqual(shardFilters(named('core-modules')), modules);
+  assert.deepEqual(shardFilters(named('core-worktree')), WORKTREES);
+  assert.deepEqual(shardFilters(named('local-kept')), KEPT);
+  assert.deepEqual(shardFilters(named('local-lost')), LOST);
   assert.ok(selects([], 'a::b'));
   assert.ok(selects(['x', 'a::'], 'a::b'));
   assert.ok(selects(['b'], 'a::b'));
@@ -117,8 +134,9 @@ test('filters are read as libtest reads them', () => {
 });
 
 test('several shards as one run what each of them runs, no more and no less', () => {
-  const both = together(['core-runs', 'core-git', 'local-undo']);
-  assert.deepEqual(NAMES.filter(n => claims(both, n)), NAMES.filter(n => [5, 6, 7].some(i => claims(SHARDS[i], n))));
+  const names = ['core-runs', 'core-carry', 'core-positions', 'core-git', 'local-undo', 'core-modules', 'core-worktree', 'local-kept', 'local-lost'];
+  const both = together(names);
+  assert.deepEqual(NAMES.filter(n => claims(both, n)), NAMES.filter(n => names.some(s => claims(named(s), n))));
   assert.deepEqual(NAMES.filter(n => selects(shardFilters(both), n)), NAMES.filter(n => claims(both, n)));
   assert.equal(together(['core']), SHARDS[0]);
   for (const names of [[], [undefined], ['nope'], ['core-runs', 'nope'], ['core-runs', 'core-runs'], ['core', 'core-runs']]) assert.equal(together(names), undefined, names.join());
@@ -134,20 +152,38 @@ test('a test list that is cut short, empty or no list is refused', () => {
   assert.throws(() => parseTestList('0 tests, 0 benchmarks\n'), /no tests/);
 });
 
-test('the job matrix in ci.yml runs every shard on Windows and splits no other system', () => {
+// macOS runs them all in the job macos, see ci-macos.test.mjs.
+const SYSTEMS = { 'ubuntu-24.04': 'Linux', 'windows-2025': 'Windows' };
+
+test('the job matrix in ci.yml runs every shard on Linux and on Windows, by the same list of names', () => {
   const rows = matrixRows(workflow);
   assert.deepEqual(matrixProblems(rows), []);
-  assert.deepEqual(rows.filter(r => r.os === 'windows-2025').map(r => r.shard), SHARDS.map(s => s.name));
-  assert.equal(rows.length, SHARDS.length + 1);
-  // Linux; macOS runs them all in the job macos, see ci-macos.test.mjs.
-  assert.deepEqual(rows.filter(r => r.shard === undefined).map(r => r.os), ['ubuntu-24.04']);
+  // Row for row: no system has one job for everything, none is missing, and there is no third one.
+  assert.deepEqual(rows, Object.keys(SYSTEMS).flatMap(os => SHARDS.map(s => ({ os, shard: s.name }))));
 });
 
 test('a job matrix that misses, repeats or misspells a shard is refused', () => {
   const row = shard => ({ os: 'windows-2025', shard });
-  assert.deepEqual(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs'), row('core-git'), row('local-undo')]), []);
-  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states'), row('local-runs'), row('core-runs'), row('local-undo')]), /expected "core core-git core-runs /);
-  assertProblem(matrixProblems([row('core'), row('local'), row('local-crash'), row('local-states')]), /expected "core core-git core-runs local local-crash local-runs local-states local-undo"/);
+  const all = [
+    'core',
+    'local',
+    'local-crash',
+    'local-states',
+    'local-runs',
+    'core-runs',
+    'core-carry',
+    'core-positions',
+    'core-git',
+    'local-undo',
+    'core-modules',
+    'core-worktree',
+    'local-kept',
+    'local-lost',
+  ];
+  const expected = new RegExp(`, expected "${[...all].sort().join(' ')}"$`);
+  assert.deepEqual(matrixProblems(all.map(row)), []);
+  for (const left of all) assertProblem(matrixProblems(all.filter(s => s !== left).map(row)), expected);
+  assertProblem(matrixProblems(['core', 'local', 'local-crash', 'local-states'].map(row)), expected);
   assertProblem(matrixProblems([row('core')]), /runs the shards "core"/);
   assertProblem(matrixProblems([row('core'), row('local'), row('local'), row('local-states'), row('local-runs')]), /"core local local local-runs local-states"/);
   assertProblem(matrixProblems([row('core'), row('lokal'), row('local-states'), row('local-runs')]), /"core local-runs local-states lokal"/);
@@ -282,8 +318,45 @@ test('the steps of rust-kernel run once for each system: unsplit, or in the core
   ]) assert.equal(conditionOf(command), "${{ !matrix.shard || matrix.shard == 'core' }}", command);
   assert.equal(conditionOf('cargo test --locked -p agentflagship-kernel'), '${{ !matrix.shard }}');
   assert.equal(conditionOf('node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}'), '${{ matrix.shard }}');
-  assert.equal(conditionOf('node scripts/kernel-unit.mjs --check'), "runner.os == 'Linux'");
+  assert.equal(conditionOf('node scripts/kernel-unit.mjs --check'), "runner.os == 'Linux' && (!matrix.shard || matrix.shard == 'core')");
   assert.doesNotMatch(unsampled(job), /continue-on-error/);
+});
+
+/** The shards in which each step of rust-kernel runs on a system, by the matrix and the conditions of ci.yml. */
+function whereStepsRun(text, system) {
+  const rows = matrixRows(text).filter(r => r.os === system);
+  // In a job where everything went well, on a branch that writes the build cache and had none.
+  const names = shard => ({
+    runner: { os: SYSTEMS[system] }, matrix: { shard }, github: { ref: 'refs/heads/integration/next' },
+    steps: { cache: { outputs: { 'cache-hit': '' } }, 'clippy-fault': { outcome: shard && shard !== 'core' ? 'skipped' : 'success' } },
+    always: () => true, cancelled: () => false, contains: (list, item) => list.includes(item), fromJSON: JSON.parse,
+  });
+  const all = rustKernelJob(text).split(/^ {4}steps:\n/m)[1].replace(/^ *#.*\n/gm, '').split(/^ {6}- /m).slice(1);
+  return all.map(step => {
+    const condition = /^(?: {8})?if: (.+)$/m.exec(step)?.[1].replace(/^\$\{\{ (.+) \}\}$/, '$1').replace(/\.(cache-hit|clippy-fault)\b/g, "['$1']") ?? 'true';
+    const on = rows.filter(r => { const n = names(r.shard); return new Function(...Object.keys(n), `return (${condition});`)(...Object.values(n)); }).map(r => r.shard);
+    const title = /^ *(?:name|uses): ([^@\n]+)/m.exec(step)?.[1] ?? /^ *run: (.+)$/m.exec(step)[1];
+    return [title, on.length === rows.length ? 'every' : on.join(' ')];
+  });
+}
+
+test('split into shards, Linux loses no step: each one runs in every shard or in core, and only the whole test run is replaced', () => {
+  const core = 'core', every = 'every', none = '';
+  const expected = (linux, windows) => [
+    ['Keep LF line endings in Git', windows], ['actions/checkout', every], ['pnpm/action-setup', every], ['actions/setup-node', every],
+    ['Install locked dependencies', every], ['Install the pinned Rust toolchain', every], ['actions/cache/restore', every],
+    ['Put temporary folders on the work disk', windows], ['Start to sample the machine', windows],
+    ['cargo fmt --all --check', core], ['Build the tests', core], ['cargo clippy --locked --all-targets -- -D warnings', core],
+    ['cargo clippy --locked -p agentflagship-kernel --all-targets --features fault-injection -- -D warnings', core],
+    ['Check that every kernel test is in exactly one shard', linux && core],
+    // One of these two: the whole run is the sum of the shards, which --check and every --shard make sure of.
+    ['cargo test --locked -p agentflagship-kernel', none], ['node scripts/kernel-unit.mjs --shard ${{ matrix.shard }}', every],
+    ['cargo test --locked -p agentflagship-kernel --features fault-injection --test fatal_exit', core], ['cargo test --locked -p contain', core],
+    ['The tests that need the system disk', windows && core], ['Print the samples of the machine', windows],
+    ['Leave our own crates out of the build cache', core], ['Save the build cache', core],
+  ];
+  assert.deepEqual(whereStepsRun(workflow, 'ubuntu-24.04'), expected(every, none));
+  assert.deepEqual(whereStepsRun(workflow, 'windows-2025'), expected(none, every));
 });
 
 test('the command: exit 0 on a good list, exit 1 on a bad one and on bad arguments', t => {
