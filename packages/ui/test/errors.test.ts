@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ACTION_LABELS, ERROR_COPY, asksAgain, KernelError, NOT_CONNECTED, describeFailure, explainAny, kernelHttpError, kernelTransportError,
+  ACTION_LABELS, ERROR_COPY, asksAgain, KernelError, NOT_CONNECTED, describeFailure, unansweredHeadline, explainAny, kernelHttpError, kernelTransportError,
 } from '../src/api/errors.ts';
 
 const CJK = /[\u4e00-\u9fff]/;
@@ -287,4 +287,19 @@ test('errors: an unavailable member refusal keeps the kernel sentence and points
   assert.ok(ui.known && ui.headline.includes(said), ui.headline);
   assert.match(ui.hint ?? '', /设置 → 团队/);
   assert.doesNotMatch(ui.headline + ui.hint, /MEMBER_UNAVAILABLE|409/);
+});
+
+test('errors: without an answer the headline says so in place of 「失败」, and keeps the action and the reason', () => {
+  for (const [err, reason] of [
+    [new TypeError('fetch failed'), '连不上本地服务'],
+    [new DOMException('late', 'TimeoutError'), '本地服务太久没有响应'],
+    [kernelHttpError(504, {}, ''), '本地服务太久没有响应'],
+  ] as const) {
+    const ui = describeFailure('updatePlugin', err);
+    assert.equal(ui.unsure, true);
+    assert.equal(ui.headline, `更新插件权限失败：${reason}`);
+    assert.equal(unansweredHeadline(ui), `更新插件权限没有等到结果：${reason}`);
+  }
+  // Only the first 「失败：」 is the action's: the same words in the reason stay.
+  assert.equal(unansweredHeadline({ headline: '保存草稿失败：上次失败：磁盘满了' }), '保存草稿没有等到结果：上次失败：磁盘满了');
 });

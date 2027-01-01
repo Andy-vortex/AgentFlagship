@@ -20,7 +20,6 @@ use super::check::Place;
 use super::cleanup::{self, Name};
 use super::jobs::{self, Grant, NoTurn, Turn};
 use super::leftovers::{stopped, to_agree};
-use super::lock::FileLock;
 use super::publish::blocking;
 use super::registry::{self, Consent, LocalProject, RegistryError, Status};
 use super::removal::{self, Job, Outcome, Why};
@@ -453,17 +452,12 @@ fn held(why: Why) -> ApiError {
     if why.detail.is_empty() { error } else { error.with("details", why.detail) }
 }
 
-/// Nobody else reads in the copy for as long as this is kept.
-fn alone(state: &Shared, id: &str) -> ApiResult<FileLock> {
-    let taken = super::lock::no_readers(&state.data_dir, id).map_err(|e| held(Why::new("没法确认有没有人在读它", e)))?;
-    taken.ok_or_else(jobs::in_use)
-}
-
 /// Looks through the copy of `row` and refuses unless this is what the user agreed to. Read-only for the user's
-/// folder: any half-written write-back is only rolled back once the user confirms deletion (`delete`).
+/// folder: any half-written write-back is only rolled back once the user confirms deletion (`delete`). The answer is
+/// the name the copy has: its own, unless it did not get that back from a deletion that was not carried out, or is what
+/// one that was stopped in the middle has left.
 async fn ask(state: &Shared, row: &LocalProject, seen: &str, watch: &Arc<Watch>) -> ApiResult<Name> {
     let _turn = work::claim(state, row, true).await?;
-    drop(alone(state, &row.id)?);
     let (name, data) = (Name::of(&row.id).ok_or_else(not_found)?, state.data_dir.clone());
     let name = blocking(move || {
         if let Err(why) = removal::take_back(&data, &name) {
@@ -500,7 +494,6 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
     let name = ask(&state, &row, &seen, &watch).await?;
     let (snapshot, turn) = take(&state, &id, "DELETING").await?;
     let row = snapshot.row().clone();
-    let reading = alone(&state, &id)?;
     jobs::announce(&state, &snapshot);
     let problem = Problem::new(removal::FAILED, "程序里保存的那一份没有删干净，请再删一次");
     // Said before the first file goes: settle half-written write-backs only now that the user confirmed deletion,
@@ -534,7 +527,7 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
             let target = id.clone();
             state.db.call(move |conn| Ok(registry::remove(conn, &target)?)).await?;
             super::lock::forget_project(&state.data_dir, &id);
-            drop((reading, turn));
+            drop(turn);
             jobs::forget(&id);
             state.hub.broadcast(&json!({ "type": "LOCAL_PROJECT_UPDATED", "id": id, "project": null }));
             return Ok(json_response(StatusCode::OK, json!({ "ok": true })));
@@ -550,7 +543,7 @@ async fn delete(state: Shared, id: String, seen: String) -> ApiResult<Response> 
             ApiError::conflict(problem.message, Some(removal::FAILED)).with("details", error)
         }
     };
-    drop((reading, turn));
+    drop(turn);
     jobs::announce(&state, &load_snapshot(&state, &id).await?);
     Err(refused)
 }

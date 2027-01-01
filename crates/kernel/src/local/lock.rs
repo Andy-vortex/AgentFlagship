@@ -175,15 +175,15 @@ fn try_named(data_dir: &Path, name: &str, take: fn(&File) -> Result<(), TryLockE
 }
 
 /// One attempt of [`cli_shared`]: opens `<project>.cli.lock` and takes it shared with the
-/// non-blocking `try_lock_shared`. While somebody holds it exclusively (only ever the brief
-/// [`try_no_cli`] probe) it looks again every [`RUN_PAUSE`], for as long as that takes: these looks
+/// non-blocking `try_lock_shared`. While somebody holds it exclusively (the brief [`try_no_cli`]
+/// probe, or a writer for as long as it changes the copy) it looks again every [`RUN_PAUSE`], for as long as that takes: these looks
 /// are not errors and never count against [`RUN_ATTEMPTS`]. Any other error is returned for
 /// [`cli_shared`] to retry.
 ///
 /// It never waits inside the system's blocking shared lock: when an exclusive holder lets go,
 /// macOS `flock` wakes only one of the blocked shared waiters and the others stay queued behind it
 /// until it unlocks again, so a second supervisor CLI would wait for the whole run of the first.
-/// Looking again by itself, every waiter sees the probe gone within one pause, whoever else holds
+/// Looking again by itself, every waiter sees the exclusive holder gone within one pause, whoever else holds
 /// the shared lock meanwhile. The pause is the same as the run lock's ([`RUN_PAUSE`], 50 ms): short
 /// next to starting a CLI, and at most 20 looks a second per waiter.
 fn cli_shared_once(data_dir: &Path, project: &str) -> io::Result<FileLock> {
@@ -211,9 +211,10 @@ fn cli_shared_once(data_dir: &Path, project: &str) -> io::Result<FileLock> {
 }
 
 /// Shared cross-process lock held by a tool-enabled supervisor CLI (`orchestrator/direct.rs`) while
-/// it runs with `cwd` inside a project's internal copy. While the [`try_no_cli`] exclusive probe
-/// holds `<project>.cli.lock` (the only contention), it waits without giving up, looking again
-/// every [`RUN_PAUSE`] (see [`cli_shared_once`]); once the probe lets go every waiter gets the
+/// it runs with `cwd` inside a project's internal copy. While [`try_no_cli`] holds
+/// `<project>.cli.lock` exclusively (the only contention: a brief probe, or a writer that keeps
+/// readers out, `work::NoReadersGuard`), it waits without giving up, looking again
+/// every [`RUN_PAUSE`] (see [`cli_shared_once`]); once that is over every waiter gets the
 /// lock, whether or not other waiters still hold it. Retries transient I/O errors (such as a
 /// virus scanner briefly holding `<project>.cli.lock` with no sharing) up to [`RUN_ATTEMPTS`]
 /// times with [`RUN_PAUSE`] between attempts (at most 1,950 ms of pauses) and then returns the
@@ -236,7 +237,8 @@ pub(crate) fn cli_shared(data_dir: &Path, project: &str) -> io::Result<FileLock>
 }
 
 /// Non-blocking exclusive probe on `<project>.cli.lock`: succeeds (`Ok(Some(_))`) only when no
-/// process currently holds [`cli_shared`] for this project.
+/// process currently holds [`cli_shared`] for this project, and nobody, this process included, has
+/// it by this same function.
 pub(crate) fn try_no_cli(data_dir: &Path, project: &str) -> io::Result<Option<FileLock>> {
     try_named(data_dir, &cli_file(project), File::try_lock)
 }

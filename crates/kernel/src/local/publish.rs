@@ -1185,7 +1185,7 @@ pub async fn land(
     let (hold, mine, keep_mine) = match overwrite {
         Some(prep) if prep.hold.is_of(run) => (prep.hold, prep.mine, prep.keep_mine),
         Some(_) => return Landing::Waiting(not_begun(run, format!("{AWAY}；或者它已经不是本地文件夹项目了。"))),
-        None => match work::hold(state, text(run, "workspaceKey")).await {
+        None => match work::hold_to_change(state, text(run, "workspaceKey")).await {
             Ok(Some(hold)) if hold.is_of(run) => (hold, Mine::new(), Vec::new()),
             Ok(_) => return Landing::Waiting(not_begun(run, format!("{AWAY}；或者它已经不是本地文件夹项目了。"))),
             Err(why) => return Landing::Waiting(not_begun(run, why)),

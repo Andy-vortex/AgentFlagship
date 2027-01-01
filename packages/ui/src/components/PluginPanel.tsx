@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PluginCatalog, PluginInfo } from '@agent-office/shared';
 import { apiClient } from '../api/client';
-import { describeFailure } from '../api/errors';
+import { describeFailure, unansweredHeadline } from '../api/errors';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { pluginEvent } from '../store/useEnabledSkills';
 import { GUARD_COOLING_CLASS, GuardLabel } from './GuardLabel';
@@ -24,7 +24,7 @@ export function PluginPanel({sessionId}:{sessionId:string}) {
     try {setCatalog(await apiClient.plugins(sessionId));}
     catch(e){
       const f = describeFailure('loadPlugins', e);
-      setError(f.unsure ? f.headline.replace('失败：', '没有等到结果：') : f.headline);
+      setError(f.unsure ? unansweredHeadline(f) : f.headline);
     }
     finally {setBusy(false);}
   },[sessionId]);
@@ -43,7 +43,7 @@ export function PluginPanel({sessionId}:{sessionId:string}) {
       setCatalog(next);window.dispatchEvent(new Event(pluginEvent));
     } catch (e) {
       const f = describeFailure('updatePlugin', e);
-      setError(f.unsure ? `${f.headline.replace('失败：', '没有等到结果：')}（不确定有没有生效，请刷新后核对）` : f.headline);
+      setError(f.unsure ? `${unansweredHeadline(f)}（不确定有没有生效，请刷新后核对）` : f.headline);
     }
     finally {setBusy(false);setPending(undefined);}
   }

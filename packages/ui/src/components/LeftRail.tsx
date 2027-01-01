@@ -88,7 +88,7 @@ const MoreMenu: React.FC<{ placement: 'above' | 'right' }> = ({ placement }) => 
               <span className="flex-1">快捷命令</span>
               <span className="text-ao-caption text-ao-muted font-mono-tabular">{keyLabel('Mod+K')}</span>
             </button>
-            <button type="button" role="menuitem" data-testid="rail-skills-button" aria-label="打开 Skill 技能库管理" onClick={run(() => openSettings('skills'))} className={item}>
+            <button type="button" role="menuitem" data-testid="rail-skills-button" aria-label="打开技能库管理" onClick={run(() => openSettings('skills'))} className={item}>
               <Puzzle className="w-3.5 h-3.5 text-ao-muted" aria-hidden="true" />
               <span className="flex-1">技能</span>
             </button>
@@ -247,7 +247,7 @@ export const LeftRail: React.FC = () => {
     <button
       type="button"
       data-testid="rail-history-button"
-      aria-label="展开或收起历史会话与项目记忆"
+      aria-label="展开或收起历史对话与项目记忆"
       aria-expanded={historyDrawerOpen}
       title="全部对话和项目记忆"
       onClick={() => setHistoryDrawerOpen(!historyDrawerOpen)}
@@ -438,7 +438,7 @@ export const LeftRail: React.FC = () => {
                       {canDelete && (
                         <button
                           type="button"
-                          aria-label={`删除会话 ${s.title}`}
+                          aria-label={`删除对话 ${s.title}`}
                           title="删除这段对话"
                           onClick={(e) => {
                             e.stopPropagation();

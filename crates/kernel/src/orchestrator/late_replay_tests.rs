@@ -76,13 +76,26 @@ impl Played {
         played
     }
 
-    /// Takes a copy of the file `paying` puts down, and lets it go on.
+    /// Takes a copy of the file `paying` puts down, and lets it go on. The database stands still meanwhile: its
+    /// thread may be the faster one, and a stop is carried on by whoever waits for it, so that one poll can be
+    /// enough to have it stored and its file removed.
     async fn paid<T>(&mut self, paying: impl Future<Output = T>) -> T {
+        // Let go of in any case: a test that fails here drops it.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let stands = self.f.state.db.call(move |_| {
+            let _ = wait.recv();
+            Ok(())
+        });
+        let mut stands = std::pin::pin!(stands);
+        assert!(stands.as_mut().now_or_never().is_none(), "the database does not stand still");
         let mut paying = std::pin::pin!(paying);
         let waits = std::future::poll_fn(|cx| std::task::Poll::Ready(paying.as_mut().poll(cx).is_pending())).await;
-        assert!(waits);
+        assert!(waits, "answered before the database had it");
         let there = fs::read_dir(self.f.data.join(DIR)).unwrap().map(|entry| fs::read(entry.unwrap().path()).unwrap());
-        self.files.extend(there.collect::<Vec<_>>());
+        let there = there.collect::<Vec<_>>();
+        assert!(!there.is_empty(), "nothing was put down before the first wait");
+        self.files.extend(there);
+        drop(go);
         self.f.answered(paying).await
     }
 

@@ -466,7 +466,7 @@ pub async fn prepare_overwrite(
     workspace_key: &str,
     decisions: &[OverwriteDecision],
 ) -> ApiResult<PreparedOverwrite> {
-    let hold = match work::hold(state, workspace_key).await {
+    let hold = match work::hold_to_change(state, workspace_key).await {
         Ok(Some(hold)) => hold,
         Ok(None) => return Err(ApiError::conflict(format!("{AWAY}；或者它已经不是本地文件夹项目了。"), Some("RECOVERY_CONFLICT"))),
         Err(why) => return Err(ApiError::conflict(why, Some("RECOVERY_CONFLICT"))),

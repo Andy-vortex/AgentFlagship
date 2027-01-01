@@ -921,18 +921,7 @@ async fn p1_entrypoints_mention_and_mcp_refusal() {
     };
     let assess = super::complexity::Assessment { mode: "auto".into(), level: super::complexity::Level::Low, reasons: vec![], score: 1 };
     super::mention::dispatch(&e.state, &session, &dir, &assess, vec![], "m0").await.unwrap();
-    let began = Instant::now();
-    let run = loop {
-        let runs = e.state.db.call(|conn| crate::repo::list_managed_runs(conn, None)).await.unwrap();
-        if let Some(r) = runs.into_iter().next()
-            && r["settled"] == true
-            && !["PREPARING", "RUNNING", "REVIEWING"].contains(&r["phase"].as_str().unwrap_or_default())
-        {
-            break r;
-        }
-        assert!(began.elapsed() < LIMIT, "mention run did not finish");
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    };
+    let run = super::position_planless_tests::wait_first_settled(&e).await;
     assert_eq!(run["phase"], "INTERRUPTED", "{run}");
     assert!(position_limits::has_refused(&run), "{run}");
     assert!(Path::new(run["candidatePath"].as_str().unwrap_or_default()).is_dir(), "candidate kept");
@@ -960,18 +949,7 @@ async fn p1_entrypoints_mention_and_mcp_refusal() {
         .unwrap();
     let args = json!({"agent_id": "codex", "task_title": "写文件", "execution_spec": "写 a1.txt", "target_files": ["a1.txt"]});
     crate::mcp::tools::dispatch_worker(&e.state, &args, &e.f.session_id).await.unwrap();
-    let began = Instant::now();
-    let run = loop {
-        let runs = e.state.db.call(|conn| crate::repo::list_managed_runs(conn, None)).await.unwrap();
-        if let Some(r) = runs.into_iter().next()
-            && r["settled"] == true
-            && !["PREPARING", "RUNNING", "REVIEWING"].contains(&r["phase"].as_str().unwrap_or_default())
-        {
-            break r;
-        }
-        assert!(began.elapsed() < LIMIT, "mcp run did not finish");
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    };
+    let run = super::position_planless_tests::wait_first_settled(&e).await;
     assert_eq!(run["phase"], "INTERRUPTED", "{run}");
     assert!(position_limits::has_refused(&run), "{run}");
     assert!(Path::new(run["candidatePath"].as_str().unwrap_or_default()).is_dir(), "candidate kept");
