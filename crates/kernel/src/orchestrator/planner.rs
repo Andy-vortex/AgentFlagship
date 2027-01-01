@@ -412,6 +412,7 @@ async fn run_claude_with(
     meter: Option<&CliMeter>,
 ) -> Result<String, String> {
     let Cli { executable, cwd, level, model, system } = cli;
+    let _reading = crate::local::work::reading_mirror(std::path::Path::new(cwd), crate::local::work::ReaderKind::Planning).await?;
     let via_stdin = system.is_some() || prompt.starts_with('-') || prompt.len() > 16_384;
     let mut args: Vec<String> = vec!["-p".into()];
     if !via_stdin {

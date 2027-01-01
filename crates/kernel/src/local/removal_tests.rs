@@ -377,7 +377,13 @@ fn every_way_into_a_copy_keeps_the_right_to_read_there() {
         if file.ends_with("tests.rs") {
             continue;
         }
-        for name in ["planning_folder(state", "readable_root(state", "reading_folder(state", "work::planning(state"] {
+        for name in [
+            "planning_folder(state",
+            "readable_root(state",
+            "reading_folder(state",
+            "work::reading_folder_as(state",
+            "work::planning(state",
+        ] {
             let calls = text.match_indices(name).filter(|(at, _)| !text[..*at].ends_with("fn ") && text[*at..].contains(".await"));
             for (at, _) in calls {
                 let near: String = text[..at].lines().rev().take(3).chain(text[at..].lines().take(9)).collect::<Vec<_>>().join(" ");

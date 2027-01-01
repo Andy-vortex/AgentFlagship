@@ -736,7 +736,7 @@ async fn stop_session(state: Shared, id: String) -> ApiResult<Response> {
     if let Some(told) = halted.told() {
         return Err(ApiError::conflict(told, Some("ALREADY_MERGED")));
     }
-    if halted.stored {
+    if halted.stored || !halted.stopped {
         return ok(json!({ "ok": true }));
     }
     // Said now and not stored: what is stored later says that it was stopped.
@@ -811,6 +811,7 @@ mod tests {
             };
             tokio::time::timeout(std::time::Duration::from_secs(30), wait).await.unwrap_or(false)
         };
+        crate::orchestrator::control::insert_open_run_for_test(&state, &id, "run-client-gone");
         client_gone(&state, stop_all(State(state.clone()), Path(id.clone()))).await;
         assert!(told("已紧急终止").await, "the stop ended halfway");
         let body = Body::from(json!({ "content": "窗口关了也要记下" }).to_string());
@@ -819,7 +820,8 @@ mod tests {
         state.orchestrator.cancel_planner(&id);
     }
 
-    /// The database is busy: the click counts, the answer says what is still missing, and it is stored later.
+    /// The database is busy: a stale working session (nothing active in memory) still does not fail,
+    /// resets to IDLE once unlocked, and writes no "已紧急终止" message.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stop_never_fails_for_a_busy_database() {
         let (data, state) = crate::orchestrator::exit_confirm::test_state("routes-stop-busy");
@@ -831,6 +833,49 @@ mod tests {
             Ok(id)
         };
         let id = state.db.call(start).await.unwrap();
+        let read = async || {
+            let sid = id.clone();
+            state.db.call(move |conn| Ok((repo::list_messages(conn, &sid)?, repo::get_session(conn, &sid)?.unwrap()))).await.unwrap()
+        };
+        let mut events = state.hub.tap_for_test();
+        let other = crate::db::open_database(&data).unwrap().conn;
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let answer = stop_all(State(state.clone()), Path(id.clone())).await.unwrap_or_else(|e| panic!("{}: {}", e.status, e.message));
+        let status = answer.status();
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!((status.as_u16(), &body["ok"], &body["stopping"]), (200, &json!(true), &Value::Null));
+        assert!(body.get("message").is_none(), "silent idle reset while busy must not emit false stopping message: {body}");
+        while let Ok(ev) = events.try_recv() {
+            assert_ne!(ev["type"], "MESSAGE_ADDED", "silent idle reset while busy must emit no MESSAGE_ADDED: {ev}");
+        }
+        assert_eq!((read().await.0.len(), &read().await.1["planStatus"]), (0, &json!("PLANNING")));
+        other.execute_batch("COMMIT").unwrap();
+        let reset = async {
+            while let Some(ev) = events.recv().await {
+                if ev["type"] == "SESSION_UPDATED" && ev["session"]["id"] == id && ev["session"]["planStatus"] == "IDLE" {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), reset).await.expect("stale PLANNING was not reset to IDLE");
+        let (all, session) = read().await;
+        assert_eq!((all.len(), &session["planStatus"]), (0, &json!("IDLE")), "{all:?}");
+    }
+
+    /// The database is busy with an active run: the click counts, the answer says what is still missing,
+    /// and both the stop message and IDLE status are stored later.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_with_active_run_never_fails_for_a_busy_database() {
+        let (data, state) = crate::orchestrator::exit_confirm::test_state("routes-stop-busy-run");
+        let start = |conn: &mut rusqlite::Connection| {
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+            let new = repo::NewSession { title: None, workspace_path: None, supervisor_agent_id: None, require_plan_approval: None };
+            let id = repo::create_session(conn, new, "/work", "claude")?["id"].as_str().unwrap().to_string();
+            conn.execute("UPDATE sessions SET plan_status = 'PLANNING' WHERE id = ?", [&id])?;
+            Ok(id)
+        };
+        let id = state.db.call(start).await.unwrap();
+        crate::orchestrator::control::insert_open_run_for_test(&state, &id, "run-stop-busy");
         let read = async || {
             let sid = id.clone();
             state.db.call(move |conn| Ok((repo::list_messages(conn, &sid)?, repo::get_session(conn, &sid)?.unwrap()))).await.unwrap()

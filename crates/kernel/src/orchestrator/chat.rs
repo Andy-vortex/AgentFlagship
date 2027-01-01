@@ -121,7 +121,7 @@ async fn confirm_plan(state: &Shared, session: &Value, shown: Option<&str>) -> S
     }
     let plan = &card["planPayload"];
     let request = json!({"planId": plan["planId"], "messageId": card["id"], "revisionCount": plan["revisionCount"], "shown": shown});
-    super::approve::approve(state, session_id, &request).await.map_err(|refused| refused.message)
+    super::approve::approve_as(state, session_id, &request, super::stopping::Caller::Background).await.map_err(|refused| refused.message)
 }
 
 async fn plan_directive(
@@ -294,6 +294,8 @@ async fn answer_or_plan(
     if live {
         terminal(state, &session_id, "\r\n\x1b[32m[主控流式输出完成]\x1b[0m\r\n", false);
     }
+    // Planning is done reading the internal copy; release the read lock before `propose` may auto-approve and sync.
+    drop(_kept);
     let proposal = Proposal {
         session_id,
         supervisor: supervisor.to_string(),

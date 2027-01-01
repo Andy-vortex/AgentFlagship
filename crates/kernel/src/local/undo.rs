@@ -442,15 +442,23 @@ pub(super) async fn took_back(state: &Shared, project: &LocalProject, previous: 
     Ok(runs_of(state, project).await?.iter().any(undone))
 }
 
-/// Before the copy takes in the folder: the commit of every undo it does not have yet. Only for the holder
-/// of the project's lock, and while no run needs the copy where it is; the error is for the user.
-pub(super) async fn catch_up(state: &Shared, project: &LocalProject) -> Result<(), String> {
+/// Before the copy takes in the folder (or starts a run on the copy as it is): settles open
+/// journals, checks for unknown undos, and ensures every completed undo is recorded in the copy.
+/// When `readers` is `Some`, the internal copy must not be mutated under active readers, so any
+/// pending `COPY_BEHIND` undo refuses the start truthfully instead of skipping or mutating.
+pub(super) async fn catch_up(state: &Shared, project: &LocalProject, readers: Option<&work::ReadersBusy>) -> Result<(), String> {
     settle::before_sync(state, project).await?;
     let runs = runs_of(state, project).await?;
     let behind: Vec<String> =
         runs.iter().filter(|run| run["writeBack"]["undo"][COPY_BEHIND] == true).map(|run| text(run, "runId").to_string()).collect();
     if behind.is_empty() {
         return Ok(());
+    }
+    if let Some(readers) = readers {
+        return Err(format!(
+            "上次撤销还没有记进程序里保存的那一份；{}，为免影响正在读取的内容，现在不能补记，这次没有派工。你的文件夹没有改动，请等它结束后再试。",
+            readers.who()
+        ));
     }
     let marked = match Place::new(&state.data_dir, project)?.area() {
         Ok(area) => out::mark_back(&area).await.map_err(|e| match e {
@@ -531,7 +539,7 @@ async fn not_its_own(state: &Shared, place: &Place, run: &Value) -> Result<Optio
 
 /// The project whose folder `run` was written into.
 pub(super) async fn hold_for(state: &Shared, run: &Value) -> Result<work::Hold, String> {
-    let hold = work::hold(state, text(run, "workspaceKey")).await?.filter(|hold| hold.is_of(run));
+    let hold = work::hold_to_change(state, text(run, "workspaceKey")).await?.filter(|hold| hold.is_of(run));
     hold.ok_or_else(|| format!("{AWAY}；或者它已经不是本地文件夹项目了。{AS_IT_IS}"))
 }
 
