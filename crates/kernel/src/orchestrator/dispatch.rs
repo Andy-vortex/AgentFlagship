@@ -101,7 +101,11 @@ impl DispatchError {
 }
 
 enum TxStage {
-    Begin { busy: bool },
+    Begin {
+        busy: bool,
+    },
+    /// It could not be read whether the user wants to be asked first.
+    Unasked,
     ShuttingDown,
     Save,
     Commit,
@@ -113,6 +117,16 @@ enum TxOutcome {
     UnenforcedWriteFailed(crate::error::ApiError),
     Refused(crate::error::ApiError),
     TxFailed(TxStage, String),
+}
+
+/// Why `session` sends nobody without its user, for a run nobody was asked about. What cannot be read is no leave either.
+/// The organization is asked first: when it cannot be read, that is what is told.
+fn held_for_user(conn: &Connection, session: Option<&str>) -> Option<TxOutcome> {
+    let refused = may_go_unasked(conn, session?).err()?;
+    Some(match refused.code {
+        Some("INTERNAL_ERROR") => TxOutcome::TxFailed(TxStage::Unasked, refused.log_detail().into()),
+        _ => TxOutcome::Refused(refused),
+    })
 }
 
 fn is_busy_sqlite(error: &rusqlite::Error) -> bool {
@@ -128,6 +142,11 @@ fn tx_failed_error(stage: TxStage, run_id: &str, detail: &str) -> crate::error::
         TxStage::Begin { busy: false } => (
             "直接派工未能开启核对与保存事务",
             "数据库暂时无法写入，没能核对职位并开始这次派工，没有派工，请稍后再试一次。",
+            NOT_CHECKED_CODE,
+        ),
+        TxStage::Unasked => (
+            "没能读到这次派工要不要先由用户确认",
+            "这一刻读不到数据库，没能核对要不要先由用户确认，没有派工，请过一会儿再试一次。",
             NOT_CHECKED_CODE,
         ),
         TxStage::ShuttingDown => {
@@ -253,7 +272,7 @@ pub async fn dispatch_direct(
         let rid = opts.run_id.clone();
         let stands = state.db.call(move |conn| {
             let run = runs::get_run(conn, &rid)?.unwrap_or(Value::Null);
-            Ok(recovery::assert_approved(conn, &run).and_then(|_| recovery::assert_policy(conn, &run)))
+            Ok(recovery::approved(conn, &run)?.and_then(|_| recovery::assert_policy(conn, &run)))
         });
         stands.await.map_err(|e| e.told_of("读取这一轮的记录"))??;
     }
@@ -307,14 +326,14 @@ pub async fn dispatch_direct(
         let (st, sup, tasks, locks) = (state.clone(), supervisor.clone(), sorted.clone(), opts.locked.clone());
         let unasked = opts.unasked.then(|| session_id.to_string());
         let begin = move |conn: &mut Connection| {
-            match unasked.map(|session| may_go_unasked(conn, &session)) {
-                Some(Err(failed)) if failed.code == Some("INTERNAL_ERROR") => return Err(failed),
-                Some(Err(refused)) => return Ok(Err(refused)),
-                _ => {}
-            }
             let positions = Positions::now(conn, &ways);
             let routes = Crew::read(&st, conn, &sup, None, asked, positions)?.routes(&tasks, &locks);
-            supervise::start_facts(&st, conn, &ways, Needed { supervisor: &sup, locked: &locks, tasks: &tasks, routes }).map(Ok)
+            let facts = supervise::start_facts(&st, conn, &ways, Needed { supervisor: &sup, locked: &locks, tasks: &tasks, routes })?;
+            match unasked.map(|session| may_go_unasked(conn, &session)) {
+                Some(Err(failed)) if failed.code == Some("INTERNAL_ERROR") => Err(failed),
+                Some(Err(refused)) => Ok(Err(refused)),
+                _ => Ok(Ok(facts)),
+            }
         };
         let begun = state.db.call(begin).await.map_err(|e| {
             if supervise::is_refusal(&e) { DispatchError::Refused(e) } else { DispatchError::Other(e.told_of("读取派工设置")) }
@@ -404,9 +423,6 @@ pub async fn dispatch_direct(
             .call(move |conn: &mut Connection| {
                 let begin_err = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
                     Ok(tx) => {
-                        if let Some(Err(refused)) = unasked.as_deref().map(|session| may_go_unasked(&tx, session)) {
-                            return Ok(TxOutcome::Refused(refused));
-                        }
                         let asked = match direct {
                             Some(way) => super::given::check_all(&st, &tx, &sup, &locks_tx, &tasks_tx, way).map(|on| (on, None)),
                             None => {
@@ -422,6 +438,9 @@ pub async fn dispatch_direct(
                             }
                             Err(refused) => return Ok(TxOutcome::Refused(refused)),
                         };
+                        if let Some(held) = held_for_user(&tx, unasked.as_deref()) {
+                            return Ok(held);
+                        }
                         #[cfg(test)]
                         super::mention::test_hook::fire_sync(&format!("dispatch_before_save_run:{sid_tx}"));
                         if let Err(err) = store_start(&tx, &id, snap, recovering, lists.as_ref()) {
@@ -442,12 +461,11 @@ pub async fn dispatch_direct(
                     }
                     Err(begin_err) => begin_err,
                 };
-                // The run may go on although this was not stored, but not past the user.
-                if let Some(Err(refused)) = unasked.as_deref().map(|session| may_go_unasked(conn, session)) {
-                    return Ok(TxOutcome::Refused(refused));
-                }
                 match effective::Applied::now(conn) {
-                    Ok(org) if !org.in_force() => Ok(TxOutcome::UnenforcedWriteFailed(begin_err.into())),
+                    // The run may go on although this was not stored, but not past the user.
+                    Ok(org) if !org.in_force() => {
+                        Ok(held_for_user(conn, unasked.as_deref()).unwrap_or_else(|| TxOutcome::UnenforcedWriteFailed(begin_err.into())))
+                    }
                     Ok(_) => Ok(TxOutcome::TxFailed(TxStage::Begin { busy: is_busy_sqlite(&begin_err) }, begin_err.to_string())),
                     Err(org_err) => Ok(TxOutcome::Refused(org_err)),
                 }

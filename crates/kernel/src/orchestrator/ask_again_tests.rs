@@ -1291,6 +1291,34 @@ async fn the_supervisors_tool_asks_even_when_the_start_cannot_be_stored() {
     f.end().await;
 }
 
+// What cannot be read is no leave: nobody is sent, whether the start can be stored or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_supervisors_tool_sends_nobody_when_it_cannot_be_read_whether_to_ask() {
+    for busy in [false, true] {
+        let f = Fixture::new("r6b2l-unread").await;
+        f.change(asks_first(false)).await;
+        let (path, writes) = (f.data.join("history.db"), Arc::new(std::sync::Mutex::new(None)));
+        let keeps = writes.clone();
+        super::mention::test_hook::arm(&format!("dispatch_registers:{}", f.session), move |state| async move {
+            let gone = state.db.call(|conn| Ok(conn.execute_batch("ALTER TABLE sessions RENAME TO sessions_gone")?));
+            gone.await.unwrap();
+            if busy {
+                let other = Connection::open(path).unwrap();
+                other.execute_batch("BEGIN IMMEDIATE").unwrap();
+                *keeps.lock().unwrap() = Some(other);
+            }
+        });
+        let args = json!({"agent_id": "codex", "task_title": "改说明", "execution_spec": "改 说明.txt", "target_files": ["说明.txt"]});
+        let refused = crate::mcp::tools::dispatch_worker(&f.state, &args, &f.session).await.expect_err("somebody was sent");
+        assert_eq!(writes.lock().unwrap().take().is_some(), busy);
+        f.change(Box::new(|conn| conn.execute_batch("ALTER TABLE sessions_gone RENAME TO sessions").unwrap())).await;
+        assert_eq!(refused.code, Some("DISPATCH_NOT_CHECKED"), "busy {busy}: {refused:?}");
+        assert!(refused.message.contains("没能核对要不要先由用户确认，没有派工"), "busy {busy}: {refused:?}");
+        assert_eq!(f.begun().await, (0, 0, 0), "busy {busy}: somebody was started");
+        f.end().await;
+    }
+}
+
 // The position of who leads is asked where the run is registered, after the wait: what was claimed for the click is given
 // back whole, and the same click goes on once it is put right.
 #[tokio::test(flavor = "multi_thread")]
