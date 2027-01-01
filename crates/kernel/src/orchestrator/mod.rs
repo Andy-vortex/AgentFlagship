@@ -146,6 +146,8 @@ mod position_accept_tests;
 #[cfg(test)]
 mod position_planless_tests;
 #[cfg(test)]
+mod recovery_checkpoint_tests;
+#[cfg(test)]
 mod recovery_matrix_tests;
 #[cfg(test)]
 mod recovery_questions_tests;

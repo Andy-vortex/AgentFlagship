@@ -1196,7 +1196,9 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 && let Err(ref policy_err) = facts.policy
                 && let Some(wb) = preview.get_mut("writeBack").and_then(Value::as_object_mut)
             {
-                wb.insert("message".into(), json!(paused_half_for_policy(policy_err)));
+                let unread = run["writeBack"]["endedAs"] == "unknown";
+                let said = if unread { publish::paused_half("", false) } else { paused_half_for_policy(policy_err) };
+                wb.insert("message".into(), json!(said));
             }
             for row in rows.iter_mut().filter(|r| r["status"] != "reuse") {
                 set(row, "blocked", "等待核对");

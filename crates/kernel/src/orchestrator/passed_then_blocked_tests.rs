@@ -382,3 +382,6 @@ async fn a_run_without_a_plan_leaves_no_folder_behind() {
     assert!(record["summary"].as_str().unwrap().contains("再重新发起"), "{record}");
     over.close().await;
 }
+
+#[path = "accr6b2r_tests.rs"]
+mod accr6b2r;

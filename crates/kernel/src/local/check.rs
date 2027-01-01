@@ -29,7 +29,8 @@ use super::registry::LocalProject;
 use super::removal::{self, Why};
 use super::strays::{self, Seen, Tree};
 use super::watch::Watch;
-use super::{files, lost, mirror, registry, unmerged, work};
+use super::writeback::{is_leftover_journal_dir, is_sound};
+use super::{files, journal, lost, mirror, registry, unmerged, work};
 use crate::db::Db;
 use crate::error::ApiResult;
 use crate::orchestrator::recovery;
@@ -108,6 +109,8 @@ pub(super) struct Check {
     pub is_nothing: bool,
     /// What a deletion that was stopped in the middle has left.
     pub is_rest: bool,
+    /// See [`has_unread`].
+    unread: bool,
 }
 
 /// Something that could not be looked at: what it is, for the user, where, and what the system or git said.
@@ -181,6 +184,9 @@ impl Check {
         }
         let last = format!("这可能是这些文件的最后一份：里面有 {} 个文件，存在 {}。", self.files, self.path.display());
         said.push(match &self.folder {
+            Some(Whereabouts::There) if self.unread => {
+                "你自己的文件夹还在原来的位置。上一次写回或撤销停在了半路，而且有写回或撤销的记录读不出来：这样的程序不能保证替你恢复，删除后写回之前的内容可能找不回来，需要的请先拷出来；记录读得出来的，你确认删除以后程序会先收拾好。除此之外，这次删除不会动你的文件夹。".to_string()
+            }
             Some(Whereabouts::There) if self.found.iter().any(|one| one.kind == "halfway") => {
                 "你自己的文件夹还在原来的位置。上一次写回或撤销停在了半路：你确认删除以后，程序会先收拾它，写到一半的写回恢复成写回之前的内容，没做完的撤销接着做完；除此之外，这次删除不会动你的文件夹。".to_string()
             }
@@ -283,6 +289,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
         unsure: vec![Seen { name: String::new(), stamp: error }],
         is_nothing: false,
         mirror: true,
+        unread: false,
     });
     found.extend(kept.found);
     // The journal of an undo that nobody can read may be out of the way already, and the undo not done all the same.
@@ -373,6 +380,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
         whole: everything.files.len() as u64,
         is_nothing: kept.is_nothing,
         is_rest,
+        unread: kept.unread,
     };
     check.sum(place.asked, &strays::digest(&everything.files))
 }
@@ -454,6 +462,7 @@ struct Beside {
     is_nothing: bool,
     /// Something stands where the repository belongs.
     mirror: bool,
+    unread: bool,
 }
 
 /// What is next to the repository: what write-backs kept for the user, and what this program did not put there.
@@ -466,7 +475,7 @@ fn beside(base: &Path, watch: &Watch) -> Beside {
         }
         Err(error) => {
             let unsure = vec![Seen { name: String::new(), stamp: error.to_string() }];
-            return Beside { found: vec![unread(&error.to_string())], unsure, is_nothing: false, mirror: false };
+            return Beside { found: vec![unread(&error.to_string())], unsure, is_nothing: false, mirror: false, unread: false };
         }
     };
     let (mut kept, mut foreign) = (Vec::new(), Vec::new());
@@ -539,7 +548,15 @@ fn beside(base: &Path, watch: &Watch) -> Beside {
     if !foreign.is_empty() {
         found.push(Found::of("foreign", format!("里面有不是本程序放的东西：{}", some(&foreign)), foreign));
     }
-    Beside { found, unsure, is_nothing, mirror }
+    Beside { found, unsure, is_nothing, mirror, unread: has_unread(&base.join(JOURNAL)) }
+}
+
+/// Whether a write-back or an undo stopped halfway whose journal cannot be read: nobody can put back what it had done.
+/// What `settle` passes over, or clears away as never begun, is not one.
+fn has_unread(journals: &Path) -> bool {
+    let is_read = |dir: &Path| journal::read(dir).is_ok_and(|journal| is_sound(&journal));
+    let unread = |dir: &Path| dir.is_dir() && !is_read(dir) && !is_leftover_journal_dir(dir);
+    cleanup::entries(journals).map_or(true, |all| all.iter().any(|(_, dir)| unread(dir)))
 }
 
 /// Why the database still wants the copy `id`, which has no project.
@@ -625,6 +642,7 @@ mod tests {
             whole: 0,
             is_nothing: false,
             is_rest: false,
+            unread: false,
         }
     }
 

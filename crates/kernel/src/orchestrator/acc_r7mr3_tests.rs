@@ -718,8 +718,10 @@ async fn acc3_q5_local_folder_gate_deleted_corrupted_and_removed_member() {
         lf.state.db.call(|c| Ok(c.execute_batch("DROP TRIGGER spoil_q5b_ins; DROP TRIGGER spoil_q5b_upd;")?)).await.unwrap();
 
         assert_eq!(std::fs::read_to_string(lf.user.join("说明.txt")).unwrap(), orig, "user folder must be untouched when org unreadable");
-        assert_eq!(run["phase"], "INTERRUPTED", "{run}");
-        assert_eq!(run["blockReason"], position_limits::SCOPE_REFUSED, "{run}");
+        // Since R6b2 the position of the reviewer is asked first, with the lock in hand: that it cannot be read is told as
+        // that, before the scope of what was delivered is looked at.
+        assert_eq!((&run["phase"], &run["blockReason"]), (&json!("BLOCKED"), &json!("INSUFFICIENT_EVIDENCE")), "{run}");
+        assert!(run["summary"].as_str().unwrap().contains("组织架构的数据读不出来"), "{run}");
         let p = lf.preview_of("run_p_q5b").await;
         assert!(has(&p, "end"), "end must still be available when org unreadable: {p}");
         eprintln!("[Q5_CORRUPT_ORG_SUMMARY] {}", run["summary"]);

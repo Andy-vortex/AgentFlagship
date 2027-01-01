@@ -14,7 +14,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 
 use super::held::WHY;
-use super::over::{self, SET_ASIDE, unknown_write, unsure_write};
+use super::over::{self, ENDED, SET_ASIDE, unknown_write, unsure_write};
 use super::publish::{
     AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, names, onto, paused_half,
     settle_journals_with, still, tell, text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
@@ -116,7 +116,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
     let mirror = registry::normalize(&place.project.mirror_path);
     let ending = if let By::Ending(id) = by { Some(id.to_string()) } else { None };
     let nothing_more = by == By::Deletion;
-    let of = mirror.clone();
+    let (of, at) = (mirror.clone(), place.clone());
     let (wanted, mut paused, told, undoing): (HashSet<String>, PausedMap, HashSet<String>, bool) = db
         .call(move |conn| {
             let runs = repo::list_managed_runs(conn, None)?;
@@ -141,6 +141,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                         }
                         JournalPolicy::Rollback => {}
                         JournalPolicy::Pause { why, unreadable } => {
+                            let why = if at.record_of(&id).is_err() { String::new() } else { why };
                             paused.insert(id, (why, unreadable));
                         }
                     }
@@ -210,6 +211,7 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
                                 EARLIER,
                                 onto(refiled.clone(), waiting("unfinished", paused_half(why, *unreadable))),
                             );
+                            record[ENDED] = if why.is_empty() { json!("unknown") } else { Value::Null };
                             (text(&record, "message").to_string(), false)
                         } else {
                             let given_up = !wanted.contains(id);

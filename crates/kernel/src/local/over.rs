@@ -354,8 +354,13 @@ pub fn not_begun(run: &Value, why: impl std::fmt::Display) -> Value {
 
 /// Truthful message for a write-back paused halfway because grants were revoked or could not be read.
 /// Never promises that a restart will finish it or tells the user to click `BTN_PUBLISH` while it is unavailable.
+/// `why` is empty where its journal cannot be read either: neither button can be sure to do then what it does else.
 pub(crate) fn paused_half(why: &str, unreadable: bool) -> String {
-    if unreadable {
+    if why.is_empty() {
+        format!(
+            "上次写回停在了半路，这份写回的记录读不出来，程序没有继续写回，也没法保证替你恢复。可以点“{BTN_END}”，到时还是读不出来的话，文件保持现在的样子；请自己看一眼文件夹里的内容。"
+        )
+    } else if unreadable {
         format!(
             "上次写回停在了半路，现在没能核对授权（{why}），程序没有继续写回，也没有自动恢复。可以稍后重试，或点“{BTN_END}”把已经写进去的恢复成写回之前的内容。"
         )
@@ -373,6 +378,9 @@ pub fn not_allowed(run: &Value, why: impl std::fmt::Display) -> Value {
         return not_begun(run, why);
     }
     let earlier = &run["writeBack"];
+    if text(earlier, ENDED) == "unknown" {
+        return onto(earlier.clone(), waiting("unfinished", paused_half("", false)));
+    }
     let now = waiting(
         "unfinished",
         format!(
