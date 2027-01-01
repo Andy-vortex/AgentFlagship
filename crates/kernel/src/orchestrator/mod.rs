@@ -149,6 +149,8 @@ mod shown_tests;
 #[cfg(test)]
 mod skill_gate_tests;
 #[cfg(test)]
+mod supervisor_fit_tests;
+#[cfg(test)]
 mod take_back_tests;
 #[cfg(test)]
 mod unfinished_tests;

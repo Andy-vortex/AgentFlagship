@@ -74,13 +74,13 @@ fn sort_tasks(tasks: &[Value]) -> Vec<Value> {
 /// A run cannot be gone on with while the end of it is still being put in order.
 const WRAPS_UP: &str = "这一轮还在收尾，请过一会儿再点一次";
 
-/// 409 when a direct dispatch under enforced positions could not begin its check-and-save transaction.
+/// 409 when a dispatch under enforced positions could not begin its check-and-save transaction.
 pub const NOT_CHECKED_CODE: &str = "DISPATCH_NOT_CHECKED";
-/// 409 when a direct dispatch under enforced positions could not save or commit its initial record.
+/// 409 when a dispatch under enforced positions could not save or commit its initial record.
 pub const NOT_SAVED_CODE: &str = "DISPATCH_NOT_SAVED";
 
-/// Structured outcome when a direct dispatch (the user's own `@` or MCP) is refused or fails
-/// inside the SQLite transaction that writes the run's first `PREPARING` record.
+/// Structured outcome when a dispatch is refused or fails inside the SQLite transaction that checks
+/// positions and stores that the run is `PREPARING`.
 pub enum DispatchError {
     Refused(crate::error::ApiError),
     TxFailed(crate::error::ApiError),
@@ -104,7 +104,8 @@ enum TxStage {
 }
 
 enum TxOutcome {
-    Saved,
+    /// With the lists it goes on with, for a run that has a record while positions are enforced.
+    Saved(Option<Value>),
     UnenforcedWriteFailed(crate::error::ApiError),
     Refused(crate::error::ApiError),
     TxFailed(TxStage, String),
@@ -135,6 +136,16 @@ fn tx_failed_error(stage: TxStage, run_id: &str, detail: &str) -> crate::error::
     crate::error::ApiError::conflict(message, Some(code))
 }
 
+/// Stores that a run is at its start, with the `lists` it goes on with. The record of a resumed one says so since it was
+/// claimed, and keeps the rest of what it has: here it gets its lists.
+fn store_start(conn: &Connection, run_id: &str, snapshot: Value, resumed: bool, lists: Option<&Value>) -> crate::error::ApiResult<()> {
+    let mut record = if resumed { runs::get_run(conn, run_id)?.filter(|_| lists.is_some()) } else { Some(snapshot) };
+    if let (Some(record), Some(lists)) = (&mut record, lists) {
+        record["routes"] = lists.clone();
+    }
+    record.map_or(Ok(()), |record| runs::save_run(conn, run_id, &record).map(drop))
+}
+
 impl From<String> for DispatchError {
     fn from(s: String) -> Self {
         Self::Other(s)
@@ -153,9 +164,9 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
     Box::pin(dispatch_direct(state, session_id, tasks, goal, opts)).await.map_err(DispatchError::into_message)
 }
 
-/// Same as [`dispatch`], preserving a structured [`crate::error::ApiError`] when an unapproved
-/// direct dispatch (the user's own `@` or MCP) is refused inside its initial `PREPARING`
-/// transaction.
+/// Same as [`dispatch`], preserving a structured [`crate::error::ApiError`] when it is refused inside
+/// its initial `PREPARING` transaction. Every run comes through here, whoever asked for it, before any
+/// member of it is started: so that is where positions are asked last.
 pub async fn dispatch_direct(
     state: &Shared,
     session_id: &str,
@@ -282,7 +293,9 @@ pub async fn dispatch_direct(
             let routes = Crew::read(&st, conn, &sup, None, asked, positions)?.routes(&tasks, &locks);
             supervise::start_facts(&st, conn, &ways, Needed { supervisor: &sup, locked: &locks, tasks: &tasks, routes })
         };
-        let (facts, routes) = state.db.call(begin).await.map_err(|e| e.told_of("读取派工设置"))?;
+        let (facts, routes) = state.db.call(begin).await.map_err(|e| {
+            if supervise::is_refusal(&e) { DispatchError::Refused(e) } else { DispatchError::Other(e.told_of("读取派工设置")) }
+        })?;
         evidence.extend(facts);
         routes
     } else {
@@ -334,109 +347,119 @@ pub async fn dispatch_direct(
     work::test_hooks::reach_dispatch(&opts.run_id, work::test_hooks::DispatchAt::Registered).await;
     let mut run = run_ref.lock().await;
     let recovering = opts.recovery.is_some();
-    if !recovering {
-        if snapshot.is_null()
-            && effective::is_applied()
-            && let Some(way) = opts.way
-            && way.is_direct()
-        {
-            #[cfg(test)]
-            super::mention::test_hook::fire(state, &format!("dispatch_before_first_write:{session_id}")).await;
-            // Read before the transaction (`start_facts`), so it may be stale: the position limit can be
-            // switched on between that read and this save, which is why the transaction checks again.
-            // It never decides whether the check is tried, only which words an outer `Err` gets below.
-            let might_be_enforced = run.evidence.contains_key(effective::RUN_KEY);
-            let (st, sup, id, snap, tasks_tx, locks_tx) = (
-                state.clone(),
-                supervisor.clone(),
-                run.run_id.clone(),
-                run.snapshot("PREPARING", None),
-                sorted.clone(),
-                opts.locked.clone(),
-            );
-            #[cfg(test)]
-            let sid_tx = session_id.to_string();
-            let outcome = state
-                .db
-                .call(move |conn: &mut Connection| {
-                    let begin_err = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-                        Ok(tx) => {
-                            let mut enforced = false;
-                            for task in &tasks_tx {
-                                let tid = task["id"].as_str().unwrap_or_default();
-                                let member =
-                                    locks_tx.get(tid).and_then(Value::as_str).or_else(|| task["agentId"].as_str()).unwrap_or_default();
-                                match super::given::check_enforced(&st, &tx, &sup, member, task, way) {
-                                    Ok(in_force) => enforced |= in_force,
-                                    Err(refused) => return Ok(TxOutcome::Refused(refused)),
-                                }
+    let direct = opts.way.filter(|way| snapshot.is_null() && way.is_direct());
+    // A run with a record was asked about when that was written. The organization may have changed since, and nobody was
+    // started yet: it is asked again in the transaction that registers the run, for a resumed one too.
+    if effective::is_applied() && (direct.is_some() || !snapshot.is_null()) {
+        #[cfg(test)]
+        super::mention::test_hook::fire(state, &format!("dispatch_before_first_write:{session_id}")).await;
+        // Read before the transaction (`start_facts`), so it may be stale: the position limit can be
+        // switched on between that read and this save, which is why the transaction checks again.
+        // It never decides whether the check is tried, only which words an outer `Err` gets below.
+        let might_be_enforced = run.evidence.contains_key(effective::RUN_KEY) || snapshot[effective::RUN_KEY].is_object();
+        // What is done already starts nobody; who did it is in the record.
+        let done: Vec<&str> = opts.recovery.iter().flat_map(|(_, rows)| rows).filter(|row| row.reuse).map(|row| row.id.as_str()).collect();
+        let open = |id: &str| !done.contains(&id);
+        let routes = run.evidence.get("routes").cloned().unwrap_or(Value::Null);
+        let (st, sup, id, snap, tasks_tx, locks_tx) = (
+            state.clone(),
+            supervisor.clone(),
+            run.run_id.clone(),
+            run.snapshot("PREPARING", None),
+            sorted.iter().filter(|t| open(t["id"].as_str().unwrap_or_default())).cloned().collect::<Vec<_>>(),
+            opts.locked.iter().filter(|(id, _)| open(id)).map(|(id, who)| (id.clone(), who.clone())).collect::<Map<_, _>>(),
+        );
+        #[cfg(test)]
+        let sid_tx = session_id.to_string();
+        let outcome = state
+            .db
+            .call(move |conn: &mut Connection| {
+                let begin_err = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                    Ok(tx) => {
+                        let asked = match direct {
+                            Some(way) => super::given::check_all(&st, &tx, &sup, &locks_tx, &tasks_tx, way).map(|on| (on, None)),
+                            None => {
+                                let needed = Needed { supervisor: &sup, locked: &locks_tx, tasks: &tasks_tx, routes };
+                                supervise::still_begins(&st, &tx, &id, needed).map(|lists| (lists.is_some(), lists))
                             }
-                            #[cfg(test)]
-                            super::mention::test_hook::fire_sync(&format!("dispatch_before_save_run:{sid_tx}"));
-                            if let Err(err) = runs::save_run(&tx, &id, &snap) {
-                                return Ok(if enforced {
-                                    TxOutcome::TxFailed(TxStage::Save, err.message)
-                                } else {
-                                    TxOutcome::UnenforcedWriteFailed(err)
-                                });
+                        };
+                        let (enforced, lists) = match asked {
+                            Ok(asked) => asked,
+                            // Not an answer about positions: it could not be asked. A direct dispatch tells that by itself.
+                            Err(failed) if direct.is_none() && failed.code == Some("INTERNAL_ERROR") => {
+                                return Ok(TxOutcome::TxFailed(TxStage::Begin { busy: false }, failed.log_detail().into()));
                             }
-                            if let Err(err) = tx.commit() {
-                                return Ok(if enforced {
-                                    TxOutcome::TxFailed(TxStage::Commit, err.to_string())
-                                } else {
-                                    TxOutcome::UnenforcedWriteFailed(err.into())
-                                });
-                            }
-                            return Ok(TxOutcome::Saved);
+                            Err(refused) => return Ok(TxOutcome::Refused(refused)),
+                        };
+                        #[cfg(test)]
+                        super::mention::test_hook::fire_sync(&format!("dispatch_before_save_run:{sid_tx}"));
+                        if let Err(err) = store_start(&tx, &id, snap, recovering, lists.as_ref()) {
+                            return Ok(if enforced {
+                                TxOutcome::TxFailed(TxStage::Save, err.message)
+                            } else {
+                                TxOutcome::UnenforcedWriteFailed(err)
+                            });
                         }
-                        Err(begin_err) => begin_err,
-                    };
-                    match effective::Applied::now(conn) {
-                        Ok(org) if !org.in_force() => Ok(TxOutcome::UnenforcedWriteFailed(begin_err.into())),
-                        Ok(_) => Ok(TxOutcome::TxFailed(TxStage::Begin { busy: is_busy_sqlite(&begin_err) }, begin_err.to_string())),
-                        Err(org_err) => Ok(TxOutcome::Refused(org_err)),
+                        if let Err(err) = tx.commit() {
+                            return Ok(if enforced {
+                                TxOutcome::TxFailed(TxStage::Commit, err.to_string())
+                            } else {
+                                TxOutcome::UnenforcedWriteFailed(err.into())
+                            });
+                        }
+                        return Ok(TxOutcome::Saved(lists));
                     }
-                })
-                .await;
-            match outcome {
-                Ok(TxOutcome::Saved) => {}
-                Ok(TxOutcome::UnenforcedWriteFailed(err)) => {
-                    if !super::exit_confirm::is_shutdown_abandoned(state) {
-                        logging::error("REVIEW", "状态写入失败", json!({"error": err.message}));
-                    }
+                    Err(begin_err) => begin_err,
+                };
+                match effective::Applied::now(conn) {
+                    Ok(org) if !org.in_force() => Ok(TxOutcome::UnenforcedWriteFailed(begin_err.into())),
+                    Ok(_) => Ok(TxOutcome::TxFailed(TxStage::Begin { busy: is_busy_sqlite(&begin_err) }, begin_err.to_string())),
+                    Err(org_err) => Ok(TxOutcome::Refused(org_err)),
                 }
-                Ok(TxOutcome::Refused(refused)) => {
-                    ctl.reported();
-                    registry.remove(&opts.run_id);
-                    return Err(DispatchError::Refused(refused));
-                }
-                Ok(TxOutcome::TxFailed(stage, detail)) => {
-                    ctl.reported();
-                    registry.remove(&opts.run_id);
-                    return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, &detail)));
-                }
-                // The database thread is gone, so nothing after this can be created or saved: choosing
-                // the words from the earlier (possibly stale) read is safe here and only here. After a
-                // shutdown abandon this matches baseline `persist_logged` (no log, then 保存任务时出错).
-                Err(unavailable) if !might_be_enforced => {
-                    if !super::exit_confirm::is_shutdown_abandoned(state) {
-                        logging::error("REVIEW", "状态写入失败", json!({"error": unavailable.message}));
-                    }
-                }
-                Err(unavailable) => {
-                    ctl.reported();
-                    registry.remove(&opts.run_id);
-                    let stage = if state.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(state) {
-                        TxStage::ShuttingDown
-                    } else {
-                        TxStage::Begin { busy: false }
-                    };
-                    return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, unavailable.log_detail())));
+            })
+            .await;
+        match outcome {
+            Ok(TxOutcome::Saved(lists)) => {
+                if let Some(lists) = lists {
+                    run.evidence.insert("routes".into(), lists);
                 }
             }
-        } else {
-            persist_logged(state, &run, "PREPARING").await;
+            Ok(TxOutcome::UnenforcedWriteFailed(err)) => {
+                if !super::exit_confirm::is_shutdown_abandoned(state) {
+                    logging::error("REVIEW", "状态写入失败", json!({"error": err.message}));
+                }
+            }
+            Ok(TxOutcome::Refused(refused)) => {
+                ctl.reported();
+                registry.remove(&opts.run_id);
+                return Err(DispatchError::Refused(refused));
+            }
+            Ok(TxOutcome::TxFailed(stage, detail)) => {
+                ctl.reported();
+                registry.remove(&opts.run_id);
+                return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, &detail)));
+            }
+            // The database thread is gone, so nothing after this can be created or saved: choosing
+            // the words from the earlier (possibly stale) read is safe here and only here. After a
+            // shutdown abandon this matches baseline `persist_logged` (no log, then 保存任务时出错).
+            Err(unavailable) if !might_be_enforced => {
+                if !super::exit_confirm::is_shutdown_abandoned(state) {
+                    logging::error("REVIEW", "状态写入失败", json!({"error": unavailable.message}));
+                }
+            }
+            Err(unavailable) => {
+                ctl.reported();
+                registry.remove(&opts.run_id);
+                let stage = if state.orchestrator.shutting_down() || super::exit_confirm::is_shutdown_abandoned(state) {
+                    TxStage::ShuttingDown
+                } else {
+                    TxStage::Begin { busy: false }
+                };
+                return Err(DispatchError::TxFailed(tx_failed_error(stage, &opts.run_id, unavailable.log_detail())));
+            }
         }
+    } else if !recovering {
+        persist_logged(state, &run, "PREPARING").await;
     }
     let agents = state.agents(Some(supervisor.clone())).await.unwrap_or_default();
     let rows = opts.recovery.as_ref().map(|(_, rows)| rows.clone()).unwrap_or_default();
@@ -735,6 +758,8 @@ const LEFT: &str = "没有开始：保存任务时出错，没有派工";
 /// A run without a card, whose plan is stored as started, could not be registered (with one: `take_back`): its record must not stay one that seems to prepare for ever. It
 /// becomes one its user can go on with or end, and the session no longer counts as working. What is told.
 pub(super) async fn left_unstarted(state: &Shared, session_id: &str, run_id: &str, why: &str) -> String {
+    // A refusal is a sentence of its own, which begins and ends like one.
+    let why = why.strip_prefix(supervise::NOT_GIVEN).map_or(why, |why| why.trim_end_matches('。'));
     let told = format!("方案没有开始，也没有派工：{why}");
     if state.orchestrator.registry().run(run_id).is_some() {
         return told;

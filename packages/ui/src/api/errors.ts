@@ -229,6 +229,8 @@ export const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   ORG_PAY_NOT_CONFIRMED: { reason: '有职位的工资系数会变，但没有经过你逐行确认', hint: '看清楚现在的数，再改一次工资系数并保存。' },
   // Positions (ruling Q9): which limit it was is in the service's own sentence; where to change it is here.
   SUPERVISOR_NOT_PERMITTED: { reason: '这位成员的职位不允许当主控', withServer: true, hint: '换一位主控，或到“设置 → 团队 → 组织架构”里改。' },
+  REVIEW_NOT_PERMITTED: { reason: '主控的职位不允许复核', withServer: true, hint: '到“设置 → 团队 → 组织架构”里允许主控复核，或换一位主控，再试一次。' },
+  REVIEW_RANK: { reason: '主控的职级不够复核', withServer: true, hint: '到“设置 → 团队 → 组织架构”里改职级或这条规则，或换职级低一些的成员来做，再试一次。' },
   ORG_NO_WORKERS: { reason: '没有可以接活的成员', withServer: true, hint: '到“设置 → 团队 → 组织架构”里给成员换职位或汇报关系。' },
   ORG_ASSIGNMENT_REFUSED: { reason: '有任务不能派给选定的成员', withServer: true, hint: '换一位成员，或到“设置 → 团队 → 组织架构”里改。' },
   MEMBER_UNAVAILABLE: { reason: '这位成员已不在当前团队中', withServer: true, hint: '换一位成员，或到“设置 → 团队”里查看和管理团队成员。' },

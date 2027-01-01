@@ -4242,6 +4242,9 @@ paths:
                   - "ORG_POSITION_LOST"
                   - "ORG_ASSIGNMENT_REFUSED"
                   - "ORG_NO_WORKERS"
+                  - "SUPERVISOR_NOT_PERMITTED"
+                  - "REVIEW_NOT_PERMITTED"
+                  - "REVIEW_RANK"
         "500":
           $ref: "#/components/responses/InternalError"
   "/api/sessions/{id}/plan/cancel":
