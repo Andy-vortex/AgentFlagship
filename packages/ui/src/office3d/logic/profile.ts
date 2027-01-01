@@ -118,6 +118,8 @@ export interface ProfileSource {
   /** The tool's own name (agent.displayName). */
   toolName: string;
   kind?: 'cli' | 'api';
+  /** What its brand is known by (utils/cliTheme.tsx brandNameOf); the id without it. */
+  brand?: string;
 }
 
 /** Profile of one member. Defaults to the tool's own name until overlaid with a world display name. */
@@ -125,7 +127,7 @@ export function buildProfile(source: ProfileSource, model: CharacterModel, theme
   return {
     displayName: source.toolName,
     toolName: source.toolName,
-    avatar: { brand: `${source.id} ${source.toolName}`, kind: source.kind, tileBg: theme.tileBg, tileBorder: theme.tileBorder },
+    avatar: { brand: source.brand ?? source.id, kind: source.kind, tileBg: theme.tileBg, tileBorder: theme.tileBorder },
     characterModel: model,
     ...(appearance ? { appearance } : {}),
   };

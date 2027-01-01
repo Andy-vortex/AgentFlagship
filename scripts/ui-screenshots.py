@@ -312,6 +312,9 @@ def run_scene(s, name, body, allow=(), console_ok=None):
     bad = [c for c in s.console[c0:] if c[0] == 'error' and not (console_ok and console_ok(c))]
     if bad:
         scene['problems'].append('console errors: ' + json.dumps(bad, ensure_ascii=False)[:1500])
+    crowded = sum('Too many active WebGL contexts' in c[1] for c in s.console[c0:])
+    if crowded:  # a page may have 16; the 3D view has one while it is open and gives it back when it closes
+        scene['problems'].append(f'the browser took a WebGL context away {crowded} times: something keeps them')
     if len(s.errors) > e0:
         scene['problems'].append('page errors: ' + json.dumps(s.errors[e0:], ensure_ascii=False)[:1500])
     if len(s.blocked) > b0:
@@ -374,6 +377,17 @@ def each_theme(s, fn):
     for theme in THEMES:
         s.set_theme(theme)
         fn(theme)
+    s.set_theme('light')
+
+
+def three_looks(s, scene, name):
+    """Light, dark, and dark without any colour: <name>-light, <name>-dark, <name>-gray."""
+    each_theme(s, lambda theme: s.shot(scene, f'{name}-{theme}'))
+    s.set_theme('dark')
+    grey = s.page.add_style_tag(content='html { filter: grayscale(1); }')
+    s.page.wait_for_timeout(150)
+    s.shot(scene, f'{name}-gray')
+    grey.evaluate('e => e.remove()')
     s.set_theme('light')
 
 
@@ -887,6 +901,11 @@ def open_3d(s):
     expect(tid(s, 'office3d-shop-btn')).to_be_visible()
 
 
+def layout_revision(s):
+    """What the layout is at now: a change made by hand has to say so (400 without it, 409 when it has moved on)."""
+    return s.world.call('GET', '/api/world')['layout']['revision']
+
+
 def shop_item(s, item_id, name):
     """An item of the open tab. A long list only draws what is in view (SW-G), so it is looked up by its name first."""
     tid(s, 'shop-search').fill(name)
@@ -1075,7 +1094,7 @@ def scene_shop_try(s):
         brick = tid(s, 'office3d-decor-wall').locator('[data-decor-item="decor.wall.brick"]')
         expect(brick).to_have_attribute('aria-pressed', 'true')
         s.shot(scene, 'decor-after-reload-light-1440')
-        s.world.call('DELETE', '/api/world/layout/decor/wall')
+        s.world.call('DELETE', f'/api/world/layout/decor/wall?revision={layout_revision(s)}')
         s.pump()
         expect(brick).to_have_attribute('aria-pressed', 'false')
         s.shot(scene, 'decor-taken-down-elsewhere-light-1440')
@@ -3248,6 +3267,65 @@ def scene_t1_gallery(s, advice, browser):
     run_scene(s, 't1-world-gallery', body, allow=[('POST', '/api/world/purchases'), ('PUT', '/api/world/layout/'), ('DELETE', '/api/world/layout/')])
 
 
+def scene_org_colours(s):
+    """The colours of a position say their names without being pointed at, at both widths, none cut; the chosen one has a tick."""
+    def body(scene):
+        open_org(s)
+        tid(s, 'org-position-pos.staff').click()
+        colours = s.page.get_by_role('group', name='职位颜色')
+        for width, height in PANEL_WIDTHS:
+            s.size(width, height)
+            colours.scroll_into_view_if_needed()
+            seen = colours.get_by_role('button').evaluate_all("""els => els.map(e => { const r = e.getBoundingClientRect(), g = e.parentElement.getBoundingClientRect(), words = document.createRange(); words.selectNodeContents(e); const t = words.getBoundingClientRect();
+              return { name: e.innerText.trim(), h: r.height, whole: t.left >= r.left && t.right <= r.right && t.height < r.height && r.left >= g.left - 0.5 && r.right <= g.right + 0.5, ticks: e.querySelectorAll('[data-chosen]').length, chosen: e.ariaPressed === 'true' }; })""")
+            assert len(seen) == 11 and len({c['name'] for c in seen}) == 11 and all(c['name'] and c['whole'] and c['h'] >= 24 for c in seen), seen
+            assert [c['ticks'] for c in seen] == [int(c['chosen']) for c in seen] and sum(c['ticks'] for c in seen) == 1, seen
+            three_looks(s, scene, f'settings-org-colours-{width}')
+        s.size(1440, 900)
+        close_org(s)
+    run_scene(s, 'settings-org-colours', body)
+
+
+def scene_milestone_days(s):
+    """The day on a reached badge is one line of its card, whole, in this year and in another (a card is 105px wide inside)."""
+    def body(scene):
+        year = int(COUNTS['today'][:4])
+        days = [(year - 1, 12, 28), (year, 1, 1), (year, 12, 20), (year - 1, 1, 1), (year + 1, 12, 28)]
+
+        def dated(route):
+            answer = route.fetch(url=s.world.base + '/api/world')
+            world = answer.json()
+            company = [m for m in world['milestones'] if m['agentId'] is None]
+            assert len(company) >= len(days), f'{len(company)} milestones reached'
+            for m, (y, mo, d) in zip(company, days):
+                m['achievedAt'] = int(time.mktime((y, mo, d, 12, 0, 0, 0, 0, -1)) * 1000)
+            route.fulfill(response=answer, json=world)
+        s.world.call('POST', '/__fixture/pay', {'runId': 'run-days', 'salaries': [
+            {'taskId': f'days-{n}', 'agentId': 'claude', 'baseTier': 3, 'taskTitle': '整理登录页', 'sessionId': 'session-days'} for n in range(600)]})
+        s.page.route(s.kernel.url + 'api/world', dated)
+        s.page.reload()
+        connect(s.page, s.kernel.tmp)
+        s.page.locator('[data-kernel-status=connected]').wait_for()
+        tid(s, 'topbar-milestones').click()
+        wall = tid(s, 'milestone-company')
+        expect(wall.locator('[data-reached=true]').first).to_be_visible()
+        notes = wall.locator('[data-reached=true]').evaluate_all("""els => els.map(li => { const e = [...li.querySelectorAll('span')].at(-1), r = document.createRange(); r.selectNodeContents(e);
+          const card = li.firstElementChild, style = getComputedStyle(card), box = card.getBoundingClientRect(), text = r.getBoundingClientRect();
+          return { text: e.textContent, lines: new Set([...r.getClientRects()].map(x => Math.round(x.top))).size, width: Math.round(text.width * 10) / 10,
+            room: Math.round((card.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) * 10) / 10, inside: text.left >= box.left && text.right <= box.right }; })""")
+        scene['days'] = notes
+        print('milestone-days', json.dumps(notes, ensure_ascii=False))
+        for text in (f'{year - 1}/12/28 得到', '1月1日得到', '12月20日得到', f'{year - 1}/1/1 得到', f'{year + 1}/12/28 得到'):
+            assert text in [n['text'] for n in notes], f'{text} is on no card: {notes}'
+        for n in notes:
+            assert n['lines'] == 1 and n['inside'] and n['width'] <= n['room'], f'the day does not fit: {n}'
+        three_looks(s, scene, 'milestone-days')
+        s.page.keyboard.press('Escape')
+        expect(tid(s, 'milestone-record')).to_have_count(0)
+        s.page.unroute(s.kernel.url + 'api/world')
+    run_scene(s, 'milestone-days', body)
+
+
 # ── run ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 failed = False
@@ -3358,7 +3436,7 @@ def scene_swsel_chosen(s):
         longest_wall = max(buyable('wall'), key=lambda i: len(i['name']))
         for idx, item in enumerate((longest_floor, longest_wall)):
             bought = s.world.call('POST', '/api/world/purchases', {'itemId': item['id'], 'payer': {'kind': 'treasury'}, 'requestId': f'swsel_decor_{idx}_{len(item["id"])}'})
-            s.world.call('PUT', f"/api/world/layout/decor/{item['decorSlot']}", {'ownedId': bought['owned']['id']})
+            s.world.call('PUT', f"/api/world/layout/decor/{item['decorSlot']}", {'ownedId': bought['owned']['id'], 'revision': layout_revision(s)})
         s.world.call('PATCH', '/api/world/members/claude', {'habit': '咖啡控'})
         s.pump()
         s.page.reload()
@@ -3664,6 +3742,15 @@ with sync_playwright() as api:
             st = Shots(browser, states, None, clock, 'states'); pages.append(st)
             scene_states(st)
             st.close()
+        if not only or 'settings-org-colours' in only:
+            org = Shots(browser, advice, None, clock + "window.__AO_ORG_FIXTURE__ = 'demo';", 'org-colours'); pages.append(org)
+            scene_org_colours(org)
+            org.close()
+        if not only or 'milestone-days' in only:
+            dated_world = World(); worlds.append(dated_world)
+            md = Shots(browser, advice, dated_world, clock + fixed_day(), 'milestone-days'); pages.append(md)
+            scene_milestone_days(md)
+            md.close()
         if 't1-world-gallery' in only:
             gallery_world = World(sets=True); worlds.append(gallery_world)
             gl = Shots(browser, advice, gallery_world, clock + fixed_day() + 'window.__AO_OFFICE3D_TEAM__ = 20;', 't1-world-gallery'); pages.append(gl)

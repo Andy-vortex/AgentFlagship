@@ -927,7 +927,7 @@ button.o3d-card__growth:hover { color: var(--ao-text-primary); text-decoration: 
   background: var(--ao-bg-surface);
   background-image: linear-gradient(var(--ao-accent-soft), var(--ao-accent-soft));
   border-color: var(--ao-border-accent);
-  color: var(--ao-accent);
+  color: var(--ao-text-secondary); /* the accent is only 3.70:1 on this tint in the light theme (test/ui-contrast.test.ts) */
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
 }
 .o3d-mood[data-mood='offline'] { background: var(--ao-bg-surface); color: var(--ao-text-muted); }
