@@ -13,6 +13,7 @@ import {
   TAG_PRIORITY,
   estimateRoomRect,
   figureRect,
+  chipPlace,
   layoutBubbles,
   layoutTags,
   raisedPlace,
@@ -201,6 +202,8 @@ const RaisedTag = forwardRef<RaisedTagHandle, RaisedTagProps>(function RaisedTag
   );
 });
 
+const tagRect = (p: TagPlacement): Rect => ({ left: p.left, top: p.top, right: p.left + p.width, bottom: p.top + p.height });
+
 export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLayer(
   { members, marks = NO_MARKS, carrying = NOBODY, asleep = NOBODY, zones, profiles, connected, selectedId, shownId = null, focusedId, impacted, getObstacles, getRoomRect, rested = null, onOpen }, ref,
 ) {
@@ -256,8 +259,6 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
     const tagById = new Map(shown.map(p => [p.id, p]));
     const chipObstacles: Rect[] = [];
     const shownNodes = new Set<string>();
-    const chipOverlap = 6;
-    const viewMargin = 8;
 
     for (const c of curBubbles.chips) {
       const id = `c:${c.memberId}:${c.mood}`;
@@ -277,10 +278,9 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         el.setAttribute('data-hidden', '');
         continue;
       }
-      const maxChipLeft = Math.max(viewMargin, view.width - viewMargin - size.width);
-      const maxChipTop = Math.max(viewMargin, view.height - viewMargin - size.height);
-      const chipLeft = Math.max(viewMargin, Math.min(maxChipLeft, Math.round(tag.left + tag.width - size.width + chipOverlap)));
-      const chipTop = Math.max(viewMargin, Math.min(maxChipTop, Math.round(tag.top - size.height + chipOverlap)));
+      // The raised tag lies over the others, and so does its chip.
+      const taken = tag === raisedTag ? [] : [...shown.filter(p => p.visible && p !== tag).map(tagRect), ...obstacles, ...chipObstacles];
+      const { left: chipLeft, top: chipTop } = chipPlace(tag, size, taken, view);
       el.style.transform = `translate3d(${chipLeft}px, ${chipTop}px, 0)`;
       el.style.zIndex = tag === raisedTag ? '5' : ''; // on the corner of the raised tag, which lies over the other chips
       const sleeping = sleepingLabel(c.mood);

@@ -29,7 +29,7 @@ const DRAG_FROM = 5;
 const fieldClass = 'w-full h-7 px-2 rounded-md bg-ao-surface border border-ao-hairline focus:border-ao-strong outline-none text-ao-body text-ao-primary placeholder:text-ao-muted';
 
 /** A drop target is told apart by line and words, not by colour: solid and 「放到这里」, or dashed and why not. */
-const dropEdge = (ok: boolean) => (ok ? 'border-2 border-solid border-sky-500 bg-sky-500/10' : 'border-2 border-dashed border-red-500');
+const dropEdge = (ok: boolean) => (ok ? 'border-2 border-solid border-[var(--ao-accent)] bg-ao-accent-soft' : 'border-2 border-dashed border-red-500');
 
 /** Above the held card (z-10), which covers the target; under it in the top row, where there is no room above. */
 const DropLabel: React.FC<{ ok: boolean; text: string; below: boolean }> = ({ ok, text, below }) => (
@@ -120,7 +120,7 @@ export const OrgChart: React.FC<OrgChartProps> = ({ enforced, draft, shapes, peo
         }}
         onPointerCancel={() => setDrag(null)}
         className={`${at ? 'absolute' : 'relative'} px-2 flex items-center gap-2 rounded-xl ${drop ? '' : 'border'} bg-ao-surface text-left touch-none select-none ${mine ? 'z-10 cursor-grabbing shadow-ao-modal opacity-90' : 'cursor-grab transition-colors'} ${
-          drop ? dropEdge(drop.ok) : selected === id ? 'border-sky-500/70' : 'border-ao-hairline hover:border-ao-strong'}`}
+          drop ? dropEdge(drop.ok) : selected === id ? 'border-ao-accent' : 'border-ao-hairline hover:border-ao-strong'}`}
         style={{ width: CARD.width, height: CARD.height, ...(at ? { left: at.x, top: at.y } : {}), ...(mine ? { transform: `translate(${mine.dx}px, ${mine.dy}px)`, pointerEvents: 'none' } : {}) }}
       >
         <MemberAvatar agent={agents.find((a) => a.id === id)} fallbackName={id} />

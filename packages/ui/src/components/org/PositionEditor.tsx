@@ -89,7 +89,7 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
           <input
             id={inputId} type="checkbox" data-testid={`org-grant-${key}`} checked={value} aria-describedby={note ? noteId : undefined}
             onChange={(e) => onChange(patchGrants(draft, id, { [key]: e.target.checked }))}
-            className="mt-0.5 w-3 h-3 accent-sky-500 cursor-pointer shrink-0"
+            className="mt-0.5 w-3 h-3 accent-[var(--ao-accent)] cursor-pointer shrink-0"
           />
           {text}{!enforced && <NotInEffect />}
         </label>
@@ -105,7 +105,7 @@ export const PositionEditor: React.FC<PositionEditorProps> = ({ draft, position,
                 key={role} type="button" aria-pressed={grants.roles.includes(role)} data-testid={`org-role-${role}`}
                 onClick={() => onChange(patchGrants(draft, id, { roles: toggleRole(grants.roles, role) }))}
                 className={`h-6 px-2.5 rounded-full border text-ao-caption cursor-pointer transition-colors ${grants.roles.includes(role)
-                  ? 'border-sky-500/60 bg-sky-500/10 text-ao-primary font-medium' : 'border-ao-hairline text-ao-muted hover:text-ao-primary'}`}
+                  ? 'border-ao-accent bg-ao-accent-soft text-ao-primary font-medium' : 'border-ao-hairline text-ao-muted hover:text-ao-primary'}`}
               >
                 {ROLE_TEXT[role]}
               </button>
