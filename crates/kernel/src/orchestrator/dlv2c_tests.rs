@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, watch};
 
 use super::complexity::Level;
 use super::git_run::RunIntegration;
+use super::kept_refs::tests::{SHELLS, commands, paste};
 use super::lineup::Pinned;
 use super::managed::{Run, TaskState};
 use super::position_accept_tests::Env;
@@ -644,23 +645,18 @@ async fn blocker4_unmerged_endings_keep_refs_and_shown_commands_really_work() {
     let end_text = end_msg["content"].as_str().unwrap_or_default();
     assert!(end_text.contains(&keep_ref), "end message must contain kept ref: {end_text}");
 
-    // 4. Actually extract and run the exact `git checkout -b ...` and `git update-ref -d ...` commands from the text!
-    let checkout_cmd =
-        end_text.split("取回：`").nth(1).and_then(|rest| rest.split('`').next()).expect("must include backticked checkout command");
-    let checkout_args: Vec<&str> = checkout_cmd.split_whitespace().collect();
-    assert_eq!(checkout_args[0], "git", "checkout command must start with git: {checkout_cmd}");
-    run_git_ok(&e.f.workspace, &checkout_args[1..]).await;
+    // 4. Actually paste the exact commands of the text into a shell that stands in another folder!
+    let head = run_git_ok(&e.f.workspace, &["symbolic-ref", "HEAD"]).await;
+    paste(SHELLS[0], &e.f.root, &commands(end_text, "取回：")[0]).unwrap();
+    let got = run_git_ok(&e.f.workspace, &["for-each-ref", "--format=%(refname)", "refs/heads/recovered-*"]).await;
     assert_eq!(
-        std::fs::read_to_string(e.f.workspace.join("src/a.txt")).unwrap(),
-        "precious member work\n",
+        run_git_ok(&e.f.workspace, &["show", &format!("{got}:src/a.txt")]).await,
+        "precious member work",
         "running the exact command shown to user must recover the member's commit"
     );
+    assert_eq!(run_git_ok(&e.f.workspace, &["symbolic-ref", "HEAD"]).await, head, "the user's branch stays checked out");
 
-    let delete_cmd =
-        end_text.split("不要了可删：`").nth(1).and_then(|rest| rest.split('`').next()).expect("must include backticked delete command");
-    let delete_args: Vec<&str> = delete_cmd.split_whitespace().collect();
-    assert_eq!(delete_args[0], "git", "delete command must start with git: {delete_cmd}");
-    run_git_ok(&e.f.workspace, &delete_args[1..]).await;
+    paste(SHELLS[0], &e.f.root, &commands(end_text, "不要了可删：")[0]).unwrap();
     assert_eq!(
         Answers::never_reused().tip(&e.f.workspace, &keep_ref).await.unwrap(),
         None,
@@ -675,8 +671,8 @@ async fn blocker4_unmerged_endings_keep_refs_and_shown_commands_really_work() {
 
 #[tokio::test]
 async fn blocker4_worker_rework_announces_kept_ref_and_failure_stops_without_english_error() {
-    // Subcase A: Successful pin during rework -> reworkReason/latestLine says "上一次提交的内容已另存在引用",
-    // run.evidence["keptRefs"] records it, and attempt 2 succeeds cleanly.
+    // Subcase A: Successful pin during rework -> reworkReason/latestLine says that something was kept, but not where (the
+    // ref goes with the merge, the text stays), run.evidence["keptRefs"] records it, and attempt 2 succeeds cleanly.
     {
         let e = Env::new().await;
         let base = init_src_repo(&e).await;
@@ -750,12 +746,12 @@ async fn blocker4_worker_rework_announces_kept_ref_and_failure_stops_without_eng
         .await;
         assert_eq!(call_no.load(Ordering::SeqCst), 2, "worker must run 2 attempts");
         let rw = seen_rework_reason.lock().unwrap().clone();
-        assert!(rw.contains("上一次提交的内容已另存在引用"), "reworkReason must announce kept ref: {rw}");
+        assert!(rw.contains("上一次提交的内容当时另存过一份"), "reworkReason must announce kept ref: {rw}");
         let kept = run_ref.lock().await.evidence.get(carry_on::KEPT_REFS).cloned().unwrap_or(Value::Null);
         let list = kept.as_array().expect("keptRefs must be recorded on run");
         assert_eq!(list.len(), 1, "{kept}");
         let ref_name = list[0]["ref"].as_str().unwrap();
-        assert!(rw.contains(ref_name), "reworkReason must include exact ref name {ref_name}: {rw}");
+        assert!(!rw.contains(ref_name) && !rw.contains("git "), "reworkReason must not offer what a merge deletes: {rw}");
         assert!(Answers::never_reused().tip(&e.f.workspace, ref_name).await.unwrap().is_some());
         let _ = integ.close(false).await;
     }
@@ -861,7 +857,7 @@ async fn blocker4_cleanup_preserving_unreadable_tip_and_post_pin_delete_failure(
 
         let res = worktrees.cleanup_preserving(&ctx, "run-bad-tip", "att-1").await;
         assert!(
-            matches!(res, Preserved::KeptInPlace { pinned: None, ref why } if why.contains("没能读取分支")),
+            matches!(res, Preserved::KeptInPlace { pinned: None, ref why, .. } if why.contains("没能读取分支")),
             "unreadable branch tip must return KeptInPlace: {res:?}"
         );
         assert!(ctx.execution_path.is_dir(), "worktree must stay when branch tip is unreadable");
@@ -890,7 +886,7 @@ async fn blocker4_cleanup_preserving_unreadable_tip_and_post_pin_delete_failure(
         let _ = std::fs::remove_file(&lock_file);
         let expected_ref = worktree::kept_ref_name("run-del-fail", "att-1");
         assert!(
-            matches!(res, Preserved::KeptInPlace { pinned: Some((ref r, ref t)), ref why } if r == &expected_ref && t == &tip && why.contains("没能删除旧分支")),
+            matches!(res, Preserved::KeptInPlace { pinned: Some((ref r, ref t)), ref why, .. } if r == &expected_ref && t == &tip && why.contains("没能删除旧分支")),
             "post-pin branch-delete failure must return KeptInPlace with pinned ref: {res:?}"
         );
         assert_eq!(Answers::never_reused().tip(&e.f.workspace, &expected_ref).await.unwrap().as_deref(), Some(tip.as_str()));

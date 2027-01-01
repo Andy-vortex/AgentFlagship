@@ -62,7 +62,7 @@
 //!
 //! "Nothing at all" is the only sign Git has for an empty list; "or it fails" are commands that exit with another code
 //! when they cannot read that, which the tests prove with damaged repositories. The others (`top`, `head`,
-//! `common_ancestor`, `exclude_file`, `hash_object`, `version`) can only say what is there.
+//! `common_ancestor`, `stashes`, `exclude_file`, `hash_object`, `version`) can only say what is there.
 //!
 //! The fields of a raw result ([`Git`]) are private to `worktree.rs` and this file, so nobody else can read an
 //! exit code; `scripts/git-answers.test.mjs` guards what the compiler does not see. `worktree_answers_tests.rs`
@@ -909,6 +909,20 @@ impl Answers {
             return Err(garbled(&out));
         }
         Ok(fields.chunks(2).map(|pair| (pair[1].clone(), pair[0].clone())).collect())
+    }
+
+    /// The entries of the stash, the newest first: the id of each and the first line of its commit. For who knows that there
+    /// is one: that none is listed is no answer.
+    pub async fn stashes(&self, cwd: &Path) -> Said<Vec<(String, String)>> {
+        let format = "--format=%H%x09%s";
+        let args = ["log", "--walk-reflogs", "--no-patch", "--no-show-signature", "-z", format, "refs/stash", "--"];
+        let out = self.anew(cwd, &args).await?.text;
+        let row = |row: String| match row.split_once('\t') {
+            Some((id, said)) if is_id(id) => Ok((id.to_string(), said.to_string())),
+            _ => Err(garbled(&out)),
+        };
+        let found = names(&out).into_iter().map(row).collect::<Said<Vec<_>>>()?;
+        if found.is_empty() { Err(garbled(&out)) } else { Ok(found) }
     }
 
     /// Every ref name under `prefix` (e.g. `refs/agentoffice/kept/<run>/`).

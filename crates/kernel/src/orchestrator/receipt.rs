@@ -203,7 +203,7 @@ enum Collected {
 
 /// `collectDiff` of worktree-manager.ts: the files a work tree changed against `ctx.base_commit`
 /// (or `HEAD` when there is no base commit). `Err(NoAnswer)` when git gave no complete answer;
-/// `Ok(Collected::Drift)` when the member switched branches, rewrote history, or modified `refs/stash`.
+/// `Ok(Collected::Drift)` when the member switched branches, rewrote history, or put its changes into the stash.
 async fn collect_files(ctx: &Context, stash_before: Option<&Option<String>>) -> Result<Collected, NoAnswer> {
     let dir = &ctx.execution_path;
     if !ctx.is_git_worktree || !dir.exists() {
@@ -245,14 +245,10 @@ async fn collect_files(ctx: &Context, stash_before: Option<&Option<String>>) -> 
                 )));
             }
         }
-        if let Some(before) = stash_before {
-            let after = answers.tip(dir, "refs/stash").await?;
-            if &after != before {
-                return Ok(Collected::Drift(format!(
-                    "成员在执行期间改动了仓库的 git stash（refs/stash 已变化），已停止核验且未自动重做，工作树 `{}` 原样保留，请人工核对（可用 `git stash list` 查看）。",
-                    dir.display()
-                )));
-            }
+        if let Some(before) = stash_before
+            && let Some(why) = super::own_stash::stashed(ctx, before.as_deref()).await
+        {
+            return Ok(Collected::Drift(why));
         }
     }
     let shared = |p: &str| ctx.shared_links.iter().any(|l| p == l || p.starts_with(&format!("{l}/")));

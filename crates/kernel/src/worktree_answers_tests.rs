@@ -66,6 +66,9 @@ impl Repo {
         write("staged.txt", "s\n");
         act(&["add", "staged.txt"]).await;
         write("loose.txt", "l\n");
+        // Without touching the folder.
+        let kept = git(&dir, &["stash", "create"]).await.stdout.trim().to_string();
+        act(&["stash", "store", "-m", "kept", &kept]).await;
         Repo { dir, plain, clean, unborn, first, second, side, tree }
     }
 
@@ -186,6 +189,12 @@ fn table(r: &Repo) -> Vec<Row> {
         shown(&BTreeSet::from([("a.txt", "M"), ("new.txt", "A"), ("staged.txt", "A")]))
     );
     row!(rows, hash_object, |a, r| a.hash_object(&r.dir, "a.txt", b"one\n"), shown(&"5626abf0f72e58d7a153368ba57db4c673c0e171"));
+    row!(
+        rows,
+        stashes,
+        |a, r| async { Ok::<_, NoAnswer>(a.stashes(&r.dir).await?.into_iter().map(|(_, said)| said).collect::<Vec<_>>()) },
+        shown(&[format!("WIP on main: {} second", &second[..7])])
+    );
     row!(rows, refs_under, |a, r| a.refs_under(&r.dir, "refs/heads/side"), shown(&["refs/heads/side"]));
     row!(
         rows,
@@ -289,7 +298,7 @@ fn every_question_is_in_the_table() {
     }
     // The others can say no "no".
     let only: BTreeSet<&str> = asked.difference(&documented.iter().map(|d| d.0).collect()).copied().collect();
-    assert_eq!(only, BTreeSet::from(["common_ancestor", "exclude_file", "hash_object", "head", "top", "version"]));
+    assert_eq!(only, BTreeSet::from(["common_ancestor", "exclude_file", "hash_object", "head", "stashes", "top", "version"]));
 }
 
 #[tokio::test]
@@ -723,6 +732,7 @@ async fn a_project_with_a_history_is_not_one_without_a_commit() {
         let repo = Repo::new().await;
         let act = async |args: &[&str]| assert!(git(&repo.dir, args).await.ok, "{args:?}");
         let store = repo.dir.join(".git");
+        act(&["stash", "clear"]).await;
         match scene {
             // The other branch goes too: only the logs know of the history then.
             "branch file gone" => {

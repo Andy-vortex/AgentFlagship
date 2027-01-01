@@ -17,6 +17,7 @@ use super::Overlay;
 use super::carry_on;
 use super::complexity::Level;
 use super::exit_confirm::{self, AbandonTransition, AbandonedInfo};
+use super::kept_refs;
 use super::lineup::Pinned;
 use super::managed::{RunRef, emit, get_thread, persist_logged, update_thread};
 use super::position_limits;
@@ -26,7 +27,7 @@ use super::text::{js_head, js_len, js_tail};
 use crate::process::cmdline::TooLong;
 use crate::pty::{Confirmation, PtyError, PtySpec};
 use crate::server::Shared;
-use crate::worktree::{Context, Worktrees};
+use crate::worktree::{Context, Preserved, Worktrees};
 use crate::worktree_quarantine::{self, Kind, Target};
 use crate::{logging, repo, util};
 
@@ -955,82 +956,44 @@ where
             return Ok(None);
         }
         let run_id = run_ref.lock().await.run_id.clone();
-        match worktrees.cleanup_preserving(&ctx, &run_id, &attempt_id).await {
-            crate::worktree::Preserved::Clean => {
-                let summary = rec["summary"].clone();
-                let retry = update_thread(
-                    state,
-                    tid,
-                    json!({"attempt": attempt_no + 1, "status": "REWORKING", "progress": 20, "logSnapshot": "", "receipt": rec, "reworkReason": summary, "latestLine": summary}),
-                )
-                .await;
-                if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
-                    return Ok(None);
-                }
-                *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
-                return Ok(Some(retry.unwrap_or(current)));
+        let preserved = worktrees.cleanup_preserving(&ctx, &run_id, &attempt_id).await;
+        let pinned = preserved.pinned();
+        let in_place = matches!(preserved, Preserved::KeptInPlace { .. });
+        let local = {
+            let mut run = run_ref.lock().await;
+            if let Some((reference, tip)) = &pinned {
+                let one = json!({"attempt": attempt_no, "attemptId": attempt_id, "taskId": task_id, "ref": reference, "sha": tip});
+                kept_refs::note(&mut run, one);
             }
-            crate::worktree::Preserved::Pinned { reference, tip } => {
-                {
-                    let mut run = run_ref.lock().await;
-                    let entry = run.evidence.entry(carry_on::KEPT_REFS).or_insert_with(|| json!([]));
-                    if let Some(list) = entry.as_array_mut() {
-                        list.push(json!({
-                            "attempt": attempt_no,
-                            "attemptId": attempt_id,
-                            "taskId": task_id,
-                            "ref": reference,
-                            "sha": tip,
-                        }));
-                    }
-                    persist_logged(state, &run, "RUNNING").await;
-                }
-                let pin_note = carry_on::kept_ref_rework_note(&reference, &tip);
-                let prev_summary = s(&rec, "summary");
-                let summary = if prev_summary.is_empty() { pin_note } else { format!("{prev_summary}。{pin_note}") };
-                rec["summary"] = json!(summary);
-                let retry = update_thread(
-                    state,
-                    tid,
-                    json!({"attempt": attempt_no + 1, "status": "REWORKING", "progress": 20, "logSnapshot": "", "receipt": rec, "reworkReason": summary, "latestLine": summary}),
-                )
-                .await;
-                if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
-                    return Ok(None);
-                }
-                *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
-                return Ok(Some(retry.unwrap_or(current)));
+            if in_place && let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
+                a["receipt"] = json!("FAILED");
             }
-            crate::worktree::Preserved::KeptInPlace { why, pinned } => {
-                {
-                    let mut run = run_ref.lock().await;
-                    if let Some((ref reference, ref tip)) = pinned {
-                        let entry = run.evidence.entry(carry_on::KEPT_REFS).or_insert_with(|| json!([]));
-                        if let Some(list) = entry.as_array_mut() {
-                            list.push(json!({
-                                "attempt": attempt_no,
-                                "attemptId": attempt_id,
-                                "taskId": task_id,
-                                "ref": reference,
-                                "sha": tip,
-                            }));
-                        }
-                    }
-                    if let Some(a) = run.attempts_mut().iter_mut().find(|a| a["id"] == attempt_id.as_str()) {
-                        a["receipt"] = json!("FAILED");
-                    }
-                    persist_logged(state, &run, "RUNNING").await;
-                }
-                let branch_part = ctx.branch_name.as_deref().map(|b| format!("（分支 `{b}`）")).unwrap_or_default();
-                let pin_part = pinned
-                    .as_ref()
-                    .map(|(r, t)| format!("同时已另存在引用 `{r}`（提交 `{}`）。", super::text::js_head(t, 12)))
-                    .unwrap_or_default();
-                rec["status"] = json!("FAILED");
-                rec["summary"] = json!(format!(
-                    "无法安全清理上一次的工作树，未自动重做：{why}。上一次的改动原样留在工作树 `{dir}`{branch_part}，请人工核对。{pin_part}"
-                ));
+            if in_place || pinned.is_some() {
+                persist_logged(state, &run, "RUNNING").await;
             }
+            run.evidence.get("targetKind").is_some_and(|kind| kind == crate::local::work::LOCAL_FOLDER)
+        };
+        if let Preserved::KeptInPlace { why, left, .. } = &preserved {
+            rec["status"] = json!("FAILED");
+            rec["summary"] = json!(kept_refs::not_put_away(&ctx, why, pinned.as_ref(), *left, local));
+        } else {
+            if pinned.is_some() {
+                let said = s(&rec, "summary");
+                let said = if said.is_empty() { String::new() } else { format!("{said}。") };
+                rec["summary"] = json!(format!("{said}{}", carry_on::REWORK_NOTE));
+            }
+            let summary = rec["summary"].clone();
+            let retry = update_thread(
+                state,
+                tid,
+                json!({"attempt": attempt_no + 1, "status": "REWORKING", "progress": 20, "logSnapshot": "", "receipt": rec, "reworkReason": summary, "latestLine": summary}),
+            )
+            .await;
+            if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
+                return Ok(None);
+            }
+            *rt.log.lock().unwrap_or_else(|p| p.into_inner()) = String::new();
+            return Ok(Some(retry.unwrap_or(current)));
         }
     }
     if status == "PASSED" && !aborted {

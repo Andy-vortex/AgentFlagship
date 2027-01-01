@@ -587,8 +587,12 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
         result.push_str("\n\n子任务原文可在任务回执中查看。");
     }
     let success = phase == "PUBLISHED" || phase == "NO_CHANGES";
-    if !success && let Some(kept_note) = carry_on::kept_refs_note(&run.snapshot(phase, None)) {
-        result.push_str(&format!("\n\n{kept_note}"));
+    // Only a merge has them deleted. A run with no change took nothing of them in.
+    if phase != "PUBLISHED" {
+        let looked = super::kept_refs::look(state, &run.run_id, &run.snapshot(phase, None)).await;
+        if let Some(kept_note) = carry_on::kept_refs_note(&looked) {
+            result.push_str(&format!("\n\n{kept_note}"));
+        }
     }
     let supervisor_name = if reviewed {
         let agents = state.agents(Some(run.supervisor_id.clone())).await.unwrap_or_default();
@@ -684,8 +688,8 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     recompute(state, &session, Some((&run_id, success))).await;
     if success {
         let ws = candidate.as_ref().map(|c| c.workspace.as_path()).unwrap_or_else(|| std::path::Path::new(&run.workspace));
-        if !ws.as_os_str().is_empty() {
-            crate::worktree::drop_kept_refs(ws, &run_id).await;
+        if phase == "PUBLISHED" && !ws.as_os_str().is_empty() {
+            super::kept_refs::merged(state, &session, &run_id, ws).await;
         }
         if !run.aborted() {
             super::stages::offer_next(state, &session, &run_id, sha).await;

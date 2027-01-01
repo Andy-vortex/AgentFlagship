@@ -150,6 +150,9 @@ pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &
         for key in [carry_on::CONTINUED, carry_on::LEFT] {
             evidence.insert(key.into(), snapshot[key].clone());
         }
+        if snapshot[carry_on::KEPT_REFS].is_array() {
+            evidence.insert(carry_on::KEPT_REFS.into(), snapshot[carry_on::KEPT_REFS].clone());
+        }
     } else {
         evidence.insert("attempts".into(), json!([]));
     }

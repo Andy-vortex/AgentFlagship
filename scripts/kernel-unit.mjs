@@ -33,9 +33,9 @@ const LOCAL_UNDO = ['early_undo_tests::', 'lost_tests::', 'reasons_tests::', 'se
 const ORCHESTRATOR_CORE = [
   'abort_tests::', 'accdlv2b_tests::', 'accdlv2c2_tests::', 'adjustment::', 'api_model::', 'api_worker::', 'approve::', 'budget::', 'chat::',
   'claude_quota::', 'claude_stream::', 'cleaner::', 'compact::', 'complexity::', 'control::', 'coverage::', 'degraded::', 'delivery::',
-  'delivery_check::', 'direct::', 'dispatch::', 'dlv2c_tests::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
-  'given::', 'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
-  'mention::', 'nested::', 'org_stamp_tests::', 'orphans::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
+  'delivery_check::', 'direct::', 'dispatch::', 'dlv2c_tests::', 'dlv2e_tests::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
+  'given::', 'intent::', 'js_syntax::', 'kept_refs::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
+  'mention::', 'nested::', 'org_stamp_tests::', 'orphans::', 'own_stash::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
   'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
   'plans::', 'plugins::', 'position_limits::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
   'routing::', 'runs::', 'say::', 'scheduled_turn::', 'shown::', 'shown_tests::', 'skill_gate_tests::', 'skill_use::', 'stages::',

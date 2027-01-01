@@ -30,6 +30,7 @@ pub mod graph;
 pub mod insights;
 pub mod intent;
 pub mod js_syntax;
+mod kept_refs;
 pub mod late;
 pub mod lineup;
 pub mod live;
@@ -38,6 +39,7 @@ pub mod memory;
 pub mod mention;
 mod nested;
 pub mod orphans;
+mod own_stash;
 pub mod parse;
 mod plan_gate;
 pub mod plan_json;
@@ -82,6 +84,8 @@ mod accdlv2b_tests;
 mod accdlv2c2_tests;
 #[cfg(test)]
 mod dlv2c_tests;
+#[cfg(test)]
+mod dlv2e_tests;
 #[cfg(test)]
 mod git_held_tests;
 #[cfg(test)]

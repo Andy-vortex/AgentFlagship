@@ -637,7 +637,7 @@ async fn q5_cleanup_preserving_ref_failure_leaves_dir_and_reports_kept_in_place(
 
     let preserved = worktrees.cleanup_preserving(&ctx, "run-df", "att-1").await;
     assert!(
-        matches!(preserved, Preserved::KeptInPlace { pinned: None, ref why } if why.contains("没能把上一次的提交另存为保留引用")),
+        matches!(preserved, Preserved::KeptInPlace { pinned: None, ref why, .. } if why.contains("没能把上一次的提交另存为保留引用")),
         "update-ref failure must report KeptInPlace with Chinese reason: {preserved:?}"
     );
     // Worktree and branch are kept intact so member commit is not lost.

@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use super::batch_review::MERGE_LEFT;
 use super::delivery::{ASIDE, affected_tasks, held};
 use super::git_run::{Found, GitError, RunIntegration};
+pub use super::kept_refs::{KEPT_REFS, REWORK_NOTE, kept_refs_note};
 use super::managed::Run;
 use super::recovery::{Tries, tries_of};
 use super::stopping::has_ended_task;
@@ -40,8 +41,6 @@ pub const CONTINUED: &str = "continued";
 pub const LEFT: &str = "leftBehind";
 /// Of an attempt: why the candidate could not take what its member delivered.
 pub const REFUSED: &str = "refused";
-/// Of a run: member-made commits pinned under `refs/agentoffice/kept/…` before a rework deleted their branches.
-pub const KEPT_REFS: &str = "keptRefs";
 
 /// What describes one candidate: put aside by a click, and brought back with it.
 const OF_CANDIDATE: [&str; 9] =
@@ -250,44 +249,12 @@ pub fn stage_refused_note(attempt: &Value) -> Option<String> {
     let path = s(attempt, "path");
     let branch = s(attempt, "branch");
     let branch_part = if branch.is_empty() { String::new() } else { format!("（分支 `{branch}`）") };
-    Some(format!("成员已完成改动，但没能收进候选：{why}。成果留在工作树 `{path}`{branch_part}，可直接从该目录取用"))
-}
-
-/// Truthful one-line note appended to a rework receipt/thread line when the member's prior commit was pinned.
-pub fn kept_ref_rework_note(reference: &str, tip: &str) -> String {
-    format!(
-        "上一次提交的内容已另存在引用 `{reference}`（提交 `{}`），可用 `git checkout -b recovered-attempt {reference}` 取回。",
-        js_head(tip, 12)
-    )
-}
-
-/// Truthful user-facing summary of all kept member-commit refs on an unmerged run, shared by
-/// `finish.rs`, `recovery.rs`, and `recovery_ops.rs` (when ending without merge).
-pub fn kept_refs_note(run: &Value) -> Option<String> {
-    let list = arr(&run[KEPT_REFS]);
-    if list.is_empty() {
-        return None;
-    }
-    let mut lines = vec![format!("本轮重做前保留了 {} 份成员自己提交过的内容（不在常规分支列表里）：", list.len())];
-    for (idx, item) in list.iter().enumerate() {
-        let attempt = item["attempt"].as_i64().unwrap_or((idx + 1) as i64);
-        let reference = s(item, "ref");
-        if reference.is_empty() {
-            continue;
-        }
-        let sha = js_head(s(item, "sha"), 12);
-        let branch_hint = format!("recovered-{}", idx + 1);
-        lines.push(format!(
-            "- 第 {attempt} 次尝试：引用 `{reference}`（提交 `{sha}`），取回：`git checkout -b {branch_hint} {reference}`，不要了可删：`git update-ref -d {reference}`"
-        ));
-    }
-    (lines.len() > 1).then(|| lines.join("\n"))
-}
-
-pub(super) fn append_kept_refs(run: &Value, preview: &mut Value) {
-    if let Some(kept) = kept_refs_note(run) {
-        preview["reason"] = json!(format!("{}\n{kept}", s(preview, "reason")));
-    }
+    let place = if Path::new(path).is_dir() {
+        format!("成果留在工作树 `{path}`{branch_part}，可直接从该目录取用")
+    } else {
+        format!("成果原来在工作树 `{path}`{branch_part}，这个目录现在已经不在了")
+    };
+    Some(format!("成员已完成改动，但没能收进候选：{why}。{place}"))
 }
 
 /// `attempts` of goes that came to nothing, as they stay on record: each is a try that was used. One whose member was
@@ -512,11 +479,19 @@ fn branch_at(run: &Value, branch: &Value) -> String {
 /// Where the things of one go are (`made`). Ends a sentence.
 fn places(run: &Value, made: &Value) -> Option<String> {
     let branch = made["branch"].is_string().then(|| branch_at(run, made));
-    let path = made["path"].as_str().map(|p| format!("它的工作树 `{p}`"));
-    let open = arr(&made["paths"]).iter().filter_map(|p| Some(format!("工作树 `{}`（没有做完，或者没有通过核验）", p.as_str()?)));
+    // Somebody may have deleted the folder since.
+    let there = |path: &str| Path::new(path).is_dir();
+    let gone = "这个目录现在已经不在了";
+    let path =
+        made["path"].as_str().map(|p| if there(p) { format!("它的工作树 `{p}`") } else { format!("它的工作树 `{p}`（{gone}）") });
+    let open = arr(&made["paths"]).iter().filter_map(Value::as_str).map(|p| {
+        let now = if there(p) { String::new() } else { format!("；{gone}") };
+        format!("工作树 `{p}`（没有做完，或者没有通过核验{now}）")
+    });
     let refused = arr(&made["refused"]).iter().map(|r| {
         let why = r["why"].as_str().map_or("内核在收进之前停了".to_string(), str::to_string);
-        format!("工作树 `{}`（做完了，但没能收进候选：{why}。可以直接从这里取用）", s(r, "path"))
+        let now = if there(s(r, "path")) { "可以直接从这里取用" } else { gone };
+        format!("工作树 `{}`（做完了，但没能收进候选：{why}。{now}）", s(r, "path"))
     });
     let all: Vec<String> = branch.into_iter().chain(path).chain(refused).chain(open).collect();
     (!all.is_empty()).then(|| format!("{}。", all.join("、")))
@@ -538,7 +513,7 @@ pub fn left_behind(run: &Value, only_last: bool) -> Option<String> {
     let all = arr(&run[LEFT]);
     let of = if only_last { &all[all.len().saturating_sub(1)..] } else { all };
     let places: Vec<String> = of.iter().filter_map(|left| places(run, left)).collect();
-    (!places.is_empty()).then(|| format!("没做成的续做留下的改动没有丢，也没有算进这份交付：{}", places.concat()))
+    (!places.is_empty()).then(|| format!("没做成的续做留下的改动没有算进这份交付，在这些地方：{}", places.concat()))
 }
 
 /// How often a click can at most still do each of `again`. `saved`: the limit stored with the thread of a task.

@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, watch};
 
 use super::complexity::Level;
 use super::git_run::RunIntegration;
+use super::kept_refs::tests::{SHELLS, commands, paste};
 use super::lineup::Pinned;
 use super::managed::{Run, TaskState};
 use super::position_accept_tests::Env;
@@ -20,13 +21,13 @@ use super::worker::{Job, RunOutcome, lifecycle_with};
 use super::{carry_on, finish, orphans, recovery, recovery_ops, runs};
 use crate::worktree::{self, Answers, Context, Preserved, Worktrees};
 
-async fn run_git_ok(dir: &Path, args: &[&str]) -> String {
+pub(super) async fn run_git_ok(dir: &Path, args: &[&str]) -> String {
     let out = crate::worktree::git(dir, args).await;
     assert!(out.ok, "git {args:?} failed: {}", out.stderr);
     out.stdout.trim().to_string()
 }
 
-async fn init_src_repo(e: &Env) -> String {
+pub(super) async fn init_src_repo(e: &Env) -> String {
     std::fs::create_dir_all(e.f.workspace.join("src")).unwrap();
     std::fs::write(e.f.workspace.join("src/a.txt"), "base\n").unwrap();
     git(&e.f.workspace, &["add", "--", "src/a.txt"]);
@@ -34,7 +35,7 @@ async fn init_src_repo(e: &Env) -> String {
     run_git_ok(&e.f.workspace, &["rev-parse", "HEAD"]).await
 }
 
-fn sample_task(id: &str) -> Value {
+pub(super) fn sample_task(id: &str) -> Value {
     json!({
         "id": id,
         "title": format!("修改 {id}"),
@@ -48,7 +49,7 @@ fn sample_task(id: &str) -> Value {
     })
 }
 
-async fn insert_thread_and_plan(
+pub(super) async fn insert_thread_and_plan(
     e: &Env,
     (run_id, plan_id, thread_id): (&str, &str, &str),
     status: &str,
@@ -92,7 +93,7 @@ async fn insert_thread_and_plan(
         .unwrap();
 }
 
-async fn make_pinned_commit(ws: &Path, base: &str, run_id: &str, attempt_id: &str, body: &[u8]) -> (String, String) {
+pub(super) async fn make_pinned_commit(ws: &Path, base: &str, run_id: &str, attempt_id: &str, body: &[u8]) -> (String, String) {
     let tmp_wt = crate::util::test_dir(&format!("accdlv2c2-pin-{attempt_id}"));
     let branch = format!("agentoffice/tmp-{attempt_id}");
     run_git_ok(ws, &["worktree", "add", "-b", &branch, &tmp_wt.to_string_lossy(), base]).await;
@@ -107,7 +108,7 @@ async fn make_pinned_commit(ws: &Path, base: &str, run_id: &str, attempt_id: &st
     (keep_ref, tip)
 }
 
-async fn make_run(
+pub(super) async fn make_run(
     e: &Env,
     run_id: &str,
     plan_id: &str,
@@ -617,13 +618,14 @@ async fn q4_paths_6_8_9_and_drop_failure_resilience() {
         let rid_c2 = run_id.clone();
         let stored = e.state.db.call(move |conn| runs::get_run(conn, &rid_c2)).await.unwrap().unwrap();
         let summary = stored["summary"].as_str().unwrap_or_default();
-        let checkout_cmd = summary.split("取回：`").nth(1).and_then(|r| r.split('`').next()).expect("checkout cmd");
-        let delete_cmd = summary.split("不要了可删：`").nth(1).and_then(|r| r.split('`').next()).expect("delete cmd");
-        let args_co: Vec<&str> = checkout_cmd.split_whitespace().collect();
-        run_git_ok(&e.f.workspace, &args_co[1..]).await;
-        assert_eq!(std::fs::read(e.f.workspace.join("src/a.txt")).unwrap(), payload, "{tag}: byte-for-byte recovery");
-        let args_del: Vec<&str> = delete_cmd.split_whitespace().collect();
-        run_git_ok(&e.f.workspace, &args_del[1..]).await;
+        // Pasted in a folder that is not the repository; the branch the user is on stays.
+        let before = std::fs::read(e.f.workspace.join("src/a.txt")).unwrap();
+        paste(SHELLS[0], &e.f.root, &commands(summary, "取回：")[0]).unwrap();
+        assert_eq!(std::fs::read(e.f.workspace.join("src/a.txt")).unwrap(), before, "{tag}: nothing is checked out");
+        let got = run_git_ok(&e.f.workspace, &["for-each-ref", "--format=%(refname)", "refs/heads/recovered-*"]).await;
+        let blob = crate::worktree::git(&e.f.workspace, &["cat-file", "blob", &format!("{got}:src/a.txt")]).await;
+        assert_eq!(blob.stdout.as_bytes(), payload, "{tag}: byte-for-byte recovery");
+        paste(SHELLS[0], &e.f.root, &commands(summary, "不要了可删：")[0]).unwrap();
         let refs_after = run_git_ok(&e.f.workspace, &["for-each-ref", "refs/agentoffice/kept"]).await;
         assert!(refs_after.is_empty(), "{tag}: delete command must remove ref: {refs_after}");
     }
@@ -764,20 +766,21 @@ async fn q5_stash_preexisting_ok_and_no_baseline_no_check() {
 async fn q6_wording_branch_a_and_recovered_attempt_collision_and_end_without_kept() {
     let e = Env::new().await;
     let base = init_src_repo(&e).await;
-    let (r1, _t1) = make_pinned_commit(&e.f.workspace, &base, "run-q6", "att1", b"one\n").await;
-    let (r2, _t2) = make_pinned_commit(&e.f.workspace, &base, "run-q6", "att2", b"two\n").await;
+    let (r1, t1) = make_pinned_commit(&e.f.workspace, &base, "run-q6", "att1", b"one\n").await;
+    let (r2, t2) = make_pinned_commit(&e.f.workspace, &base, "run-q6", "att2", b"two\n").await;
 
     // `git branch -a` truly does not show `refs/agentoffice/*`.
     let branches = run_git_ok(&e.f.workspace, &["branch", "-a"]).await;
     assert!(!branches.contains("agentoffice/kept"), "git branch -a must not show refs/agentoffice/kept: {branches}");
 
-    // `kept_ref_rework_note` uses fixed branch name `recovered-attempt`: 2nd run fails with "already exists".
-    let note1 = carry_on::kept_ref_rework_note(&r1, &base);
-    let note2 = carry_on::kept_ref_rework_note(&r2, &base);
-    assert!(note1.contains("recovered-attempt") && note2.contains("recovered-attempt"));
-    run_git_ok(&e.f.workspace, &["checkout", "-b", "recovered-attempt", &r1]).await;
-    let second = crate::worktree::git(&e.f.workspace, &["checkout", "-b", "recovered-attempt", &r2]).await;
-    assert!(!second.ok && second.stderr.contains("already exists"), "2nd recovered-attempt must fail: {}", second.stderr);
+    // Each attempt has a branch name of its own: the commands work one after the other.
+    let list = json!([{"attempt": 1, "ref": r1, "sha": t1}, {"attempt": 2, "ref": r2, "sha": t2}]);
+    let note = carry_on::kept_refs_note(&json!({"workspace": e.f.workspace.to_string_lossy(), carry_on::KEPT_REFS: list})).unwrap();
+    for command in commands(&note, "取回：") {
+        paste(SHELLS[0], &e.f.root, &command).unwrap();
+    }
+    let got = run_git_ok(&e.f.workspace, &["for-each-ref", "--format=%(objectname)", "refs/heads/recovered-*"]).await;
+    assert!(got.lines().count() == 2 && got.contains(&t1) && got.contains(&t2), "{got}");
 
     // `end` on a run WITHOUT keptRefs does NOT emit "原现场与保留提交均未删除".
     let run_id = "run_q6_no_kept";
@@ -800,23 +803,23 @@ async fn q6_wording_branch_a_and_recovered_attempt_collision_and_end_without_kep
 // Written by the second checker. Each asserts what should hold; the red ones pin a defect of 817e38b1.
 // =========================================================================
 
-fn ended_as(phase: &'static str) -> finish::Ended {
+pub(super) fn ended_as(phase: &'static str) -> finish::Ended {
     finish::Ended { phase, result: "本轮收尾。".into(), reviewed: false, keep: false, back: false, placed: false, beside: None }
 }
 
-async fn store(e: &Env, run: &Run) {
+pub(super) async fn store(e: &Env, run: &Run) {
     let (id, snap) = (run.run_id.clone(), run.snapshot("RUNNING", None));
     e.state.db.call(move |conn| runs::save_run(conn, &id, &snap).map(|_| ())).await.unwrap();
 }
 
-async fn stored_run(e: &Env, id: &str) -> Value {
+pub(super) async fn stored_run(e: &Env, id: &str) -> Value {
     let id = id.to_string();
     e.state.db.call(move |conn| runs::get_run(conn, &id)).await.unwrap().unwrap()
 }
 
 /// What the member of the first attempt leaves behind before it is sent back.
 #[derive(Clone, Copy, PartialEq)]
-enum First {
+pub(super) enum First {
     Commits,
     /// Commits, and has a file open that nobody can delete meanwhile.
     #[cfg(windows)]
@@ -824,7 +827,7 @@ enum First {
 }
 
 /// Runs one task through the real `lifecycle_with`: the first attempt commits and is sent back, a second one delivers.
-async fn reworked_once(e: &Env, run_id: &str, first: First, kept_before: Option<Value>) -> (Arc<Mutex<Run>>, Context, Value) {
+pub(super) async fn reworked_once(e: &Env, run_id: &str, first: First, kept_before: Option<Value>) -> (Arc<Mutex<Run>>, Context, Value) {
     let base = init_src_repo(e).await;
     let (plan_id, tid) = (format!("p_{run_id}"), format!("th_{run_id}"));
     let integ = Arc::new(RunIntegration::open(&e.f.workspace, run_id).await.unwrap());
@@ -1045,14 +1048,22 @@ async fn x7_on_a_local_folder_the_shown_command_brings_the_commit_back() {
         changed[carry_on::KEPT_REFS] = json!([{"attempt": 1, "attemptId": "att-1", "taskId": "t1", "ref": reference, "sha": tip}]);
         f.state.db.call(move |conn| runs::save_run(conn, "run_plan_a", &changed)).await.unwrap();
         let told = f.preview().await["reason"].as_str().unwrap_or_default().to_string();
-        let command = told.split("取回：`").nth(1).and_then(|r| r.split('`').next()).unwrap_or_else(|| panic!("no command: {told}"));
-        let args: Vec<&str> = command.split_whitespace().skip(1).collect();
+        println!("{told}");
+        let command = commands(&told, "取回：").first().cloned().unwrap_or_else(|| panic!("no command: {told}"));
+        let beside = |f: &super::local_run_tests::Fixture| {
+            let own = f.user.file_name().unwrap().to_string_lossy().into_owned();
+            let all = std::fs::read_dir(f.user.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path());
+            all.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&format!("{own}-取回-"))).collect::<Vec<_>>()
+        };
         if followed {
-            let out = crate::worktree::git(&f.user, &args).await;
-            if !out.ok && !told.contains(&*copy.to_string_lossy()) {
-                wrong.push(format!("in the user's folder: {}; the text does not name the copy: {told}", out.stderr.trim()));
+            if let Err(why) = paste(SHELLS[0], &f.user, &command) {
+                wrong.push(format!("in the user's folder: {why}; told: {told}"));
             }
-            run_git_ok(&copy, &args).await;
+            let got = beside(&f);
+            let text = got.first().map(|p| std::fs::read_to_string(p.join("说明.txt")).unwrap());
+            if got.len() != 1 || text.as_deref().map(str::trim_end) != Some("第一次写的") {
+                wrong.push(format!("what was committed is not in {got:?}: {text:?}"));
+            }
         }
         let written = f.click("publish").await;
         match (followed, written) {
@@ -1063,6 +1074,11 @@ async fn x7_on_a_local_folder_the_shown_command_brings_the_commit_back() {
             }
             (true, Err(why)) => wrong.push(format!("run in the copy, the write-back is refused: {}", why.message)),
             (true, Ok(_)) => {}
+        }
+        assert_eq!(std::fs::read(f.user.join("说明.txt")).unwrap(), "成员写的\r\n".as_bytes(), "written back");
+        assert_eq!(beside(&f).len(), usize::from(followed), "what was fetched stays");
+        for got in beside(&f) {
+            std::fs::remove_dir_all(got).unwrap();
         }
         f.finished().await;
     }

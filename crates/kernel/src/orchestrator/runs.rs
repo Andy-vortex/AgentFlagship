@@ -148,6 +148,11 @@ fn save_run_in(conn: &Connection, run_id: &str, state: &Value) -> ApiResult<Valu
             snapshot.insert(k.clone(), v.clone());
         }
     }
+    // Whoever stores a run may know of fewer of these than others have noted.
+    if let Some(earlier) = previous.as_ref().map(|p| &p[carry_on::KEPT_REFS]).filter(|kept| kept.is_array()) {
+        let all = super::kept_refs::union(earlier, &state[carry_on::KEPT_REFS]);
+        snapshot.insert(carry_on::KEPT_REFS.into(), json!(all));
+    }
     // A half done merge that was put right leaves nothing behind, nor another order of the rest.
     if snapshot.get(MERGE_LEFT).is_some_and(Value::is_null) {
         snapshot.shift_remove(MERGE_LEFT);

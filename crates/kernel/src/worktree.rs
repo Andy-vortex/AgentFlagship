@@ -853,8 +853,9 @@ impl Worktrees {
         }
     }
 
-    /// Removes a worktree and its branch, reporting any failure instead of silently ignoring it.
-    async fn cleanup_checked(&self, context: &Context) -> Result<(), String> {
+    /// Removes a worktree and its branch, reporting any failure instead of silently ignoring it: why, and whether
+    /// anything in the folder may have been deleted by then.
+    async fn cleanup_checked(&self, context: &Context) -> Result<(), (String, bool)> {
         if !context.is_git_worktree || !is_inside(&context.execution_path, &self.base) {
             return Ok(());
         }
@@ -865,7 +866,7 @@ impl Worktrees {
             thread_id: None,
         };
         if self.guard(&target, "清理").await {
-            return Err("旧工作树仍在被占用或处于隔离状态，未清理".into());
+            return Err(("旧工作树仍在被占用或处于隔离状态，未清理".into(), false));
         }
         unlink_shared_dirs(context);
         let dir = context.execution_path.to_string_lossy().to_string();
@@ -874,14 +875,35 @@ impl Worktrees {
             let _ = std::fs::remove_dir_all(&context.execution_path);
         }
         if context.execution_path.exists() {
-            return Err(format!("没能清理旧工作树目录 `{}`", context.execution_path.display()));
+            return Err((format!("没能清理旧工作树目录 `{}`", context.execution_path.display()), true));
         }
         if let Some(branch) = &context.branch_name
             && let Err(why) = delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await.done()
         {
-            return Err(format!("没能删除旧分支 `{branch}`（{}）", why.told()));
+            return Err((format!("没能删除旧分支 `{branch}`（{}）", why.told()), true));
         }
         Ok(())
+    }
+
+    /// What is there of a member's work tree and branch, looked at now. `begun`: something may have been deleted.
+    async fn left(context: &Context, begun: bool) -> Left {
+        let folder = match context.execution_path.symlink_metadata() {
+            Ok(_) if begun => Still::Part,
+            Ok(_) => Still::Whole,
+            Err(_) if answers::absent(&context.execution_path) => Still::Gone,
+            Err(_) => Still::Unknown,
+        };
+        let name = format!("refs/heads/{}", context.branch_name.as_deref().unwrap_or_default());
+        let branch = match Answers::never_reused().tip(&context.workspace_path, &name).await {
+            Ok(Some(_)) => Still::Whole,
+            Ok(None) => Still::Gone,
+            Err(silent) => {
+                let detail = serde_json::json!({ "branch": name, "error": silent.to_string() });
+                crate::logging::warn("WORKTREE", "没能核对成员的分支还在不在", detail);
+                Still::Unknown
+            }
+        };
+        Left { folder, branch }
     }
 
     /// Like [`Worktrees::cleanup`], but before deleting a member branch that has commits beyond `base_commit`,
@@ -909,15 +931,17 @@ impl Worktrees {
                         let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": why.to_string() });
                         crate::logging::warn("WORKTREE", "没能为成员提交保留引用，工作树与分支留着", detail);
                         return Preserved::KeptInPlace {
-                            why: format!("没能把上一次的提交另存为保留引用（{}）", why.told()), pinned: None
+                            why: format!("没能把上一次的提交另存为保留引用（{}）", why.told()),
+                            pinned: None,
+                            left: Self::left(context, false).await,
                         };
                     }
                     return match self.cleanup_checked(context).await {
                         Ok(()) => Preserved::Pinned { reference: keep_ref, tip },
-                        Err(why) => {
+                        Err((why, begun)) => {
                             let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": why });
                             crate::logging::warn("WORKTREE", "保留引用已写入，但没能清理旧工作树或旧分支", detail);
-                            Preserved::KeptInPlace { why, pinned: Some((keep_ref, tip)) }
+                            Preserved::KeptInPlace { why, pinned: Some((keep_ref, tip)), left: Self::left(context, begun).await }
                         }
                     };
                 }
@@ -928,6 +952,7 @@ impl Worktrees {
                     return Preserved::KeptInPlace {
                         why: format!("没能读取分支 `{branch}` 的最新提交（{}）", silent.told()),
                         pinned: None,
+                        left: Self::left(context, false).await,
                     };
                 }
             }
@@ -1024,9 +1049,46 @@ pub enum Preserved {
     Clean,
     /// Member-made commit was pinned to `reference` (commit `tip`) and the old worktree/branch were removed.
     Pinned { reference: String, tip: String },
-    /// Failed to pin the commit or clean up the old worktree/branch; kept in place so the caller must not rework in place.
-    /// `pinned` is `Some((reference, tip))` when the ref succeeded before a subsequent cleanup failure.
-    KeptInPlace { why: String, pinned: Option<(String, String)> },
+    /// Failed to pin the commit or clean up the old worktree/branch, so the caller must not rework in place.
+    /// `pinned` is `Some((reference, tip))` when the ref succeeded before a subsequent cleanup failure; `left` is what
+    /// is there after it, for what is told of it.
+    KeptInPlace { why: String, pinned: Option<(String, String)>, left: Left },
+}
+
+impl Preserved {
+    /// The ref that keeps what the member committed, and its commit.
+    pub fn pinned(&self) -> Option<(String, String)> {
+        match self {
+            Preserved::Clean => None,
+            Preserved::Pinned { reference, tip } => Some((reference.clone(), tip.clone())),
+            Preserved::KeptInPlace { pinned, .. } => pinned.clone(),
+        }
+    }
+}
+
+/// Whether something is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Still {
+    Whole,
+    /// Deleting it was begun and did not come to its end.
+    Part,
+    Gone,
+    /// It could not be looked at.
+    Unknown,
+}
+
+/// What is there of the work tree and the branch of a member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    pub folder: Still,
+    pub branch: Still,
+}
+
+/// The refs of a run after [`drop_kept_refs`]: those that are gone, and those that are there still.
+#[derive(Debug, Default)]
+pub struct Dropped {
+    pub gone: Vec<String>,
+    pub stay: Vec<String>,
 }
 
 fn safe_ref_segment(raw: &str) -> String {
@@ -1048,20 +1110,32 @@ pub fn kept_ref_name(run_id: &str, attempt_id: &str) -> String {
     format!("{}{}", kept_ref_prefix(run_id), safe_ref_segment(attempt_id))
 }
 
-/// Removes all kept member-commit refs created for `run_id` inside the metadata queue lock.
-pub async fn drop_kept_refs(workspace: &Path, run_id: &str) {
+/// Removes all kept member-commit refs created for `run_id` inside the metadata queue lock. Only
+/// `orchestrator::kept_refs::merged` does this, which also takes back what was told of them. `None`: Git did not say
+/// which there are, and nothing was deleted.
+pub async fn drop_kept_refs(workspace: &Path, run_id: &str) -> Option<Dropped> {
     let prefix = kept_ref_prefix(run_id);
-    match Answers::never_reused().refs_under(workspace, &prefix).await {
-        Ok(refs) => {
-            for reference in refs {
-                let _ = in_turn(workspace, &["update-ref", "-d", "--end-of-options", &reference], GIT_TIME_LIMIT, git_env(&[])).await;
-            }
-        }
+    let answers = Answers::never_reused();
+    let refs = match answers.refs_under(workspace, &prefix).await {
+        Ok(refs) => refs,
         Err(silent) => {
             let detail = serde_json::json!({ "prefix": prefix, "error": silent.to_string() });
             crate::logging::warn("WORKTREE", "没能列出本轮保留的成员提交引用，暂留待清理", detail);
+            return None;
         }
+    };
+    let mut dropped = Dropped::default();
+    for reference in refs {
+        let args = ["update-ref", "-d", "--end-of-options", &reference];
+        let Err(why) = in_turn(workspace, &args, GIT_TIME_LIMIT, git_env(&[])).await.done() else {
+            dropped.gone.push(reference);
+            continue;
+        };
+        let detail = serde_json::json!({ "ref": reference, "error": why.to_string() });
+        crate::logging::warn("WORKTREE", "没能删除一份保留的成员提交引用，留着", detail);
+        dropped.stay.push(reference);
     }
+    Some(dropped)
 }
 
 #[cfg(test)]
