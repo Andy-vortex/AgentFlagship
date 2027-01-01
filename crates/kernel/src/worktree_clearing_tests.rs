@@ -1,11 +1,17 @@
 //! What stays when the program clears away work trees of members: real repositories, real folders.
 
 use std::collections::BTreeMap;
+#[cfg(windows)]
+use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 
 use super::super::leftovers::tests::{Place, commit, contents, leave, run};
 use super::super::list::{Leftover, State};
+use super::super::removing::meanwhile;
+use super::super::started;
 use super::super::unused::list_on_start;
 use super::*;
+use crate::worktree::Still;
 use crate::worktree_quarantine::{Entry, Kind, path_key, tests::test_state};
 
 const IGNORED: &str = "*.log\nbuilt/\n";
@@ -305,7 +311,7 @@ async fn a_folder_that_cannot_be_moved_stays_and_the_try_is_not_done_again() {
         let (was, refs) = (below(&dir), git(&place.ws, &["for-each-ref"]).await.stdout);
         let done = place.trees.cleanup_preserving(&ctx, "run1", stuck).await;
         let _ = fs::remove_file(&lock);
-        let Preserved::KeptInPlace { why, pinned: None, left } = done else { panic!("{stuck}: {done:?}") };
+        let Preserved::KeptInPlace { why, pinned: None, left, .. } = done else { panic!("{stuck}: {done:?}") };
         assert!(why.contains("没能挪"), "{stuck}: {why}");
         assert_eq!(left, Left { folder: Still::Whole, branch: Still::Whole }, "{stuck}");
         assert_eq!((below(&dir), git(&place.ws, &["for-each-ref"]).await.stdout), (was, refs), "{stuck}");
@@ -338,4 +344,358 @@ async fn a_folder_the_system_does_not_rename_keeps_its_branch() {
     rename_branch(&place.ws, dir, &own, ("agentoffice/t1-aside-x", branch), &sha).await.unwrap();
     assert_eq!((tip(&place, branch).await, tip(&place, "agentoffice/t1-aside-x").await), (Some(sha), None));
     assert_eq!(git(dir, &["status", "--porcelain"]).await.stdout, "");
+}
+
+// What comes in after the look ------------------------------------------------------------------------------------
+
+/// The three ways on which a folder with nothing in it goes.
+const WAYS: [&str; 3] = ["collected", "uncollected", "again"];
+
+/// A member that left nothing.
+async fn idle(label: &str) -> (Place, Context) {
+    let place = self::place(label).await;
+    let mut ctx = place.member("s1", "t1").await;
+    ctx.base_commit = tip(&place, "main").await;
+    (place, ctx)
+}
+
+/// The folder is there by its name with `late.txt` in it, its branch too, and it is on both lists with `why`.
+async fn came_late(place: &Place, ctx: &Context, done: Option<Preserved>, why: &str) {
+    let dir = &ctx.execution_path;
+    assert_eq!(fs::read_to_string(dir.join("late.txt")).unwrap_or_default(), "paid for\n", "{why}");
+    assert!(dir.join("a.txt").exists() && place.registered("t1").await, "{why}");
+    assert_eq!(tip(place, "agentoffice/t1").await, ctx.base_commit, "{why}");
+    assert_eq!(fs::read_dir(dir.parent().unwrap()).unwrap().count(), 1, "{why}");
+    let entry = listed(place, dir).await.expect("on the quarantine list");
+    assert!(entry.kind() == Some("unsaved") && entry.reason().contains(why), "{}", entry.reason());
+    assert!(leftover(place, dir).await.expect("on the list of leftovers").why.contains(why));
+    if let Some(done) = done {
+        let Preserved::KeptInPlace { why: told, left, now, .. } = done else { panic!("{done:?}") };
+        assert!(told.contains(why), "{told}");
+        assert_eq!((left, &*now), (Left { folder: Still::Whole, branch: Still::Whole }, ctx));
+    }
+}
+
+/// By ACC-WP3B. Something writes between the look and the removal, by the name of the folder.
+#[tokio::test]
+async fn acc_q4_what_is_written_after_the_look_is_not_lost() {
+    for how in WAYS {
+        let (place, ctx) = idle("wc-late").await;
+        meanwhile::set_before(|dir| fs::write(dir.join("late.txt"), "paid for\n").unwrap());
+        let done = clear_as(&place, &ctx, how).await;
+        came_late(&place, &ctx, done, "看过以后里面又变了").await;
+    }
+}
+
+/// The same, of a file that git ignores: after a delivery such files may go, but only those that were seen.
+#[tokio::test]
+async fn an_ignored_file_that_comes_after_the_look_stays() {
+    for how in WAYS {
+        let (place, ctx) = idle("wc-late-ignored").await;
+        meanwhile::set_before(|dir| {
+            fs::write(dir.join("out.log"), "x\n").unwrap();
+            fs::write(dir.join("late.txt"), "paid for\n").unwrap();
+        });
+        fs::write(place.ws.join(".git/info/exclude"), "*.log\nlate.txt\n").unwrap();
+        let done = clear_as(&place, &ctx, how).await;
+        came_late(&place, &ctx, done, "看过以后里面又变了").await;
+    }
+}
+
+/// It writes when the folder has its last name already: it gets its own back.
+#[tokio::test]
+async fn what_comes_in_under_the_last_name_gets_its_own_name_back() {
+    for how in WAYS {
+        let (place, ctx) = idle("wc-late-going").await;
+        meanwhile::set(|_, going| fs::write(going.join("late.txt"), "paid for\n").unwrap());
+        let done = clear_as(&place, &ctx, how).await;
+        came_late(&place, &ctx, done, "看过以后里面又变了").await;
+    }
+}
+
+/// The member commits after the look: the folder stays with its branch.
+#[tokio::test]
+async fn a_branch_that_moves_before_the_folder_goes_keeps_both() {
+    for how in WAYS {
+        let (place, ctx) = idle("wc-late-branch").await;
+        let made = git(&place.ws, &["commit-tree", "-p", "main", "-m", "late", "main^{tree}"]).await.stdout;
+        let (file, late) = (place.ws.join(".git/refs/heads/agentoffice/t1"), made.clone());
+        meanwhile::set(move |_, _| fs::write(file, late).unwrap());
+        let done = clear_as(&place, &ctx, how).await;
+        assert_eq!(tip(&place, "agentoffice/t1").await.as_deref(), Some(made.trim()), "{how}");
+        assert!(ctx.execution_path.join("a.txt").exists(), "{how}");
+        let why = "看过以后它的分支 agentoffice/t1 又变了";
+        assert!(listed(&place, &ctx.execution_path).await.unwrap().reason().contains(why), "{how}");
+        assert!(done.is_none_or(|done| matches!(done, Preserved::KeptInPlace { why: told, .. } if told.contains(why))), "{how}");
+    }
+}
+
+/// It changed, and somebody has made a folder by its name meanwhile. Whatever is said has the name that it has now.
+#[tokio::test]
+async fn a_folder_that_cannot_have_its_name_back_is_told_by_the_one_it_has() {
+    for how in WAYS {
+        let (place, ctx) = idle("wc-late-taken").await;
+        let dir = ctx.execution_path.clone();
+        let going = dir.with_file_name("t1.deleting");
+        meanwhile::set(|dir, going| {
+            fs::write(going.join("late.txt"), "paid for\n").unwrap();
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("other.txt"), "new\n").unwrap();
+        });
+        let done = clear_as(&place, &ctx, how).await;
+        assert_eq!(fs::read_to_string(going.join("late.txt")).unwrap(), "paid for\n", "{how}");
+        assert_eq!(fs::read_to_string(dir.join("other.txt")).unwrap(), "new\n", "{how}");
+        assert_eq!(tip(&place, "agentoffice/t1").await, ctx.base_commit, "{how}");
+        let why = listed(&place, &dir).await.unwrap().reason().to_string();
+        assert!(why.contains("它现在叫 t1.deleting，没能改回原名"), "{how}: {why}");
+        let Some(done) = done else { continue };
+        let Preserved::KeptInPlace { left, now, .. } = done else { panic!("{done:?}") };
+        assert_eq!((&now.execution_path, left.folder), (&going, Still::Whole));
+    }
+}
+
+/// What an earlier deletion left is in the way: nothing is renamed over it.
+#[tokio::test]
+async fn a_folder_beside_what_a_deletion_left_stays() {
+    for how in WAYS {
+        let (place, ctx) = idle("wc-late-beside").await;
+        let other = ctx.execution_path.with_file_name("t1.deleting");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("x"), "x").unwrap();
+        let done = clear_as(&place, &ctx, how).await;
+        assert!(ctx.execution_path.join("a.txt").exists() && other.join("x").exists(), "{how}");
+        assert!(listed(&place, &ctx.execution_path).await.unwrap().reason().contains("旁边还有一份没删完的"), "{how}");
+        assert!(done.is_none_or(|done| matches!(done, Preserved::KeptInPlace { .. })), "{how}");
+    }
+}
+
+/// It is gone, and by then somebody writes by its old name: that is not touched, and it is no room for the next try.
+#[tokio::test]
+async fn what_is_written_at_the_old_place_at_the_last_moment_stays() {
+    for how in WAYS {
+        let (place, ctx) = idle("wc-late-again").await;
+        meanwhile::set_last(|dir, _| {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("late.txt"), "paid for\n").unwrap();
+        });
+        let done = clear_as(&place, &ctx, how).await;
+        assert_eq!(fs::read_to_string(ctx.execution_path.join("late.txt")).unwrap(), "paid for\n", "{how}");
+        assert!(listed(&place, &ctx.execution_path).await.unwrap().reason().contains("原来的位置上又有了东西"), "{how}");
+        assert!(done.is_none_or(|done| matches!(done, Preserved::KeptInPlace { .. })), "{how}");
+    }
+}
+
+/// The folder is gone, and its branch has a commit that nothing else has: the lists lead to that.
+#[tokio::test]
+async fn a_branch_without_its_folder_is_on_the_lists() {
+    for how in ["collected", "uncollected"] {
+        let (place, ctx) = idle("wc-branch-only").await;
+        commit(&ctx.execution_path, "work.txt").await;
+        let sha = tip(&place, "agentoffice/t1").await;
+        fs::remove_dir_all(&ctx.execution_path).unwrap();
+        clear_as(&place, &ctx, how).await;
+        assert_eq!(tip(&place, "agentoffice/t1").await, sha, "{how}");
+        let entry = listed(&place, &ctx.execution_path).await.expect("on the quarantine list");
+        assert_eq!(entry.branch_name(), Some("agentoffice/t1"), "{how}");
+        let one = leftover(&place, &ctx.execution_path).await.expect("on the list of leftovers");
+        assert!(one.state == State::Gone && one.why.contains("有提交只在成员自己的分支 agentoffice/t1 上"), "{one:?}");
+    }
+}
+
+/// The branch of the member gets another commit right before it is deleted. It stays, and is on both lists.
+#[tokio::test]
+async fn a_commit_that_comes_to_the_branch_after_the_look_is_not_lost() {
+    for how in WAYS {
+        let (place, ctx) = idle("wc-late-tip").await;
+        let made = git(&place.ws, &["commit-tree", "-p", "main", "-m", "late", "main^{tree}"]).await.stdout.trim().to_string();
+        let (ws, late) = (place.ws.to_path_buf(), made.clone());
+        {
+            let _before = started::before_each(move |cwd, args| {
+                if cwd == ws && args.starts_with(&["worktree", "list"]) {
+                    fs::write(cwd.join(".git/refs/heads/agentoffice/t1"), format!("{late}\n")).unwrap();
+                }
+            });
+            clear_as(&place, &ctx, how).await;
+        }
+        assert_eq!(tip(&place, "agentoffice/t1").await, Some(made), "{how}");
+        let entry = listed(&place, &ctx.execution_path).await.unwrap_or_else(|| panic!("{how}: not listed"));
+        assert_eq!(entry.branch_name(), Some("agentoffice/t1"), "{how}");
+    }
+}
+
+/// `None`: after a delivery or before one; else what came of making room for the next try.
+async fn clear_as(place: &Place, ctx: &Context, how: &str) -> Option<Preserved> {
+    match how {
+        "collected" => place.trees.cleanup_collected(ctx).await,
+        "uncollected" => place.trees.cleanup_uncollected(ctx).await,
+        _ => return Some(place.trees.cleanup_preserving(ctx, "r", "a").await),
+    }
+    None
+}
+
+/// Why `dir` is on the quarantine list.
+async fn reason_of(place: &Place, dir: &Path) -> Option<String> {
+    listed(place, dir).await.map(|one| one.reason().to_string())
+}
+
+// By ACC-WP3B -----------------------------------------------------------------------------------------------------
+
+#[cfg(windows)]
+fn held(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new().read(true).share_mode(1).open(path).unwrap()
+}
+
+/// A real program has a file of it open when its folder is to be moved, after it was looked whether somebody is in it.
+#[cfg(windows)]
+#[tokio::test]
+async fn acc_q3_a_folder_in_use_gets_its_branch_back() {
+    for back in [true, false] {
+        let place = self::place("acc-held").await;
+        let mut ctx = place.member("s1", "t1").await;
+        ctx.base_commit = tip(&place, "main").await;
+        let dir = ctx.execution_path.clone();
+        fs::write(dir.join("new.txt"), "only here\r\n").unwrap();
+        let was = contents(&dir);
+        let (ws, file) = (place.ws.to_path_buf(), dir.join("new.txt"));
+        let open = Arc::new(StdMutex::new(Vec::new()));
+        let inner = open.clone();
+        let done = {
+            let _before = started::before_each(move |cwd, args| {
+                if cwd != ws || !args.starts_with(&["update-ref"]) {
+                    return;
+                }
+                let mut open = inner.lock().unwrap();
+                if open.is_empty() {
+                    open.push(held(&file));
+                }
+                // The second one that is made is the old name again.
+                if !back && !args.contains(&"-d") && args[2] == "refs/heads/agentoffice/t1" {
+                    fs::write(cwd.join(".git/refs/heads/agentoffice/t1.lock"), "").unwrap();
+                }
+            });
+            place.trees.cleanup_preserving(&ctx, "r", "a").await
+        };
+        open.lock().unwrap().clear();
+        let _ = fs::remove_file(place.ws.join(".git/refs/heads/agentoffice/t1.lock"));
+        let Preserved::KeptInPlace { why, now, .. } = &done else { panic!("{done:?}") };
+        assert_eq!(contents(&dir), was);
+        assert_eq!(fs::read_dir(dir.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(tip(&place, "agentoffice/t1").await.is_some(), back);
+        // Its branch has the name that is told and that is on the list.
+        let branch = now.branch_name.as_deref().unwrap();
+        assert_eq!(tip(&place, branch).await, ctx.base_commit);
+        assert_eq!(listed(&place, &dir).await.unwrap().branch_name(), Some(branch));
+        assert!(back == (branch == "agentoffice/t1") && (back || why.contains(branch)), "{why}");
+        assert_eq!(git(&dir, &["symbolic-ref", "HEAD"]).await.stdout.trim(), format!("refs/heads/{branch}"));
+    }
+}
+
+/// A program has a file of it open from after the look on: it is not deleted under it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_folder_with_an_open_file_is_not_deleted() {
+    use std::{cell::RefCell, rc::Rc};
+    for how in WAYS {
+        let (place, ctx) = idle("wc-late-open").await;
+        let open = Rc::new(RefCell::new(None));
+        let into = open.clone();
+        meanwhile::set_before(move |dir| {
+            fs::write(dir.join("late.txt"), "paid for\n").unwrap();
+            *into.borrow_mut() = Some(held(&dir.join("late.txt")));
+        });
+        let done = clear_as(&place, &ctx, how).await;
+        drop(open.borrow_mut().take());
+        came_late(&place, &ctx, done, "有程序正开着它里面的文件，或者没有权限").await;
+    }
+}
+
+/// The registration cannot be written: the folder gets its name back.
+#[tokio::test]
+async fn acc_q3_a_registration_that_cannot_be_written_puts_all_back() {
+    let place = self::place("acc-ro").await;
+    let mut ctx = place.member("s1", "t1").await;
+    ctx.base_commit = tip(&place, "main").await;
+    let dir = ctx.execution_path.clone();
+    fs::write(dir.join("new.txt"), "only here\r\n").unwrap();
+    let file = linked(&dir).unwrap().join("gitdir");
+    let (was, text) = (contents(&dir), fs::read(&file).unwrap());
+    let normal = fs::metadata(&file).unwrap().permissions();
+    let mut shut = normal.clone();
+    shut.set_readonly(true);
+    fs::set_permissions(&file, shut).unwrap();
+    let done = place.trees.cleanup_preserving(&ctx, "r", "a").await;
+    fs::set_permissions(&file, normal).unwrap();
+    assert!(matches!(done, Preserved::KeptInPlace { left: Left { folder: Still::Whole, branch: Still::Whole }, .. }), "{done:?}");
+    assert_eq!((contents(&dir), fs::read(&file).unwrap()), (was, text));
+    assert_eq!(git(&dir, &["status", "--porcelain"]).await.stdout, "?? new.txt\n");
+}
+
+/// The two places in `prepare`: the setup commands have no yes, or whether they have one cannot be read.
+#[tokio::test]
+async fn acc_q5_a_folder_without_a_yes_to_its_setup_keeps_what_came_in() {
+    for broken in [false, true] {
+        let place = self::place("acc-setup").await;
+        fs::write(place.ws.join(".agentoffice.json"), r#"{"worktree":{"setupCommands":["npm run x"]}}"#).unwrap();
+        if broken {
+            place.db.0.close();
+        }
+        let (ws, dir) = (place.ws.to_path_buf(), place.trees.base().join("s1/t1"));
+        let (into, once) = (dir.clone(), StdMutex::new(false));
+        let done = {
+            let _hook = started::before_each(move |cwd, _| {
+                if cwd == ws && into.is_dir() && !std::mem::replace(&mut *once.lock().unwrap(), true) {
+                    fs::write(into.join("hook.txt"), "only here\n").unwrap();
+                }
+            });
+            place.trees.prepare(&place.db.0, &place.ws, "s1", "t1", None).await
+        };
+        assert!(done.is_err());
+        assert!(dir.join("hook.txt").exists(), "broken: {broken}");
+        assert!(reason_of(&place, &dir).await.unwrap().contains("hook.txt"));
+    }
+}
+
+/// Beside ignored files: what cannot be told, and what would be lost of another kind. Each alone keeps the folder.
+#[tokio::test]
+async fn acc_gap_ignored_files_are_all_there_is_or_it_stays() {
+    let place = self::place("acc-only").await;
+    for (at, case) in ["locked", "skipped", "committed", "half done"].into_iter().enumerate() {
+        let ctx = place.member("s1", &format!("t{at}")).await;
+        leave(case, &place.ws, &ctx.execution_path).await;
+        fs::write(ctx.execution_path.join("out.log"), "x\n").unwrap();
+        place.trees.cleanup_collected(&ctx).await;
+        assert!(ctx.execution_path.join("out.log").exists(), "{case}");
+        assert!(reason_of(&place, &ctx.execution_path).await.is_some(), "{case}");
+    }
+}
+
+/// A folder of the same name elsewhere, as when the data folder was copied, has the registration: it is not taken over.
+#[tokio::test]
+async fn acc_gap_the_registration_of_a_namesake_is_left_alone() {
+    let place = self::place("acc-namesake").await;
+    let mut ctx = place.member("s1", "t1").await;
+    ctx.base_commit = tip(&place, "main").await;
+    fs::write(ctx.execution_path.join("new.txt"), "x").unwrap();
+    let file = linked(&ctx.execution_path).unwrap().join("gitdir");
+    let text = "/elsewhere/t1/.git\n";
+    fs::write(&file, text).unwrap();
+    // No git in the folder before that: it would write its own place there again.
+    let done = place.trees.put_away(&ctx, None).await;
+    assert!(done.is_err() && ctx.execution_path.join("new.txt").exists());
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
+
+/// With a commit of the member's the way to `put_away` is another: a program in the folder keeps it there as well.
+#[tokio::test]
+async fn acc_gap_a_quarantined_folder_with_a_commit_is_not_moved_or_cleared() {
+    let place = self::place("acc-busy").await;
+    let mut ctx = place.member("s1", "t1").await;
+    ctx.base_commit = tip(&place, "main").await;
+    commit(&ctx.execution_path, "w.txt").await;
+    place.quarantine(&ctx).await;
+    let done = place.trees.cleanup_preserving(&ctx, "r", "a").await;
+    assert!(matches!(&done, Preserved::KeptInPlace { why, pinned: Some(_), .. } if why.contains("处于隔离状态")), "{done:?}");
+    assert!(ctx.execution_path.join("w.txt").exists() && tip(&place, "agentoffice/t1").await.is_some());
+    assert_eq!(reason_of(&place, &ctx.execution_path).await.unwrap(), "关机时退出仍未确认");
 }

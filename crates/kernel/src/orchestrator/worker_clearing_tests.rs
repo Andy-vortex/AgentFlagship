@@ -19,6 +19,7 @@ use super::receipt::Exit;
 use super::worker::{Job, RunOutcome, lifecycle_with};
 use super::wrap_up::{At, Pause};
 use crate::process::cmdline::TooLong;
+use crate::worktree::removing::meanwhile;
 use crate::worktree::{Context, Worktrees};
 use crate::worktree_quarantine::path_key;
 
@@ -74,6 +75,11 @@ async fn leave(what: &str, dir: &Path) {
             std::fs::write(dir.join("src/new.txt"), b"half\r\ndone\n").unwrap();
             run_git_ok(dir, &["worktree", "lock", "."]).await;
         }
+        // It writes when its folder has the last name already, and something else has the one it had.
+        "late" => meanwhile::set(|dir, going| {
+            std::fs::write(going.join("src/late.txt"), b"half\r\ndone\n").unwrap();
+            std::fs::create_dir(dir).unwrap();
+        }),
         _ => panic!("{what}"),
     }
 }
@@ -278,6 +284,24 @@ async fn a_try_whose_folder_cannot_be_moved_is_not_done_again() {
     e.state.db.close();
 }
 
+/// The folder of the first try got something at the last moment and cannot have its name back: the user is told the one it
+/// has now.
+#[tokio::test]
+async fn a_try_whose_folder_has_another_name_now_is_told_by_that() {
+    let e = Env::new().await;
+    let base = init_src_repo(&e).await;
+    let (seen, thread, candidate) = whole_try(&e, "renamed", &base, End::Again, "late").await;
+    let (dir, said) = (&seen[0].ctx.execution_path, thread["latestLine"].as_str().unwrap());
+    assert_eq!((seen.len(), thread["status"].as_str()), (1, Some("FAILED")), "{thread}");
+    let going = dir.with_file_name("th_renamed.deleting");
+    assert_eq!(std::fs::read(going.join("src/late.txt")).unwrap(), b"half\r\ndone\n");
+    assert!(said.contains(&format!("上一次的改动原样留在工作树 `{}`", going.display())), "{said}");
+    let list = Worktrees::new(&e.state.data_dir).quarantine_list().list().await;
+    assert!(list.iter().any(|one| path_key(Path::new(one.path())) == path_key(dir)), "{list:?}");
+    candidate.close(false).await.unwrap();
+    e.state.db.close();
+}
+
 /// The result that a position had refused is in the candidate now.
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_result_is_collected_again_only_ignored_files_are_cleared_away() {
@@ -298,4 +322,70 @@ async fn after_a_result_is_collected_again_only_ignored_files_are_cleared_away()
         }
     }
     e.state.db.close();
+}
+
+/// From the first git command after the folder was made there is a file in it, as a hook of the project leaves one.
+fn something_comes_in(workspace: &Path, made: impl Fn() + Send + Sync + 'static) -> crate::worktree::started::Before {
+    let (workspace, dir) = (workspace.to_path_buf(), std::sync::Mutex::new(None::<PathBuf>));
+    crate::worktree::started::before_each(move |cwd, args| {
+        if cwd != workspace {
+            return;
+        }
+        let mut dir = dir.lock().unwrap();
+        if args.starts_with(&["worktree", "add", "-b"]) && args[3].contains("th_unbegun") {
+            *dir = Some(args[4].into());
+            made();
+        } else if let Some(dir) = dir.take_if(|dir| dir.is_dir()) {
+            std::fs::write(dir.join("src/hook.txt"), "only here\n").unwrap();
+        }
+    })
+}
+
+/// A member that never began: its task was ended while its folder was made, or its start could not be stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_never_began_leaves_what_is_in_its_folder() {
+    for ended in [true, false] {
+        let e = Env::new().await;
+        let base = init_src_repo(&e).await;
+        let (run_id, tid) = ("run_unbegun", "th_unbegun");
+        let candidate = Arc::new(RunIntegration::open(&e.f.workspace, run_id).await.unwrap());
+        insert_thread_and_plan(&e, (run_id, "p_unbegun", tid), "PENDING", 1, &base, vec![sample_task("t1")]).await;
+        let mut run = make_run(&e, run_id, "p_unbegun", tid, candidate.clone(), &base, TaskState::Running).await;
+        if !ended {
+            run.evidence.insert(super::take_back::CARD_BEFORE.into(), json!({}));
+            for change in ["INSERT", "UPDATE"] {
+                e.sql(format!(
+                    "CREATE TRIGGER no_start_{change} BEFORE {change} ON app_settings WHEN NEW.key LIKE 'orchestration_run:%'
+                     AND json_array_length(NEW.value_json, '$.attempts') > 0 BEGIN SELECT RAISE(ABORT, 'storage failed'); END;"
+                ))
+                .await;
+            }
+        }
+        let job = Job {
+            thread_id: tid.into(),
+            task: sample_task("t1"),
+            agent: json!({"id": "codex", "displayName": "Codex", "kind": "cli"}),
+            pinned: Pinned::for_test(json!({"agent": "codex"})),
+            level: Level::Medium,
+            base: base.clone(),
+        };
+        let state = e.state.clone();
+        let end = move || {
+            if ended {
+                state.orchestrator.registry().runtime(tid).unwrap().cancel();
+            }
+        };
+        {
+            let _hook = something_comes_in(&e.f.workspace, end);
+            lifecycle_with(&e.state, Arc::new(Mutex::new(run)), job, |_s, _r, _j, _t, _c, _n, _p| async { panic!("it began") }).await;
+        }
+        let said = get_thread(&e.state, tid).await.unwrap()["latestLine"].as_str().unwrap().to_string();
+        assert!(said.contains(if ended { "任务已取消" } else { "没能记下这一轮已经开始" }), "{said}");
+        let trees = Worktrees::new(&e.state.data_dir);
+        let dir = trees.base().join(&e.f.session_id).join(tid);
+        assert_eq!(std::fs::read_to_string(dir.join("src/hook.txt")).unwrap_or_default(), "only here\n", "ended: {ended}");
+        assert!(trees.quarantine_list().list().await.iter().any(|one| path_key(Path::new(one.path())) == path_key(&dir)));
+        candidate.close(false).await.unwrap();
+        e.state.db.close();
+    }
 }

@@ -973,9 +973,9 @@ where
             }
             run.evidence.get("targetKind").is_some_and(|kind| kind == crate::local::work::LOCAL_FOLDER)
         };
-        if let Preserved::KeptInPlace { why, left, .. } = &preserved {
+        if let Preserved::KeptInPlace { why, left, now, .. } = &preserved {
             rec["status"] = json!("FAILED");
-            rec["summary"] = json!(kept_refs::not_put_away(&ctx, why, pinned.as_ref(), *left, local));
+            rec["summary"] = json!(kept_refs::not_put_away(now, why, pinned.as_ref(), *left, local));
         } else {
             if pinned.is_some() {
                 let said = s(&rec, "summary");

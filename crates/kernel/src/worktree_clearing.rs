@@ -7,8 +7,11 @@
 //! - Before that ([`Worktrees::cleanup_uncollected`]) they do.
 //!
 //! The branch of the member goes with the folder, so a commit that only this branch has counts too; for a look by itself it
-//! does not. What stays, stays where it is with its branch, and on the quarantine list, from which the next start makes the
-//! list of leftovers. Only a try that is done again needs the place: then the folder gets another name beside it, and the
+//! does not. Right before it goes the folder is held against what was seen of it, as in every deletion
+//! ([`super::removing`]), and the branch goes only from the commit it was at.
+//!
+//! What stays, stays where it is with its branch, and on the quarantine list, from which the next start makes the list of
+//! leftovers. Only a try that is done again needs the place: then the folder gets another name beside it, and the
 //! branch the name that belongs to that ([`Worktrees::put_away`]).
 
 use std::fs;
@@ -17,8 +20,10 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::leftovers::{Item, Report, ask, look, look_past_ignored, name_of, same_place};
+use super::leftovers::{Whereabouts, whereabouts};
+use super::removing::{Nothing, take_away};
 use super::{
-    Answers, Context, GIT_TIME_LIMIT, Left, Place, Preserved, Still, Worktrees, answers, delete_branch, disk, git, turn, unlink_shared_dirs,
+    Answers, Context, GIT_TIME_LIMIT, Left, Place, Preserved, Worktrees, answers, delete_branch, disk, git, turn, unlink_shared_dirs,
 };
 use crate::logging;
 use crate::util;
@@ -44,14 +49,14 @@ fn why_it_stays(found: &str) -> String {
     format!("里面有别处没有的东西，或者没法确认有没有：{found}")
 }
 
-/// The commits that no other branch or tag has than the member's own, which goes with the folder. Neither the one it began
-/// with nor what `pinned` keeps is among them.
-async fn only_on_its_branch(context: &Context, pinned: Option<&str>) -> Result<Option<String>, String> {
-    let Some(branch) = &context.branch_name else { return Ok(None) };
+/// The commit that the branch of the member is at, and of those that no other branch or tag has than this one, which goes
+/// with the folder, the last, in words. Neither the one it began with nor what `pinned` keeps is among them.
+async fn only_on_its_branch(context: &Context, pinned: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
+    let Some(branch) = &context.branch_name else { return Ok((None, None)) };
     let (answers, workspace) = (Answers::never_reused(), &context.workspace_path);
     let unsure = |why: String| format!("没能确认分支 {branch} 上有没有别处没有的提交：{why}");
     let Some(tip) = answers.tip(workspace, &format!("refs/heads/{branch}")).await.map_err(|e| unsure(e.to_string()))? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let common = answers.common_dir(workspace).await.map_err(|e| unsure(e.to_string()))?;
     let common = common.ok_or_else(|| unsure("项目里没有 git 仓库".into()))?;
@@ -61,30 +66,67 @@ async fn only_on_its_branch(context: &Context, pinned: Option<&str>) -> Result<O
     args.extend(pinned);
     args.extend([but_it.as_str(), "--branches", "--tags", "--remotes"]);
     let only = ask(workspace, Path::new(&common), &args).await.map_err(unsure)?;
-    Ok((!only.trim().is_empty())
-        .then(|| format!("有提交只在成员自己的分支 {branch} 上：{}", only.trim().chars().take(12).collect::<String>())))
+    let only = only.trim();
+    let told = || format!("有提交只在成员自己的分支 {branch} 上：{}", only.chars().take(12).collect::<String>());
+    let told = (!only.is_empty()).then(told);
+    Ok((Some(tip), told))
 }
 
-/// `Ok`: nothing is lost with the work tree and its branch that counts `when`; `true`: files that git ignores are.
-/// `Err`: what would be, or what cannot be told.
-async fn only_here(context: &Context, when: When, pinned: Option<&str>) -> Result<bool, String> {
+fn item(context: &Context) -> Item {
     let dir = &context.execution_path;
-    let item = Item { path: dir.clone(), repository: Some(context.workspace_path.clone()), registration: linked(dir) };
+    Item { path: dir.clone(), repository: Some(context.workspace_path.clone()), registration: linked(dir) }
+}
+
+/// What was there when a look found nothing that would be lost.
+struct Seen {
+    /// There are files that git ignores.
+    ignored: bool,
+    /// [`Report::seen`].
+    all: String,
+    /// The commit of the member's branch.
+    tip: Option<String>,
+}
+
+/// `Ok`: nothing is lost with the work tree and its branch that counts `when`. `Err`: what would be, or what cannot be told.
+async fn only_here(context: &Context, when: When, pinned: Option<&str>) -> Result<Seen, String> {
     let commits = only_on_its_branch(context, pinned).await;
-    // Last, so that little can come in between this look and the removal.
     let mut report: Report = match when {
-        When::Collected => look_past_ignored(&item).await,
-        When::Uncollected => look(&item).await,
+        When::Collected => look_past_ignored(&item(context)).await,
+        When::Uncollected => look(&item(context)).await,
     };
+    let mut tip = None;
     match commits {
-        Ok(found) => report.lost.extend(found),
+        Ok((at, found)) => {
+            tip = at;
+            report.lost.extend(found);
+        }
         Err(why) => report.unclear.push(why),
     }
-    match when {
-        _ if report.nothing() => Ok(false),
-        When::Collected if report.only_ignored() => Ok(true),
-        _ => Err(report.lost.into_iter().chain(report.unclear).collect::<Vec<_>>().join("；")),
+    let ignored = !report.nothing();
+    if ignored && !(when == When::Collected && report.only_ignored()) {
+        return Err(report.lost.into_iter().chain(report.unclear).collect::<Vec<_>>().join("；"));
     }
+    let all = report.seen.ok_or("没能把里面看全")?;
+    Ok(Seen { ignored, all, tip })
+}
+
+/// What is there of a member's work tree and its branch, under the names they have.
+pub(super) struct Now {
+    pub context: Context,
+    /// Something of the folder may have been deleted.
+    pub begun: bool,
+}
+
+impl From<Context> for Now {
+    fn from(context: Context) -> Now {
+        Now { context, begun: false }
+    }
+}
+
+/// Why it did not go.
+pub(super) struct NoRoom {
+    pub why: String,
+    pub now: Now,
 }
 
 /// The name of the folder that a work tree is moved to, and the branch that belongs to it (`leftovers` goes by that).
@@ -177,40 +219,82 @@ impl Worktrees {
         let path = context.execution_path.to_string_lossy();
         match only_here(context, when, None).await {
             Err(found) => self.stays(&target, &why_it_stays(&found)).await,
-            Ok(ignored) => match self.remove_tree(context).await {
-                Ok(()) if ignored => {
+            Ok(seen) => match self.remove_as_seen(context, &seen).await {
+                Ok(()) if seen.ignored => {
                     logging::info("WORKTREE", "成员的工作目录收掉了，里面被 .gitignore 忽略的文件一起删了", json!({ "path": path }));
                 }
                 Ok(()) => {}
-                Err((why, _)) => logging::warn("WORKTREE", "成员的工作目录没有收干净", json!({ "path": path, "why": why })),
+                Err(stuck) => self.stays(&target, &format!("没有收掉：{}", stuck.why)).await,
             },
         }
     }
 
-    /// Puts a folder that stays on the quarantine list, and says so in the log.
+    /// Removes the work tree and then its branch, if both are still what was `seen`.
+    async fn remove_as_seen(&self, context: &Context, seen: &Seen) -> Result<(), NoRoom> {
+        let (dir, workspace) = (&context.execution_path, context.workspace_path.as_path());
+        let branch = context.branch_name.as_deref().map(|name| (name, seen.tip.as_deref()));
+        let gone = take_away(&item(context), &Nothing { seen: &seen.all, workspace, branch }).await;
+        let rest = gone.map_err(|stuck| {
+            let context = Context { execution_path: stuck.at, ..context.clone() };
+            NoRoom { why: stuck.why, now: Now { context, begun: stuck.begun } }
+        })?;
+        if !answers::absent(dir) {
+            let why = "它收掉了，但是原来的位置上又有了东西，没有动".to_string();
+            return Err(NoRoom { why, now: Now { context: context.clone(), begun: true } });
+        }
+        if let Some((branch, Some(tip))) = branch
+            && let Err(why) = delete_branch(workspace, branch, Some(tip), GIT_TIME_LIMIT).await.done()
+        {
+            let rest = rest.map(|rest| format!("；{rest}")).unwrap_or_default();
+            let why = format!("没能删除旧分支 `{branch}`（{}）{rest}", why.told());
+            return Err(NoRoom { why, now: Now { context: context.clone(), begun: true } });
+        }
+        if let Some(rest) = rest {
+            logging::warn("WORKTREE", "成员的工作目录收掉了，它的登记可能还在", json!({ "path": dir.to_string_lossy(), "why": rest }));
+        }
+        self.strike_unsaved(dir).await;
+        Ok(())
+    }
+
+    /// Puts what stays on the quarantine list, and says so in the log: the folder, under whichever name, or only its branch.
     async fn stays(&self, target: &Target, why: &str) {
-        let listed = !answers::absent(&target.path) && self.keep_unsaved(target, why).await;
+        let branch = match &target.branch_name {
+            Some(name) => {
+                let tip = Answers::never_reused().tip(&target.workspace_path, &format!("refs/heads/{name}")).await;
+                !matches!(tip, Ok(None))
+            }
+            None => false,
+        };
+        let there = branch || whereabouts(&target.path) != Whereabouts::Gone;
+        let listed = there && self.keep_unsaved(target, why).await;
         let fields = json!({ "path": target.path.to_string_lossy(), "branch": target.branch_name, "why": why, "listed": listed });
         logging::warn("WORKTREE", "成员的工作目录和分支留着没有收掉", fields);
     }
 
     /// Makes room for the next try in the place of `context`: what is in the work tree stays, under another name. `pinned`:
-    /// the commit of its branch that a ref keeps. `Err`: why there is no room, and whether anything may have been deleted.
-    pub(super) async fn put_away(&self, context: &Context, pinned: Option<&str>) -> Result<(), (String, bool)> {
+    /// the commit of its branch that a ref keeps.
+    pub(super) async fn put_away(&self, context: &Context, pinned: Option<&str>) -> Result<(), NoRoom> {
         if self.guard_again(&target(context), "清理").await {
-            return Err(("旧工作树仍在被占用或处于隔离状态，未清理".into(), false));
+            return Err(NoRoom { why: "旧工作树仍在被占用或处于隔离状态，未清理".into(), now: context.clone().into() });
         }
         unlink_shared_dirs(context);
         match only_here(context, When::Uncollected, pinned).await {
-            Ok(_) => self.remove_tree(context).await,
-            Err(found) => {
-                let moved = self.move_aside(context, &found).await;
-                moved.map_err(|why| (format!("里面有别处没有的东西，或者没法确认有没有，要先挪到一边，但是没能挪：{why}"), false))
-            }
+            Ok(seen) => self.remove_as_seen(context, &seen).await,
+            Err(found) => self.move_aside(context, &found).await.map_err(|(why, branch_name)| {
+                let why = format!("里面有别处没有的东西，或者没法确认有没有，要先挪到一边，但是没能挪：{why}");
+                NoRoom { why, now: Context { branch_name, ..context.clone() }.into() }
+            }),
         }
     }
 
-    async fn move_aside(&self, context: &Context, found: &str) -> Result<(), String> {
+    /// `Err`: why it is where it was, and the name its branch has.
+    async fn move_aside(&self, context: &Context, found: &str) -> Result<(), (String, Option<String>)> {
+        let mut branch = context.branch_name.clone();
+        let moved = self.move_to_the_side(context, found, &mut branch).await;
+        moved.map_err(|why| (why, branch))
+    }
+
+    async fn move_to_the_side(&self, context: &Context, found: &str, branch: &mut Option<String>) -> Result<(), String> {
         let (dir, workspace) = (&context.execution_path, &context.workspace_path);
         let own = linked(dir).ok_or("认不出它在项目仓库里的登记")?;
         if !disk::registered(&own)?.is_some_and(|at| same_place(&at, dir)) {
@@ -235,7 +319,9 @@ impl Worktrees {
             if let Some(tip) = &tip
                 && let Err(also) = rename_branch(workspace, dir, &own, (&name, old), tip).await
             {
-                return Err(format!("{why}；它的分支现在叫 {name}（{also}）"));
+                let why = format!("{why}；它的分支现在叫 {name}（{also}）");
+                *branch = Some(name);
+                return Err(why);
             }
             return Err(why);
         }
@@ -246,12 +332,12 @@ impl Worktrees {
     }
 
     /// The answer of [`Worktrees::cleanup_preserving`] when there is no room, after what is there is on the quarantine list.
-    pub(super) async fn kept(&self, context: &Context, why: String, pinned: Option<(String, String)>, begun: bool) -> Preserved {
-        let left: Left = Self::left(context, begun).await;
-        if left.folder != Still::Gone {
-            self.stays(&target(context), &format!("没能重做：{why}")).await;
-        }
-        Preserved::KeptInPlace { why, pinned, left }
+    /// The list has the folder by its own name, by which it is looked for under every other.
+    pub(super) async fn kept(&self, context: &Context, why: String, pinned: Option<(String, String)>, now: Now) -> Preserved {
+        let left: Left = Self::left(&now.context, now.begun).await;
+        let target = Target { branch_name: now.context.branch_name.clone(), ..target(context) };
+        self.stays(&target, &format!("没能重做：{why}")).await;
+        Preserved::KeptInPlace { why, pinned, left, now: Box::new(now.context) }
     }
 }
 

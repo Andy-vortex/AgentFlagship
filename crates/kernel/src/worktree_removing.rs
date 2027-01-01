@@ -1,8 +1,9 @@
-//! Deletes the folder of a member, or what a deletion that stopped left of it. This is the only way there is, and it
-//! takes the user's yes ([`Confirmed`]), which only a route can make. One folder at a time: whoever wants several gone
-//! asks for each, so that each is put down, deleted and told by itself.
+//! Deletes the folder of a member, or what a deletion that stopped left of it. This is the only way there is. It takes
+//! the user's yes ([`Confirmed`]), which only a route can make, or, for the program's own clean-up, a look that found
+//! nothing in it to lose ([`take_away`]). One folder at a time: whoever wants several gone asks for each, so that each is
+//! put down, deleted and told by itself.
 //!
-//! That it begins is put down first, on the list of leftovers and on the disk (`worktree_list.rs`), and once more right
+//! What the user asked for is put down. That it begins is put down first, on the list of leftovers and on the disk (`worktree_list.rs`), and once more right
 //! before the first of it goes; when that cannot be done, nothing is deleted. Then what came of it. A program that
 //! stopped in the middle leaves `removing` there, and the next start tells the user whether anything was gone by then.
 //! Nothing goes on by itself.
@@ -36,6 +37,56 @@ enum Failed {
     NoFolder(String),
     /// Part of it is gone; the rest is there.
     Halfway(String, PathBuf),
+}
+
+/// On whose word something goes. Either way only what was seen goes: what is there is held against it at the last moment.
+#[derive(Clone, Copy)]
+enum Word<'a> {
+    User(&'a Confirmed, &'a List),
+    Look(&'a Nothing<'a>),
+}
+
+/// What a look ([`super::leftovers::Report`]) saw that found nothing in the folder to lose.
+pub(super) struct Nothing<'a> {
+    pub seen: &'a str,
+    pub workspace: &'a Path,
+    /// The branch of the member, which goes next, and the commit it was at.
+    pub branch: Option<(&'a str, Option<&'a str>)>,
+}
+
+/// Why the program's own clean-up of a folder did not come to its end.
+#[derive(Debug)]
+pub(super) struct Stuck {
+    pub why: String,
+    /// Something of it may be gone.
+    pub begun: bool,
+    /// Where it is, or what is left of it.
+    pub at: PathBuf,
+}
+
+/// Deletes the folder `item` and its registration, if all that is there is still what was seen and nobody is in it.
+pub(super) async fn take_away(item: &Item, nothing: &Nothing<'_>) -> Result<Rest, Stuck> {
+    delete_one(item, Word::Look(nothing), false).await.map_err(|failed| match failed {
+        Failed::Untouched(why, at) => Stuck { why, begun: false, at: at.unwrap_or_else(|| item.path.clone()) },
+        Failed::NoFolder(why) => Stuck { why, begun: true, at: item.path.clone() },
+        Failed::Halfway(why, at) => Stuck { why: format!("没有删干净，剩下的在 {}：{why}", name_of(&at)), begun: true, at },
+    })
+}
+
+impl Word<'_> {
+    /// The last that happens before something of `dir` goes. `Err`: nothing may.
+    async fn given(&self, dir: &Path) -> Result<(), String> {
+        let nothing = match self {
+            Word::User(_, list) => return touch(list, dir).await,
+            Word::Look(nothing) => nothing,
+        };
+        let Some((branch, seen)) = nothing.branch else { return Ok(()) };
+        match worktree::Answers::never_reused().tip(nothing.workspace, &format!("refs/heads/{branch}")).await {
+            Ok(tip) if tip.as_deref() == seen => Ok(()),
+            Ok(_) => Err(format!("看过以后它的分支 {branch} 又变了")),
+            Err(silent) => Err(format!("没能再核对一遍它的分支 {branch}：{silent}")),
+        }
+    }
 }
 
 /// What is said besides that the folder is gone: that its registration is there still, or may be, and why.
@@ -159,7 +210,7 @@ impl Worktrees {
         item.registration = item.registration.or(registration);
         logging::info("WORKTREE", "正在删成员的工作目录，用户确认过", json!({ "path": shown, "confirmedAt": yes.at() }));
 
-        let ended = delete_one(&item, &yes, below == 1, &list).await;
+        let ended = delete_one(&item, Word::User(&yes, &list), below == 1).await;
         let ended_in_words = match &ended {
             Ok(None) => "删掉了".to_string(),
             Ok(Some(rest)) => format!("文件夹删掉了；{rest}"),
@@ -292,15 +343,15 @@ async fn touch(list: &List, dir: &Path) -> Result<(), String> {
 }
 
 /// `lone`: there may be anything but a folder.
-async fn delete_one(item: &Item, yes: &Confirmed, lone: bool, list: &List) -> Result<Rest, Failed> {
+async fn delete_one(item: &Item, word: Word<'_>, lone: bool) -> Result<Rest, Failed> {
     let dir = item.path.as_path();
     match fs::symlink_metadata(literal(dir)) {
         Ok(meta) if meta.is_dir() && lone => Err(untouched("它变成了整个对话的目录，里面的要一个一个删".into())),
-        Ok(meta) if meta.is_dir() => delete_folder(item, yes, list).await,
+        Ok(meta) if meta.is_dir() => delete_folder(item, word).await,
         Ok(meta) => {
             // A file, or a link: what it leads to is not touched. A link to a folder is one itself on Windows.
-            as_seen(vec![disk::alone(dir).map_err(untouched)?], yes).await.map_err(untouched)?;
-            touch(list, dir).await.map_err(untouched)?;
+            as_seen(vec![disk::alone(dir).map_err(untouched)?], word).await.map_err(untouched)?;
+            word.given(dir).await.map_err(untouched)?;
             let path = literal(dir);
             let gone = if meta.is_file() { fs::remove_file(&path) } else { fs::remove_file(&path).or_else(|_| fs::remove_dir(&path)) };
             gone.map_err(|e| untouched(format!("没能删掉：{e}")))?;
@@ -333,18 +384,24 @@ async fn delete_one(item: &Item, yes: &Confirmed, lone: bool, list: &List) -> Re
             for own in &all {
                 seen.push(without_place(disk::walked(own).await));
             }
-            as_seen(seen, yes).await.map_err(none)?;
-            touch(list, dir).await.map_err(none)?;
-            unregister(&common, dir, yes).await.map(|()| None).map_err(|err| none(err.into_words()))
+            as_seen(seen, word).await.map_err(none)?;
+            word.given(dir).await.map_err(none)?;
+            unregister(&common, dir, word).await.map(|()| None).map_err(|err| none(err.into_words()))
         }
         Err(e) => Err(untouched(format!("有的内容读不了：{e}"))),
     }
 }
 
-async fn as_seen(now: Vec<disk::Walked>, yes: &Confirmed) -> Result<(), String> {
-    let To::Seen(seen) = yes.to() else { return Ok(()) };
+async fn as_seen(now: Vec<disk::Walked>, word: Word<'_>) -> Result<(), String> {
+    let seen = match word {
+        Word::User(yes, _) => match yes.to() {
+            To::Seen(seen) => seen,
+            To::Whatever => return Ok(()),
+        },
+        Word::Look(nothing) => nothing.seen,
+    };
     match disk::print(now).await {
-        Some(now) if now == *seen => Ok(()),
+        Some(now) if now == seen => Ok(()),
         Some(_) => Err("看过以后里面又变了，或者它变成了别的东西，请重新看一遍再决定".into()),
         None => Err("没能再核对一遍里面有没有变".into()),
     }
@@ -363,7 +420,7 @@ fn put_back(dir: &Path, going: &Path, why: String) -> Failed {
     }
 }
 
-async fn delete_folder(item: &Item, yes: &Confirmed, list: &List) -> Result<Rest, Failed> {
+async fn delete_folder(item: &Item, word: Word<'_>) -> Result<Rest, Failed> {
     let dir = item.path.as_path();
     let registered = registered_as(item).await;
     // It gets another name for the last moment, because whoever still writes there does so by its name, and because
@@ -371,6 +428,8 @@ async fn delete_folder(item: &Item, yes: &Confirmed, list: &List) -> Result<Rest
     // files open before (POSIX) could add something. So once more, but only quickly, and it is gone or has its name back.
     let name = name_of(dir);
     let going = if name.ends_with(GOING) { dir.to_path_buf() } else { dir.with_file_name(format!("{name}{GOING}")) };
+    #[cfg(test)]
+    meanwhile::happen_before(dir);
     if going != dir {
         if is_there(&going).map_err(untouched)? {
             return Err(untouched(format!("旁边还有一份没删完的 {name}{GOING}，要先处理那一份")));
@@ -386,14 +445,14 @@ async fn delete_folder(item: &Item, yes: &Confirmed, list: &List) -> Result<Rest
             for own in registered.iter().flat_map(|(_, all)| all) {
                 now.push(without_place(disk::walked(own).await));
             }
-            as_seen(now, yes).await
+            as_seen(now, word).await
         }
         _ => Err("有程序正在用它".into()),
     };
     if let Err(why) = still {
         return Err(put_back(dir, &going, why));
     }
-    if let Err(why) = touch(list, dir).await {
+    if let Err(why) = word.given(dir).await {
         return Err(put_back(dir, &going, why));
     }
     #[cfg(test)]
@@ -408,7 +467,7 @@ async fn delete_folder(item: &Item, yes: &Confirmed, list: &List) -> Result<Rest
         let _ = fs::remove_dir(scratch);
     }
     Ok(match registered {
-        Ok((common, _)) => match unregister(&common, dir, yes).await {
+        Ok((common, _)) => match unregister(&common, dir, word).await {
             Ok(()) => None,
             Err(Unregistered::Still(why)) => Some(format!("它在项目仓库里的登记还留着：{why}")),
             Err(Unregistered::Unsure(why)) => Some(format!("它在项目仓库里的登记没能确认拆掉，可能还留着：{why}")),
@@ -433,7 +492,7 @@ impl Unregistered {
 
 /// Drops the registrations of a folder that is gone. Git deletes a folder that is there, and what is registered belongs
 /// to it as long as it is under any of its names.
-async fn unregister(common: &Path, dir: &Path, _yes: &Confirmed) -> Result<(), Unregistered> {
+async fn unregister(common: &Path, dir: &Path, _word: Word<'_>) -> Result<(), Unregistered> {
     if !disk::is_git_folder(common) {
         // Git would go on to a repository above it, and a missing or swapped folder says nothing about registrations.
         return Err(Unregistered::Unsure(format!("{} 现在不是完整的 git 仓库", common.display())));
@@ -473,14 +532,15 @@ async fn unregister(common: &Path, dir: &Path, _yes: &Confirmed) -> Result<(), U
     Ok(())
 }
 
-/// What a test lets happen in the last moment: `set` before it is looked at once more, `set_last` right before it goes.
+/// What a test lets happen in the last moment: `set_before` while it has its own name, `set` before it is looked at once
+/// more, `set_last` right before it goes.
 #[cfg(test)]
-pub(super) mod meanwhile {
+pub(crate) mod meanwhile {
     use std::cell::RefCell;
     use std::path::Path;
 
     type Event = Box<dyn FnOnce(&Path, &Path)>;
-    thread_local!(static EVENTS: RefCell<[Option<Event>; 2]> = const { RefCell::new([None, None]) });
+    thread_local!(static EVENTS: RefCell<[Option<Event>; 3]> = const { RefCell::new([None, None, None]) });
 
     pub fn set(event: impl FnOnce(&Path, &Path) + 'static) {
         EVENTS.with_borrow_mut(|all| all[0] = Some(Box::new(event)));
@@ -488,6 +548,16 @@ pub(super) mod meanwhile {
 
     pub fn set_last(event: impl FnOnce(&Path, &Path) + 'static) {
         EVENTS.with_borrow_mut(|all| all[1] = Some(Box::new(event)));
+    }
+
+    pub fn set_before(event: impl FnOnce(&Path) + 'static) {
+        EVENTS.with_borrow_mut(|all| all[2] = Some(Box::new(move |dir, _| event(dir))));
+    }
+
+    pub fn happen_before(dir: &Path) {
+        if let Some(event) = EVENTS.with_borrow_mut(|all| all[2].take()) {
+            event(dir, dir);
+        }
     }
 
     pub fn happen(last: bool, dir: &Path, going: &Path) {

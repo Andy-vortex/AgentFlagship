@@ -490,7 +490,7 @@ pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>,
 }
 
 /// `WorktreeContext`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Context {
     pub is_git_worktree: bool,
     pub workspace_path: PathBuf,
@@ -901,9 +901,17 @@ impl Worktrees {
     /// first ([`Worktrees::cleanup_collected`], [`Worktrees::cleanup_uncollected`]).
     #[cfg(test)]
     pub async fn cleanup(&self, context: &Context) {
-        if self.is_own(context) && !self.guard(&clearing::target(context), "清理").await {
-            let _ = self.remove_tree(context).await;
+        if !self.is_own(context) || self.guard(&clearing::target(context), "清理").await {
+            return;
         }
+        unlink_shared_dirs(context);
+        let dir = context.execution_path.to_string_lossy();
+        let _ = git(&context.workspace_path, &["worktree", "remove", "--force", &dir]).await;
+        let _ = std::fs::remove_dir_all(&context.execution_path);
+        if let Some(branch) = &context.branch_name {
+            let _ = delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await;
+        }
+        self.strike_unsaved(&context.execution_path).await;
     }
 
     /// Whether the kernel made the work tree: nothing outside the worktrees folder is ever removed.
@@ -918,27 +926,6 @@ impl Worktrees {
         let own = |file: &String| !context.shared_links.iter().any(|l| file.trim_end_matches('/') == l);
         let head = answers.head(dir).await?;
         Ok(context.base_commit.as_ref() == Some(&head) && !answers.status(dir).await?.files().iter().any(own))
-    }
-
-    /// Removes a worktree and its branch without a look at it, reporting any failure instead of silently ignoring it:
-    /// why, and whether anything in the folder may have been deleted by then.
-    async fn remove_tree(&self, context: &Context) -> Result<(), (String, bool)> {
-        unlink_shared_dirs(context);
-        let dir = context.execution_path.to_string_lossy().to_string();
-        let _ = git(&context.workspace_path, &["worktree", "remove", "--force", &dir]).await;
-        if context.execution_path.exists() {
-            let _ = std::fs::remove_dir_all(&context.execution_path);
-        }
-        if context.execution_path.exists() {
-            return Err((format!("没能清理旧工作树目录 `{}`", context.execution_path.display()), true));
-        }
-        if let Some(branch) = &context.branch_name
-            && let Err(why) = delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await.done()
-        {
-            return Err((format!("没能删除旧分支 `{branch}`（{}）", why.told()), true));
-        }
-        self.strike_unsaved(&context.execution_path).await;
-        Ok(())
     }
 
     /// What is there of a member's work tree and branch, looked at now. `begun`: something may have been deleted.
@@ -987,14 +974,16 @@ impl Worktrees {
                     if let Err(why) = pinned.done() {
                         let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": why.to_string() });
                         crate::logging::warn("WORKTREE", "没能为成员提交保留引用，工作树与分支留着", detail);
-                        return self.kept(context, format!("没能把上一次的提交另存为保留引用（{}）", why.told()), None, false).await;
+                        return self
+                            .kept(context, format!("没能把上一次的提交另存为保留引用（{}）", why.told()), None, context.clone().into())
+                            .await;
                     }
                     return match self.put_away(context, Some(&tip)).await {
                         Ok(()) => Preserved::Pinned { reference: keep_ref, tip },
-                        Err((why, begun)) => {
-                            let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": why });
+                        Err(stuck) => {
+                            let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": stuck.why });
                             crate::logging::warn("WORKTREE", "保留引用已写入，但没能清理旧工作树或旧分支", detail);
-                            self.kept(context, why, Some((keep_ref, tip)), begun).await
+                            self.kept(context, stuck.why, Some((keep_ref, tip)), stuck.now).await
                         }
                     };
                 }
@@ -1002,7 +991,9 @@ impl Worktrees {
                 Err(silent) => {
                     let detail = serde_json::json!({ "branch": branch, "error": silent.to_string() });
                     crate::logging::warn("WORKTREE", "没能核对成员分支提交，工作树与分支留着", detail);
-                    return self.kept(context, format!("没能读取分支 `{branch}` 的最新提交（{}）", silent.told()), None, false).await;
+                    return self
+                        .kept(context, format!("没能读取分支 `{branch}` 的最新提交（{}）", silent.told()), None, context.clone().into())
+                        .await;
                 }
             }
         }
@@ -1012,10 +1003,10 @@ impl Worktrees {
         }
         match self.put_away(context, None).await {
             Ok(()) => Preserved::Clean,
-            Err((why, begun)) => {
-                let detail = serde_json::json!({ "path": context.execution_path.to_string_lossy(), "error": why });
+            Err(stuck) => {
+                let detail = serde_json::json!({ "path": stuck.now.context.execution_path.to_string_lossy(), "error": stuck.why });
                 crate::logging::warn("WORKTREE", "没能清理旧工作树或旧分支", detail);
-                self.kept(context, why, None, begun).await
+                self.kept(context, stuck.why, None, stuck.now).await
             }
         }
     }
@@ -1111,8 +1102,8 @@ pub enum Preserved {
     Pinned { reference: String, tip: String },
     /// Failed to pin the commit or clean up the old worktree/branch, so the caller must not rework in place.
     /// `pinned` is `Some((reference, tip))` when the ref succeeded before a subsequent cleanup failure; `left` is what
-    /// is there after it, for what is told of it.
-    KeptInPlace { why: String, pinned: Option<(String, String)>, left: Left },
+    /// is there after it, and `now` under which names, for what is told of it.
+    KeptInPlace { why: String, pinned: Option<(String, String)>, left: Left, now: Box<Context> },
 }
 
 impl Preserved {
