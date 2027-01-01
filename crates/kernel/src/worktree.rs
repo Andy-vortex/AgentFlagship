@@ -24,6 +24,8 @@ use crate::worktree_quarantine::{Quarantine, Target};
 
 #[path = "worktree_answers.rs"]
 pub mod answers;
+#[path = "worktree_clearing.rs"]
+mod clearing;
 #[path = "worktree_deleting.rs"]
 pub(crate) mod deleting;
 #[path = "worktree_disk.rs"]
@@ -860,12 +862,12 @@ impl Worktrees {
                 Err(error) => {
                     // The reason (a hidden character, an unreadable database) is what the user
                     // needs to see; it is not a missing approval.
-                    self.cleanup(&context).await;
+                    self.cleanup_uncollected(&context).await;
                     return Err(WorktreeError::CommandCheck(error.message));
                 }
             };
             if request["status"] != "approved" {
-                self.cleanup(&context).await;
+                self.cleanup_uncollected(&context).await;
                 return Err(WorktreeError::NotApproved { refused: request["status"] == "refused", request });
             }
         }
@@ -895,31 +897,18 @@ impl Worktrees {
         linked
     }
 
-    /// `cleanupWorktree`. A path outside the worktrees folder is never removed; a quarantined
-    /// folder is left as it is, and one still in use (or that cannot be checked) is quarantined
-    /// and left too, with its branch.
+    /// `cleanupWorktree`, whatever is in the folder: for tests, which set their scene with it. The program itself looks
+    /// first ([`Worktrees::cleanup_collected`], [`Worktrees::cleanup_uncollected`]).
+    #[cfg(test)]
     pub async fn cleanup(&self, context: &Context) {
-        if !context.is_git_worktree || !is_inside(&context.execution_path, &self.base) {
-            return;
+        if self.is_own(context) && !self.guard(&clearing::target(context), "清理").await {
+            let _ = self.remove_tree(context).await;
         }
-        let target = Target {
-            path: context.execution_path.clone(),
-            workspace_path: context.workspace_path.clone(),
-            branch_name: context.branch_name.clone(),
-            thread_id: None,
-        };
-        if self.guard(&target, "清理").await {
-            return;
-        }
-        unlink_shared_dirs(context);
-        let dir = context.execution_path.to_string_lossy().to_string();
-        let _ = git(&context.workspace_path, &["worktree", "remove", "--force", &dir]).await;
-        if context.execution_path.exists() {
-            let _ = std::fs::remove_dir_all(&context.execution_path);
-        }
-        if let Some(branch) = &context.branch_name {
-            let _ = delete_branch(&context.workspace_path, branch, None, GIT_TIME_LIMIT).await;
-        }
+    }
+
+    /// Whether the kernel made the work tree: nothing outside the worktrees folder is ever removed.
+    fn is_own(&self, context: &Context) -> bool {
+        context.is_git_worktree && is_inside(&context.execution_path, &self.base)
     }
 
     /// Whether nothing was written into this work tree since it was made. Whoever clears it for that must have a "yes".
@@ -931,34 +920,9 @@ impl Worktrees {
         Ok(context.base_commit.as_ref() == Some(&head) && !answers.status(dir).await?.files().iter().any(own))
     }
 
-    /// [`Worktrees::cleanup`], but only of a folder that holds nothing of its member's: without an answer it stays.
-    pub async fn cleanup_untouched(&self, context: &Context) {
-        match self.untouched(context).await {
-            Ok(true) => self.cleanup(context).await,
-            Ok(false) => {}
-            Err(silent) => {
-                let path = context.execution_path.to_string_lossy();
-                let detail = serde_json::json!({ "path": path, "error": silent.to_string() });
-                crate::logging::warn("WORKTREE", "没能核对成员有没有改过文件，工作树留着", detail);
-            }
-        }
-    }
-
-    /// Removes a worktree and its branch, reporting any failure instead of silently ignoring it: why, and whether
-    /// anything in the folder may have been deleted by then.
-    async fn cleanup_checked(&self, context: &Context) -> Result<(), (String, bool)> {
-        if !context.is_git_worktree || !is_inside(&context.execution_path, &self.base) {
-            return Ok(());
-        }
-        let target = Target {
-            path: context.execution_path.clone(),
-            workspace_path: context.workspace_path.clone(),
-            branch_name: context.branch_name.clone(),
-            thread_id: None,
-        };
-        if self.guard(&target, "清理").await {
-            return Err(("旧工作树仍在被占用或处于隔离状态，未清理".into(), false));
-        }
+    /// Removes a worktree and its branch without a look at it, reporting any failure instead of silently ignoring it:
+    /// why, and whether anything in the folder may have been deleted by then.
+    async fn remove_tree(&self, context: &Context) -> Result<(), (String, bool)> {
         unlink_shared_dirs(context);
         let dir = context.execution_path.to_string_lossy().to_string();
         let _ = git(&context.workspace_path, &["worktree", "remove", "--force", &dir]).await;
@@ -973,6 +937,7 @@ impl Worktrees {
         {
             return Err((format!("没能删除旧分支 `{branch}`（{}）", why.told()), true));
         }
+        self.strike_unsaved(&context.execution_path).await;
         Ok(())
     }
 
@@ -997,17 +962,18 @@ impl Worktrees {
         Left { folder, branch }
     }
 
-    /// Like [`Worktrees::cleanup`], but before deleting a member branch that has commits beyond `base_commit`,
+    /// Like [`Worktrees::cleanup_uncollected`], but makes room for the next try: a folder with something in it is moved
+    /// aside ([`Worktrees::put_away`]). Before deleting a member branch that has commits beyond `base_commit`,
     /// pins that commit under `refs/agentoffice/kept/<safe_run_id>/<safe_attempt_id>` inside the metadata queue
     /// lock (`in_turn`), so no member-made commit is ever left unreferenced.
     ///
     /// Returns [`Preserved::KeptInPlace`] whenever the commit cannot be read/pinned or the subsequent
     /// worktree/branch cleanup fails, so the caller stops without re-running `prepare` on the occupied slot.
     pub async fn cleanup_preserving(&self, context: &Context, run_id: &str, attempt_id: &str) -> Preserved {
-        if context.is_git_worktree
-            && is_inside(&context.execution_path, &self.base)
-            && let Some(branch) = &context.branch_name
-        {
+        if !self.is_own(context) {
+            return Preserved::Clean;
+        }
+        if let Some(branch) = &context.branch_name {
             match Answers::never_reused().tip(&context.workspace_path, &format!("refs/heads/{branch}")).await {
                 Ok(Some(tip)) if context.base_commit.as_deref() != Some(tip.as_str()) => {
                     let keep_ref = kept_ref_name(run_id, attempt_id);
@@ -1021,18 +987,14 @@ impl Worktrees {
                     if let Err(why) = pinned.done() {
                         let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": why.to_string() });
                         crate::logging::warn("WORKTREE", "没能为成员提交保留引用，工作树与分支留着", detail);
-                        return Preserved::KeptInPlace {
-                            why: format!("没能把上一次的提交另存为保留引用（{}）", why.told()),
-                            pinned: None,
-                            left: Self::left(context, false).await,
-                        };
+                        return self.kept(context, format!("没能把上一次的提交另存为保留引用（{}）", why.told()), None, false).await;
                     }
-                    return match self.cleanup_checked(context).await {
+                    return match self.put_away(context, Some(&tip)).await {
                         Ok(()) => Preserved::Pinned { reference: keep_ref, tip },
                         Err((why, begun)) => {
                             let detail = serde_json::json!({ "ref": keep_ref, "tip": tip, "error": why });
                             crate::logging::warn("WORKTREE", "保留引用已写入，但没能清理旧工作树或旧分支", detail);
-                            Preserved::KeptInPlace { why, pinned: Some((keep_ref, tip)), left: Self::left(context, begun).await }
+                            self.kept(context, why, Some((keep_ref, tip)), begun).await
                         }
                     };
                 }
@@ -1040,16 +1002,22 @@ impl Worktrees {
                 Err(silent) => {
                     let detail = serde_json::json!({ "branch": branch, "error": silent.to_string() });
                     crate::logging::warn("WORKTREE", "没能核对成员分支提交，工作树与分支留着", detail);
-                    return Preserved::KeptInPlace {
-                        why: format!("没能读取分支 `{branch}` 的最新提交（{}）", silent.told()),
-                        pinned: None,
-                        left: Self::left(context, false).await,
-                    };
+                    return self.kept(context, format!("没能读取分支 `{branch}` 的最新提交（{}）", silent.told()), None, false).await;
                 }
             }
         }
-        self.cleanup(context).await;
-        Preserved::Clean
+        // Somebody is in it: the next try gets another place (`pick_slot`).
+        if self.guard_again(&clearing::target(context), "清理").await {
+            return Preserved::Clean;
+        }
+        match self.put_away(context, None).await {
+            Ok(()) => Preserved::Clean,
+            Err((why, begun)) => {
+                let detail = serde_json::json!({ "path": context.execution_path.to_string_lossy(), "error": why });
+                crate::logging::warn("WORKTREE", "没能清理旧工作树或旧分支", detail);
+                self.kept(context, why, None, begun).await
+            }
+        }
     }
 
     /// Thread folders of a session that hold a work tree.
@@ -1136,9 +1104,10 @@ pub(crate) async fn run_setup_commands(dir: &Path, commands: &[Command]) -> Vec<
 /// Outcome of [`Worktrees::cleanup_preserving`] before a rework attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Preserved {
-    /// No member-made commit beyond `base_commit`; cleaned up as usual.
+    /// No member-made commit beyond `base_commit`; cleaned up, or moved aside with what was in it.
     Clean,
-    /// Member-made commit was pinned to `reference` (commit `tip`) and the old worktree/branch were removed.
+    /// Member-made commit was pinned to `reference` (commit `tip`) and the old worktree/branch were removed, or moved
+    /// aside when more was in it.
     Pinned { reference: String, tip: String },
     /// Failed to pin the commit or clean up the old worktree/branch, so the caller must not rework in place.
     /// `pinned` is `Some((reference, tip))` when the ref succeeded before a subsequent cleanup failure; `left` is what

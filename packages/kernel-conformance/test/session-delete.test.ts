@@ -188,14 +188,11 @@ describe('deleting a conversation', () => {
     assert.ok(existsSync(file));
     assert.equal((await kernel.api<any>('GET /api/sessions/{id}', { params: { id } })).status, 200);
 
-    // Once it has been stopped there is an answer again. (Stopping a member removes its work tree, as before; so here is
-    // one that was left behind, in the folder of its thread.)
+    // Once it has been stopped there is an answer again. Stopping a member leaves its work tree with what is only there.
     assert.equal((await kernel.api<any>('POST /api/sessions/{id}/stop-all', { params: { id } })).status, 200);
     const dir = running.thread.worktreePath;
-    await until(() => !existsSync(dir), 'the member has been stopped');
-    git(kernel.workspace, 'worktree', 'prune');
-    git(kernel.workspace, 'worktree', 'add', '-q', '--detach', dir, 'HEAD');
-    writeFileSync(path.join(dir, 'left.txt'), 'left behind\n');
+    await events.waitFor('THREAD_UPDATED', e => e.thread.id === running.thread.id && e.thread.status === 'FAILED', 45_000);
+    assert.equal(readFileSync(file, 'utf8'), 'export const w = 1;\n');
     const then = await until(async () => {
       const answer = await kernel.api<any>('DELETE /api/sessions/{id}', { params: { id } });
       return answer.body.code === 'SESSION_AT_WORK' ? undefined : answer;
@@ -204,7 +201,9 @@ describe('deleting a conversation', () => {
     const [member] = then.body.members;
     assert.deepEqual([member.name, member.title], [running.thread.agentName, running.thread.title], 'the user is told who it was');
     assert.ok(member.name);
-    assert.match(member.goes.join(), /left\.txt/);
+    // It was put on the quarantine list for that, so a deletion would not take it along, and says so.
+    assert.deepEqual(member.goes, []);
+    assert.ok(member.stays.some((line: string) => line.includes(path.basename(dir)) && line.includes('会留着不删') && line.includes('src/w.ts')), JSON.stringify(member));
   });
 });
 

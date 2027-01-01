@@ -77,7 +77,10 @@ async fn b1_n1_a_cleanup_that_came_half_way_is_told_as_it_is_and_recorded_as_fai
             let git_dir = git_dir.clone();
             async move {
                 run_git_ok(&ctx.execution_path, &["commit", "--allow-empty", "-m", "of the member"]).await;
-                std::fs::write(ctx.execution_path.join("src/draft.txt"), "没提交的草稿\n").unwrap();
+                // With a draft in it the folder would stay, and nothing come half way.
+                if !locked {
+                    std::fs::write(ctx.execution_path.join("src/draft.txt"), "没提交的草稿\n").unwrap();
+                }
                 if locked {
                     let lock = git_dir.join("refs/heads").join(format!("{}.lock", ctx.branch_name.as_deref().unwrap()));
                     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
