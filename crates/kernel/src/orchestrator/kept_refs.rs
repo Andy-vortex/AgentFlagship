@@ -145,8 +145,8 @@ pub fn kept_refs_note(looked: &Value) -> Option<String> {
         let ways: Vec<Ways> = there.iter().map(|one| Ways::of(looked, s(one, "ref"), cfg!(windows))).collect();
         let place = if local { "，在程序的内部副本里，不在你的文件夹里" } else { "" };
         let what = match (local, ways.iter().all(|w| w.folder)) {
-            (true, true) => "取回命令把它放进你的文件夹旁边的一个新文件夹，不动等着写回的那份",
-            (true, false) => "取回命令在内部副本里新建一个分支，不动等着写回的那份",
+            (true, true) => "取回命令把它放进你的文件夹旁边的一个新文件夹，不动内部副本里已有的成果",
+            (true, false) => "取回命令在内部副本里新建一个分支，不动内部副本里已有的成果",
             (false, _) => "取回命令只新建一个分支，不切换你现在的分支",
         };
         let shell = if ways.iter().any(|w| w.only_powershell) { "；命令请在 PowerShell 里运行" } else { "" };

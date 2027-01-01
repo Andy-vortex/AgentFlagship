@@ -396,7 +396,9 @@ pub async fn finish(state: &Shared, run_ref: RunRef) {
             if let Some(last) = attempts.iter().rev().find(|a| a["taskId"] == id.as_str() && a["invalidated"] != true)
                 && let Some(note) = carry_on::stage_refused_note(last)
             {
-                limits.push(format!("{id}：{note}，也可以在恢复区查看并结束这一轮。"));
+                // With a task that the user ended the recovery list does not show the run: the note says where it is.
+                let list = if ended.is_empty() { "，也可以在恢复区查看并结束这一轮" } else { "" };
+                limits.push(format!("{id}：{note}{list}。"));
                 stage_refused = true;
                 continue;
             }

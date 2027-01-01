@@ -26,7 +26,7 @@ use super::managed::{Run, TaskState, update_thread};
 use super::position_accept_tests::Env;
 use super::receipt::{Exit, ReceiptInput};
 use super::recovery_matrix_tests::git as sync_git;
-use super::recovery_state::{RunDecision, decision_of, has_landing_action};
+use super::recovery_state::{RunDecision, decision_of, has_landing_action, refused_in};
 use super::stopping::Stops;
 use super::worker::Job;
 use super::{carry_on, finish, position_limits, readback, recovery, recovery_ops};
@@ -594,6 +594,32 @@ async fn a_refused_round_does_not_wait_whatever_else_is_on_record() {
     }
 }
 
+/// "Go on" got as far as a task that had no try before, and the candidate did not take its work. Undone, the run is back at
+/// the delivery from before: that try, the only one of its task, stays on record and refuses nothing any more.
+#[test]
+fn a_refusal_in_a_go_that_was_undone_is_none() {
+    let sha = "1".repeat(40);
+    let cut = json!({"id": "a1", "threadId": "th1", "taskId": "t1", "receipt": "PASSED", "before": "0".repeat(40), "after": sha,
+        "exitedAt": 2, "unfinished": "额度用完了。"});
+    let before = json!({"phase": "BLOCKED", "attempts": [cut], "candidateSha": sha, "candidateBranch": "b", "candidatePath": "/c"});
+    let mut done = cut.clone();
+    (done["id"], done["threadId"], done["unfinished"]) = (json!("a2"), json!("th2"), Value::Null);
+    let refused = json!({"id": "b1", "threadId": "th3", "taskId": "t2", "receipt": "PASSED", "exitedAt": 4, "path": "/x", "branch": "x",
+        "refused": "钩子没有放行"});
+    let mut run = json!({"runId": "r", "planId": "p", "phase": "BLOCKED", "settled": true, "allowAutoPublish": true,
+        "tasks": [{"id": "t1"}, {"id": "t2", "dependsOn": ["t1"]}],
+        "attempts": [cut, done, refused], "candidateSha": sha, carry_on::CONTINUED: before});
+    let attempts = |run: &Value| run["attempts"].as_array().unwrap().clone();
+    assert_eq!((refused_in(&attempts(&run)), decision_of(&run)), (vec!["t2".to_string()], RunDecision::ViewOrEndOnly), "{run}");
+    // It was cut off in the go.
+    run["phase"] = json!("RUNNING");
+    assert!(carry_on::put_back_stored(&mut run));
+    let of_t2: Vec<Value> = attempts(&run).into_iter().filter(|a| a["taskId"] == "t2").collect();
+    assert!(of_t2.len() == 1 && of_t2[0]["refused"].is_string(), "{run}");
+    assert!(refused_in(&attempts(&run)).is_empty(), "{run}");
+    assert_eq!((decision_of(&run), recovery::undecided(&run)), (RunDecision::CanLand, true), "{run}");
+}
+
 // =========================================================================
 // 4. Table-driven parity: decision_of / undecided vs real recovery::inspect
 // =========================================================================
@@ -839,6 +865,18 @@ async fn table_driven_undecided_matches_recovery_inspect_actions() {
             }
         }
     }
+
+    // A folder is named only while it is there: of the task that was cleaned up, and of the one that was refused.
+    let failed = with(stage_refused_att[0].clone(), json!({"id": "b1", "taskId": "t2", "receipt": "FAILED", "path": wt.join("gone")}));
+    let two = json!([task, with(task.clone(), json!({"id": "t2"}))]);
+    let run = cut("BLOCKED", json!({"attempts": [stage_refused_att[0], failed], "tasks": two}));
+    let folders = |seen: &Value| [0, 1].map(|at| seen["tasks"][at]["worktree"].as_str().map(str::to_string));
+    let seen = e.preview(&run).await;
+    assert_eq!(folders(&seen), [Some(wt.to_string_lossy().into_owned()), None], "{seen}");
+    std::fs::remove_dir_all(&wt).unwrap();
+    let seen = e.preview(&run).await;
+    assert_eq!(folders(&seen), [None, None], "{seen}");
+    assert!(seen["reason"].as_str().unwrap().contains("已经不在了"), "{seen}");
 
     let _ = integ.close(false).await;
 }

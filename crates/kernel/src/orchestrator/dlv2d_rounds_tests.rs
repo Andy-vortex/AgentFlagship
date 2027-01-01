@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::dlv2d_tests::{git_ok, pin_kept_ref, session_previews};
+use super::kept_refs::tests::{SHELLS, commands, paste};
 use super::local_run_tests::files;
 use super::position_accept_tests::{Env, LIMIT};
 use super::recovery_state::{RunDecision, decision_of};
@@ -246,12 +247,46 @@ impl Project {
         }
     }
 
+    /// It had a rework too: its merge deletes what was kept of that, and takes back what was said of it, and of no other.
     async fn second_lands(&self) {
+        let (live, _) = self.e.state.orchestrator.registry().run("run_b").unwrap();
+        let base = live.lock().await.candidate_sha.clone();
+        let (own, tip) = pin_kept_ref(&self.git, &base, "run_b", "att-own", NOTE, "kept of the second\n").await;
+        live.lock().await.evidence.insert(carry_on::KEPT_REFS.into(), json!([{"attempt": 1, "ref": own, "sha": tip}]));
+        drop(live);
         self.let_go("go-b");
         let run = self.over("b").await;
         assert_eq!(run["phase"], "PUBLISHED", "{run}");
         assert_eq!(std::fs::read_to_string(self.folder.join(NOTE)).unwrap().replace("\r\n", "\n"), "第二轮\n");
         assert_eq!(run["targetKind"] == "localFolder", self.local);
+        assert_eq!(git_ok(&self.git, &["for-each-ref", &own]).await, "", "a merge deletes the refs of its run");
+    }
+
+    /// What was said of the kept commit of the first round, in the chat and on its card, still works as it is pasted.
+    async fn kept_can_be_had(&self, left: &Left) {
+        let id = self.run("a").await["feedbackId"].as_str().unwrap().to_string();
+        let read = move |conn: &mut rusqlite::Connection| {
+            Ok(conn.query_row("SELECT content FROM messages WHERE id = ?", [&id], |row| row.get::<_, String>(0))?)
+        };
+        let told = self.e.state.db.call(read).await.unwrap();
+        assert!(told.contains(&left.kept) && !told.contains("已随合入清理"), "{told}");
+        let card = self.card(left).await;
+        let get = commands(card["reason"].as_str().unwrap(), "取回：");
+        assert_eq!((get.len(), &get), (1, &commands(&told, "取回：")), "{told}\n{card}");
+        let was = git_ok(&self.git, &["for-each-ref", "--format=%(refname)", "refs/heads"]).await;
+        paste(SHELLS[0], &self.e.f.root, &get[0]).unwrap();
+        let text = if self.local {
+            let beside = self.folder.parent().unwrap().read_dir().unwrap().map(|entry| entry.unwrap().path());
+            let new: Vec<PathBuf> = beside.filter(|path| path.to_string_lossy().contains("-取回-")).collect();
+            assert_eq!(new.len(), 1, "{new:?}");
+            std::fs::read_to_string(new[0].join(NOTE)).unwrap()
+        } else {
+            let now = git_ok(&self.git, &["for-each-ref", "--format=%(refname)", "refs/heads"]).await;
+            let new: Vec<&str> = now.lines().filter(|name| !was.lines().any(|known| known == *name)).collect();
+            assert_eq!(new.len(), 1, "{new:?}");
+            git_ok(&self.git, &["show", &format!("{}:{NOTE}", new[0])]).await
+        };
+        assert_eq!(text.trim_end(), "kept before rework");
     }
 }
 
@@ -276,6 +311,7 @@ async fn next_round_first(local: bool) {
     p.second_lands().await;
     assert_eq!(p.look(&left).await, left.was, "the next round touched what the first has left");
     assert_eq!(p.card(&left).await, left.card, "the next round changed the card of the first");
+    p.kept_can_be_had(&left).await;
     let head = git_ok(&p.git, &["rev-parse", "HEAD"]).await;
     p.end_first(&left).await;
     assert_eq!(git_ok(&p.git, &["rev-parse", "HEAD"]).await, head);

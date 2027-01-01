@@ -117,6 +117,13 @@ pub fn decision_of(run: &Value) -> RunDecision {
     }
 }
 
+/// Names the work tree of a try in its row, when it is there: a clean-up may have taken it away.
+fn name_folder(row: &mut Value, attempt: &Value) {
+    if Path::new(s(attempt, "path")).is_dir() {
+        row["worktree"] = attempt["path"].clone();
+    }
+}
+
 /// Fills the row of a task on a card that is only for looking: what the candidate did not take, what it did, or that
 /// there is nothing. Asks nothing of the target branch, which the next run may have moved. The note of the refusal.
 pub(super) async fn view_row(
@@ -146,7 +153,7 @@ pub(super) async fn view_row(
         };
         let missing = looked.as_ref().err().cloned().unwrap_or_default();
         tell("blocked", format!("{note}{missing}"));
-        row["worktree"] = attempt["path"].clone();
+        name_folder(row, attempt);
         if let Ok((files, diff)) = looked {
             (row["files"], row["diff"]) = (json!(files), json!(diff));
         }
@@ -154,7 +161,7 @@ pub(super) async fn view_row(
     }
     if attempt["receipt"] != "PASSED" || !attempt["after"].is_string() {
         tell("blocked", "未交付，不会继续".into());
-        row["worktree"] = attempt["path"].clone();
+        name_folder(row, attempt);
         return None;
     }
     let branch = s(run, "candidateBranch");

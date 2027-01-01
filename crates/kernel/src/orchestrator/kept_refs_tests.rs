@@ -147,6 +147,8 @@ async fn the_commands_of_a_local_folder_put_the_files_beside_it() {
                 KEPT_REFS: record(&kept)});
             let text = kept_refs_note(&run).unwrap();
             assert!(text.contains("内部副本") && text.contains("旁边的一个新文件夹"), "{text}");
+            // It is said of runs that have nothing to write back too.
+            assert!(!text.contains("写回"), "{text}");
             if shell == "cmd" && text.contains("请在 PowerShell 里运行") {
                 continue;
             }

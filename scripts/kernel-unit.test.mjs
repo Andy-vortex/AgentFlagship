@@ -27,8 +27,8 @@ const workflow = withoutScope(readFileSync(path.join(root, '.github', 'workflows
 const NAMES = [...SHARDS.flatMap(s => s.owns.map(p => p + (p.endsWith('_') ? 'x_tests::' : 'tests::') + 'works')), 'full_cycle'];
 const CRASH = ['accept_matrix', 'r3_io_matrix', 'undo_and_matrix'].map(m => `local::writeback::tests::${m}::`);
 // Written out here too: a module that is taken off the list goes back to core, whose job has no time for it.
-const RUNS = ['lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
-const CARRY = ['orchestrator::carry_on::'];
+const RUNS = ['dlv2d_rounds_tests::', 'dlv2d_tests::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
+const CARRY = ['orchestrator::accdlv2c2_tests::', 'orchestrator::carry_on::', 'orchestrator::dlv2e_tests::', 'orchestrator::kept_refs::'];
 const POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::'].map(m => 'orchestrator::' + m);
 const GIT = ['worktree::', 'worktree_quarantine::', 'orchestrator::git_', 'orchestrator::take_back'];
 const UNDO = ['early_undo', 'lost', 'reasons', 'settle'].map(m => `orchestrator::local_${m}_tests::`);
