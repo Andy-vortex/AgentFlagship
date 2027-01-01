@@ -754,8 +754,12 @@ fn sources(dir: &Path, found: &mut Vec<(String, String)>) {
 // that "not enforced" still changes nothing.
 #[test]
 fn nothing_else_reads_the_organization_yet() {
-    const READERS: [&str; 44] = [
+    const READERS: [&str; 48] = [
         "db.rs",
+        "local/acc_lkr1r_tests.rs", // LKR1r: a dispatch by `@` while others read the folder; says its way only, reads no position
+        "local/acclkr1s_tests.rs",  // ACCLKR1s: the same, checked by somebody else; says its way only, reads no position
+        "local/lkr1s_tests.rs",     // LKR1s: what such a dispatch waits for, refuses and tells; says its way only, reads no position
+        "local/read_guard_paths_tests.rs", // LKR1r: every path past a reader, `@` among them; says its way only, reads no position
         "mcp/limits_tests.rs",
         "mcp/tools.rs", // R3b: how a task came to its member; R9: P15
         "orchestrator/acc_r7mr3_tests.rs",

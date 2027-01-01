@@ -188,23 +188,38 @@ pub async fn dispatch_direct(
     let snapshot = snapshot.unwrap_or(Value::Null);
     // The project stays held until this returns: by then its run is registered and marked, so nobody
     // moves the baseline in between. An approved run brings the hold its baseline was synced under. A
-    // run nobody approved (a direct mention, the MCP tool) is synced here; a resumed one is not.
-    let held = match (&local, opts.hold.take()) {
-        (None, _) => None,
-        (Some(_), Some(hold)) => Some(hold),
+    // run nobody approved (a direct mention, the MCP tool) is synced here when nobody reads the copy,
+    // or dispatched on the copy as it is with a truthful notice; a resumed one is not synced.
+    let (held, skip_sync) = match (&local, opts.hold.take()) {
+        (None, _) => (None, None),
+        (Some(_), Some(hold)) => (Some(hold), None),
         (Some(_), None) if opts.recovery.is_none() && !snapshot.is_null() => {
             return Err("批准之后没有继续占住这个文件夹，没有派工。请重新规划。".into());
         }
-        (Some(_), None) => work::hold(state, &workspace_key).await?,
+        (Some(_), None) if opts.recovery.is_none() && snapshot.is_null() => match work::hold_or_keep(state, &workspace_key).await? {
+            Some((hold, skip)) => (Some(hold), skip),
+            None => (None, None),
+        },
+        (Some(_), None) => (work::hold(state, &workspace_key).await?, None),
     };
     if held.is_some() && registry.run(&opts.run_id).is_some() {
         return Ok(()); // started by another call while this one waited
     }
-    if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
-        let synced = hold.sync(state).await;
-        super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
-        synced?;
-    }
+    let skip_sync_note = if let Some((readers, note)) = skip_sync {
+        if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
+            hold.check_kept(state, &readers).await?;
+        }
+        Some(note)
+    } else {
+        if let Some(hold) = held.as_ref().filter(|_| snapshot.is_null()) {
+            let synced = hold.sync(state).await;
+            super::plans::tell_set_aside(state, session_id, hold.set_aside()).await;
+            synced?;
+        }
+        None
+    };
+    #[cfg(test)]
+    work::test_hooks::reach_dispatch(&opts.run_id, work::test_hooks::DispatchAt::Checked).await;
     let mark = match &local {
         Some(project) => Some(work::mark(state, project, &opts.run_id).await?),
         None => None,
@@ -307,6 +322,8 @@ pub async fn dispatch_direct(
         }
         return Err(DispatchError::Other(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await));
     };
+    #[cfg(test)]
+    work::test_hooks::reach_dispatch(&opts.run_id, work::test_hooks::DispatchAt::Registered).await;
     let mut run = run_ref.lock().await;
     let recovering = opts.recovery.is_some();
     if !recovering {
@@ -571,6 +588,18 @@ pub async fn dispatch_direct(
             run.workspace = integration.workspace.to_string_lossy().into_owned();
             run.integration = Some(integration);
             persist_logged(state, &run, "RUNNING").await;
+            // Only now is it so, and before any member says a word. A run that was stopped by now gives nobody anything.
+            if let Some(note) = skip_sync_note.filter(|_| !run.stops.stopped()) {
+                let sid = session_id.to_string();
+                match state
+                    .db
+                    .call(move |conn| super::store::add_message(conn, &sid, ("system", "本地文件夹"), "SYSTEM_EVENT", &note))
+                    .await
+                {
+                    Ok(message) => emit(state, "MESSAGE_ADDED", "message", message),
+                    Err(error) => logging::warn("LOCAL", "没能在会话里说明派工时没有先刷新副本", json!({ "error": error.message })),
+                }
+            }
             drop(run);
             #[cfg(test)]
             state.orchestrator.registry().wrap_ups.reach(super::wrap_up::At::Begun).await;

@@ -257,6 +257,7 @@ pub async fn mark_back(area: &Area) -> Result<(), MirrorError> {
 }
 
 async fn commit_back(area: &Area, files: &[Back], anyway: bool) -> Result<bool, MirrorError> {
+    let _no_readers = ensure_no_readers(area)?;
     let mirror = area.mirror();
     area.free_of_links()?;
     if !aside::differing(&mirror).await?.is_empty() {

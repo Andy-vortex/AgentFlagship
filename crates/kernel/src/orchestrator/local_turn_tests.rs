@@ -461,11 +461,13 @@ async fn a_planning_reads_the_copy_and_says_when_it_is_old() {
     std::fs::write(f.user.join("说明.txt"), "规划前改的\n").unwrap();
     let before = files(&f.user);
     let folder = f.user.to_string_lossy().into_owned();
-    let planning = work::planning(&f.state, &folder).await.unwrap();
-    assert_eq!((PathBuf::from(&planning.folder), planning.note), (f.mirror.clone(), None));
-    assert_eq!(std::fs::read(f.mirror.join("说明.txt")).unwrap(), "规划前改的\n".as_bytes());
-    assert!(!f.mirror.join(".env").exists());
-    assert_eq!(crate::code_index::readable_root(&f.state, &folder).await.unwrap().0, f.mirror.to_string_lossy());
+    {
+        let planning = work::planning(&f.state, &folder).await.unwrap();
+        assert_eq!((PathBuf::from(&planning.folder), planning.note), (f.mirror.clone(), None));
+        assert_eq!(std::fs::read(f.mirror.join("说明.txt")).unwrap(), "规划前改的\n".as_bytes());
+        assert!(!f.mirror.join(".env").exists());
+        assert_eq!(crate::code_index::readable_root(&f.state, &folder).await.unwrap().0, f.mirror.to_string_lossy());
+    }
 
     f.card("plan_a", json!({})).await;
     f.approve("plan_a").await.unwrap();
