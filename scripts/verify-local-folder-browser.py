@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from playwright.sync_api import expect, sync_playwright
-from browser_session import connect, press_agrees, press_agrees_key, wait_press_ready, press_meant
+from browser_session import _press_origin_seen_ms, connect, press_agrees, press_agrees_key, wait_press_ready, press_meant
 
 root = Path(__file__).resolve().parents[1]
 # The smallest window of the desktop app is 960 x 620; in a browser it may be narrower.
@@ -1554,7 +1554,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             'mode': 'none', 'real_shown': None, 'reject_code': None, 'reject_status': 409,
             'reject_err': '职位限制已更新', 'branch_override': None, 'rev_override': None,
             'drop_publish': False, 'extra_card': False, 'fake_ok_once': False, 'files_rev': False,
-            'pad_reason': False, 'v_seq': 1,
+            'pad_reason': False, 'v_seq': 1, 'after_press': False,
         }
         pub_notice_v1 = [{
             'taskId': 't1',
@@ -1609,6 +1609,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     second_rec['shown'] = 'shown-second-card'
                     second_rec['positionNotice'] = pub_notice_v1
                     data['recoveries'].append(second_rec)
+            if pub_state['after_press']:
+                page.wait_for_function('ms => window.__recheck.pressed !== null && performance.now() - window.__recheck.pressed > ms', arg=_press_origin_seen_ms())
             route.fulfill(response=resp, json=data)
 
         def handle_pub_confirm(route):
@@ -1639,6 +1641,40 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         pub_confirm_re = re.compile(f'/api/sessions/{re.escape(small_session["id"])}/recoveries/{re.escape(pub_run_id)}$')
         page.route(pub_rec_re, handle_pub_recoveries)
         page.route(pub_confirm_re, handle_pub_confirm)
+
+        def recheck():
+            """Presses 「重新核对」 while the confirmation is open, and answers what the answer alone did to its button.
+            The press is one itself, and right after a press no button agrees (pressOrigin.ts, SEEN from the last press on the
+            page): until then it cools whatever comes back. With a quick kernel that is all one sees, with a slow one it is
+            long over. So the answer is handed to the page when that time is over by the page's own clock, and from the moment
+            the button is on again every change and every frame is looked at, five at least and until the page has come to rest:
+            `cooled`, `said` count those in which it was cooling, or the words about a press that was not taken were there."""
+            page.evaluate("""() => {
+              const r = window.__recheck = { pressed: null, off: false, frames: 0, cooled: 0, said: 0, stop: false };
+              addEventListener('pointerdown', e => { r.pressed = e.timeStamp; }, { capture: true, once: true });
+              const look = () => {
+                const b = document.querySelector('[data-testid="recovery-confirm-submit"]');
+                if (r.stop || !b) return false;
+                if (b.disabled) { r.off = true; return false; }
+                if (!r.off) return false;
+                if (b.getAttribute('aria-disabled') === 'true') r.cooled += 1;
+                if (document.querySelector('[data-testid="recovery-not-meant"]')) r.said += 1;
+                return true;
+              };
+              const obs = new MutationObserver(look);
+              obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
+              const frame = () => {
+                if (look()) r.frames += 1;
+                if (r.stop) obs.disconnect(); else requestAnimationFrame(frame);
+              };
+              requestAnimationFrame(frame);
+            }""")
+            pub_state['after_press'] = True
+            page.get_by_role('button', name='重新核对').first.click()
+            page.wait_for_function('() => window.__recheck.frames >= 5', timeout=5000)
+            pub_state['after_press'] = False
+            still()
+            return page.evaluate('() => { window.__recheck.stop = true; return window.__recheck; }')
 
         # ACCCDSIG Q8 (丁): 无职位提示时与基底 b3ac3d04 真页面行为逐项比对（无防误按、取消焦点、提交状态行与请求序列）
         pub_state['mode'] = 'none_plain'
@@ -1861,31 +1897,24 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         q2_poll_changed = 0
         q2_poll_cooled = 0
         for _ in range(5):
-            page.get_by_role('button', name='重新核对').first.click()
-            expect(page.get_by_role('button', name='重新核对').first).to_be_enabled()
-            if pub_not_meant.count() > 0:
-                q2_poll_changed += 1
-            if confirm_btn.get_attribute('aria-disabled') == 'true':
-                q2_poll_cooled += 1
+            q2_same = recheck()
+            q2_poll_changed += q2_same['said'] > 0
+            q2_poll_cooled += q2_same['cooled'] > 0
         assert q2_poll_changed == 0 and q2_poll_cooled == 0, f'Q2 5x identical poll false trigger: changed={q2_poll_changed} cooled={q2_poll_cooled}'
         # Reordered files array in positionNotice (same content, reversed order) -> 0 "内容变了", 0 cooldown restarts!
         pub_state['files_rev'] = True
-        page.get_by_role('button', name='重新核对').first.click()
-        expect(page.get_by_role('button', name='重新核对').first).to_be_enabled()
-        still()
-        q2_reord_not_meant = pub_not_meant.count()
-        q2_reord_cooled = confirm_btn.get_attribute('aria-disabled') == 'true'
+        q2_reord = recheck()
+        q2_reord_not_meant = q2_reord['said']
+        q2_reord_cooled = q2_reord['cooled'] > 0
         assert q2_reord_not_meant == 0 and not q2_reord_cooled, (
             f'CDSIG3 Q2 reorder must cause 0 not-meant and 0 cooldown restarts: notMeant={q2_reord_not_meant} cooled={q2_reord_cooled}'
         )
         pub_state['files_rev'] = False
         # Leading/trailing whitespace in reason -> 0 "内容变了", 0 cooldown restarts!
         pub_state['pad_reason'] = True
-        page.get_by_role('button', name='重新核对').first.click()
-        expect(page.get_by_role('button', name='重新核对').first).to_be_enabled()
-        still()
-        q2_pad_not_meant = pub_not_meant.count()
-        q2_pad_cooled = confirm_btn.get_attribute('aria-disabled') == 'true'
+        q2_pad = recheck()
+        q2_pad_not_meant = q2_pad['said']
+        q2_pad_cooled = q2_pad['cooled'] > 0
         assert q2_pad_not_meant == 0 and not q2_pad_cooled, (
             f'CDSIG3 Q2 padded reason must cause 0 not-meant and 0 cooldown restarts: notMeant={q2_pad_not_meant} cooled={q2_pad_cooled}'
         )
@@ -1920,13 +1949,14 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
           window.__cdsigBranchObs = obs;
         }""")
         pub_state['branch_override'] = 'agentoffice/branch-B'
-        page.get_by_role('button', name='重新核对').first.click()
+        br_seen = recheck()
         expect(confirm_sec).to_contain_text('agentoffice/branch-B')
         br_cool = page.evaluate("() => { window.__cdsigBranchObs?.disconnect(); return window.__cdsigBranchCool; }")
         guard_br_b = confirm_btn.get_attribute('data-agrees-to')
         q1_br_not_meant = pub_not_meant.count()
         q1_br_cooled = bool(br_cool and br_cool['ariaDisabled'] == 'true')
         pub_state['branch_override'] = None
+        assert br_seen['cooled'] > 0 and br_seen['said'] > 0, f'CDSIG4 a changed branch must cool and say so by itself, long after the press on 重新核对: {br_seen}'
         assert guard_br_a != guard_br_b, f'CDSIG3 Q1 candidateBranch must change guardName: {guard_br_a} vs {guard_br_b}'
         assert q1_br_not_meant == 1 and q1_br_cooled, f'CDSIG3 Q1 candidateBranch must announce change & restart cooldown: notMeant={q1_br_not_meant} cool={br_cool}'
         print(f'ACCCDSIG Q1 BRANCH-ONLY: guardSame={guard_br_a == guard_br_b} notMeant={q1_br_not_meant} cooled={q1_br_cooled}', flush=True)
@@ -1956,7 +1986,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
           window.__cdsigV2Obs = obs;
         }""")
         pub_state['mode'] = 'v2'
-        page.get_by_role('button', name='重新核对').first.click()
+        recheck()
         expect(pub_pos).to_contain_text('只读')
         page.wait_for_function("() => window.__cdsigV2CoolingClick?.fired === true")
         v2_click = page.evaluate("() => { window.__cdsigV2Obs?.disconnect(); return window.__cdsigV2CoolingClick; }")
@@ -2079,7 +2109,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
           window.__cdsigBackV1Obs = obs;
         }""")
         pub_state['mode'] = 'v1'
-        page.get_by_role('button', name='重新核对').first.click()
+        recheck()
         expect(pub_pos).to_contain_text('docs/**')
         expect(confirm_sec).to_be_visible()
         expect(pub_not_meant).to_contain_text('要确认的内容变了')
