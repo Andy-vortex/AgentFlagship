@@ -552,7 +552,7 @@ pub async fn recollect(
 
 /// Removes a member worktree after its re-collected delivery has been committed to the database.
 pub async fn cleanup_recollected(state: &Shared, ctx: &Context) {
-    crate::worktree::Worktrees::new(&state.data_dir).cleanup(ctx).await;
+    crate::worktree::Worktrees::new(&state.data_dir).cleanup_collected(ctx).await;
 }
 
 async fn check(

@@ -350,7 +350,8 @@ async fn a_folder_under_another_name_is_not_said_to_be_deleted() {
     let (common, dir) = (place.ws.join(".git"), sub);
     let aside = dir.with_file_name("t1.af-probe-1234-0");
     fs::rename(&dir, &aside).unwrap();
-    let why = unregister(&common, &dir, &yes()).await.unwrap_err().into_words();
+    let list = place.trees.list_of_leftovers();
+    let why = unregister(&common, &dir, Word::User(&yes(), &list)).await.unwrap_err().into_words();
     assert!(why.contains("同名的文件夹还在，现在叫 t1.af-probe-1234-0"), "{why}");
     assert!(common.join("worktrees/t1/modules/vendor/lib/HEAD").exists());
 }
@@ -978,7 +979,7 @@ async fn a_whole_conversation_is_not_one_thing_to_delete() {
     fs::remove_file(&stray).unwrap();
     fs::create_dir(&stray).unwrap();
     let list = place.trees.list_of_leftovers();
-    let failed = delete_one(&place.item(&stray), &yes(), true, &list).await.unwrap_err();
+    let failed = delete_one(&place.item(&stray), Word::User(&yes(), &list), true).await.unwrap_err();
     assert!(matches!(&failed, Failed::Untouched(why, None) if why.contains("变成了整个对话的目录")) && stray.is_dir(), "{failed:?}");
     fs::remove_dir(&stray).unwrap();
     fs::write(&stray, "work\n").unwrap();

@@ -824,10 +824,14 @@ async fn occupied(list: &Quarantine, worktrees: Option<&Path>, target: &Target, 
 /// for what was in it ([`keep_candidate`]) is no reason: `close` looks again.
 pub async fn guard_candidate(execution_path: &Path, workspace_path: &Path) -> bool {
     let target = Target { path: execution_path.into(), workspace_path: workspace_path.into(), ..Target::default() };
-    let (list, action) = (Quarantine::global(), "移除候选工作树");
-    match kept_unsaved(&list, execution_path).await {
-        true => occupied(&list, None, &target, action).await,
-        false => guard(&list, None, &target, action).await,
+    guard_again(&Quarantine::global(), None, &target, "移除候选工作树").await
+}
+
+/// [`guard`] for who looks into the folder next: that it is on the list only for what was in it is no reason then.
+async fn guard_again(list: &Quarantine, worktrees: Option<&Path>, target: &Target, action: &str) -> bool {
+    match kept_unsaved(list, &target.path).await {
+        true => occupied(list, worktrees, target, action).await,
+        false => guard(list, worktrees, target, action).await,
     }
 }
 
@@ -838,15 +842,15 @@ async fn kept_unsaved(list: &Quarantine, path: &Path) -> bool {
 
 /// Takes a candidate that [`keep_candidate`] put on the list off it again: `close` has removed it after all.
 pub async fn candidate_removed(execution_path: &Path) {
-    let list = Quarantine::global();
-    if kept_unsaved(&list, execution_path).await
-        && let Err(error) = list.remove(execution_path).await
+    strike_unsaved(&Quarantine::global(), execution_path, "候选工作树").await;
+}
+
+async fn strike_unsaved(list: &Quarantine, path: &Path, what: &str) {
+    if kept_unsaved(list, path).await
+        && let Err(error) = list.remove(path).await
     {
-        logging::warn(
-            "WORKTREE",
-            "候选工作树已经收掉，隔离清单里的那一条没能划掉",
-            json!({ "path": text(execution_path), "error": error }),
-        );
+        let fields = json!({ "path": text(path), "error": error });
+        logging::warn("WORKTREE", &format!("{what}已经收掉，隔离清单里的那一条没能划掉"), fields);
     }
 }
 
@@ -854,11 +858,14 @@ pub async fn candidate_removed(execution_path: &Path) {
 /// that is on it for another reason, like a program in it, stays on it for that.
 pub async fn keep_candidate(execution_path: &Path, workspace_path: &Path, reason: &str) -> bool {
     let target = Target { path: execution_path.into(), workspace_path: workspace_path.into(), ..Target::default() };
-    let list = Quarantine::global();
-    if list.contains(execution_path).await && !kept_unsaved(&list, execution_path).await {
+    keep_unsaved(&Quarantine::global(), None, &target, reason).await
+}
+
+async fn keep_unsaved(list: &Quarantine, worktrees: Option<&Path>, target: &Target, reason: &str) -> bool {
+    if list.contains(&target.path).await && !kept_unsaved(list, &target.path).await {
         return true;
     }
-    add(&list, None, &target, Kind::Unsaved, reason, &[]).await
+    add(list, worktrees, target, Kind::Unsaved, reason, &[]).await
 }
 
 /// Quarantines a worker's folder (for the exit confirmation: `Unconfirmed`, `Shutdown`, or
@@ -912,6 +919,21 @@ impl Worktrees {
     /// See [`guard`].
     pub(crate) async fn guard(&self, target: &Target, action: &str) -> bool {
         guard(self.quarantine_list(), Some(self.base()), target, action).await
+    }
+
+    /// See [`guard_again`].
+    pub(crate) async fn guard_again(&self, target: &Target, action: &str) -> bool {
+        guard_again(self.quarantine_list(), Some(self.base()), target, action).await
+    }
+
+    /// As [`keep_candidate`], for the folder of a member.
+    pub(crate) async fn keep_unsaved(&self, target: &Target, reason: &str) -> bool {
+        keep_unsaved(self.quarantine_list(), Some(self.base()), target, reason).await
+    }
+
+    /// As [`candidate_removed`], for the folder of a member.
+    pub(crate) async fn strike_unsaved(&self, path: &Path) {
+        strike_unsaved(self.quarantine_list(), path, "成员的工作目录").await;
     }
 }
 

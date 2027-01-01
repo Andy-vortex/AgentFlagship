@@ -688,7 +688,7 @@ where
         .await
         .map_err(|e| e.to_string())?;
     if rt.ended() {
-        worktrees.cleanup(&ctx).await;
+        worktrees.cleanup_uncollected(&ctx).await;
         return Err("任务已取消，未启动执行器".into());
     }
     let dir = ctx.execution_path.to_string_lossy().into_owned();
@@ -752,7 +752,7 @@ where
                 calls.retain(|c| c["id"] != attempt_id.as_str());
             }
             drop(run);
-            worktrees.cleanup(&ctx).await;
+            worktrees.cleanup_uncollected(&ctx).await;
             return Err(format!("没能记下这一轮已经开始（{}），成员没有启动", e.told_of("保存")));
         }
         if let Some((_, ctl)) = state.orchestrator.registry().run(&run.run_id) {
@@ -928,7 +928,7 @@ where
             if going_on {
                 worktrees.cleanup_untouched(&ctx).await;
             } else {
-                worktrees.cleanup(&ctx).await;
+                worktrees.cleanup_uncollected(&ctx).await;
             }
         }
     }
@@ -973,9 +973,9 @@ where
             }
             run.evidence.get("targetKind").is_some_and(|kind| kind == crate::local::work::LOCAL_FOLDER)
         };
-        if let Preserved::KeptInPlace { why, left, .. } = &preserved {
+        if let Preserved::KeptInPlace { why, left, now, .. } = &preserved {
             rec["status"] = json!("FAILED");
-            rec["summary"] = json!(kept_refs::not_put_away(&ctx, why, pinned.as_ref(), *left, local));
+            rec["summary"] = json!(kept_refs::not_put_away(now, why, pinned.as_ref(), *left, local));
         } else {
             if pinned.is_some() {
                 let said = s(&rec, "summary");
@@ -1025,7 +1025,7 @@ where
         if state.orchestrator.shutting_down() || exit_confirm::is_shutdown_abandoned(state) {
             return Ok(None);
         }
-        worktrees.cleanup(&ctx).await;
+        worktrees.cleanup_collected(&ctx).await;
     } else {
         rec["status"] = json!("FAILED");
     }

@@ -79,12 +79,19 @@ pub struct Report {
     pub files: Option<usize>,
     /// Total bytes of those regular files; `None` when not all of it was seen or anything could not be read.
     pub bytes: Option<u64>,
+    /// What `lost` says of the files is only of such that git ignores, and there is no repository in the folder.
+    pub ignored: bool,
 }
 
 impl Report {
     /// Whether nothing would be lost, for sure.
     pub fn nothing(&self) -> bool {
         self.lost.is_empty() && self.unclear.is_empty()
+    }
+
+    /// Whether files that git ignores are all that would be lost, for sure.
+    pub fn only_ignored(&self) -> bool {
+        self.ignored && self.lost.len() == 1 && self.unclear.is_empty()
     }
 
     fn note(&mut self, told: Result<(), String>) {
@@ -628,13 +635,32 @@ async fn unmerged(at: &Place<'_>, mut from: Vec<String>, loose: &[&str], report:
     Ok(())
 }
 
+/// How the files that git ignores are named.
+#[derive(Debug, Clone, Copy)]
+enum Ignored {
+    Each,
+    /// By the folder that is ignored. Git's answer has an end (`GIT_OUTPUT_BYTES`), which the files of a build can pass.
+    Folders,
+}
+
+/// Whether there is a repository below the top of a folder: a `.git`, or what git keeps in one.
+fn has_repository(files: &Walked) -> bool {
+    let bare = |name: &str| name.strip_suffix("HEAD").is_some_and(|at| files.all.contains_key(&format!("{at}objects")));
+    files.all.keys().any(|name| name.ends_with("/.git") || bare(name))
+}
+
 /// What git says of the files in the work tree; what it names goes into `named`.
-async fn changed(dir: &Path, git_dir: &Path, named: &mut HashSet<String>, report: &mut Report) -> Result<(), String> {
-    let status = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--ignore-submodules=none"];
+async fn changed(dir: &Path, git_dir: &Path, how: Ignored, named: &mut HashSet<String>, report: &mut Report) -> Result<(), String> {
+    let ignored = match how {
+        Ignored::Each => "--ignored",
+        Ignored::Folders => "--ignored=matching",
+    };
+    let status = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", ignored, "--ignore-submodules=none"];
     let status = ask(dir, git_dir, &status).await?;
     let changed: Vec<&str> = status.split('\0').filter_map(|entry| entry.get(3..)).collect();
     if !changed.is_empty() {
         report.lost.push(format!("有改过但没提交，或者没有记录过的文件：{}", some(&changed)));
+        report.ignored = status.split('\0').filter(|entry| entry.len() > 3).all(|entry| entry.starts_with("!! "));
     }
     // Files git was told not to look at: `status` says nothing about them.
     let files = ask(dir, git_dir, &["ls-files", "-v", "-z"]).await?;
@@ -650,6 +676,15 @@ async fn changed(dir: &Path, git_dir: &Path, named: &mut HashSet<String>, report
 /// Everything in `item` that would be lost with it. Takes as long as there is to read; whoever stops waiting ends it, and
 /// what takes long is not on the threads that answer others.
 pub async fn look(item: &Item) -> Report {
+    look_as(item, Ignored::Each).await
+}
+
+/// [`look`] for who does not mind files that git ignores ([`Report::only_ignored`]), however many there are.
+pub(super) async fn look_past_ignored(item: &Item) -> Report {
+    look_as(item, Ignored::Folders).await
+}
+
+async fn look_as(item: &Item, how: Ignored) -> Report {
     let mut report = Report::default();
     let dir = item.path.as_path();
     match fs::symlink_metadata(literal(dir)) {
@@ -709,8 +744,9 @@ pub async fn look(item: &Item) -> Report {
                 recorded(&at, &records, &mut report).await;
                 seen.push(without_place(records));
                 let mut named = HashSet::new();
-                let told = changed(dir, &git_dir, &mut named, &mut report).await;
+                let told = changed(dir, &git_dir, how, &mut named, &mut report).await;
                 report.note(told);
+                report.ignored &= !has_repository(&files);
                 // That there is nothing git does not name only the disk can say.
                 match disk::beyond_head(dir, &git_dir, &files.all, named).await {
                     Ok((more, unsure)) => {

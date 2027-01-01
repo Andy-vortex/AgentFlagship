@@ -497,7 +497,7 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     };
     if let Some(reason) = meta.setup_failed.as_deref() {
         if let Some(ctx) = input.ctx {
-            worktrees.cleanup(ctx).await;
+            worktrees.cleanup_uncollected(ctx).await;
         }
         let mut r = base("FAILED", reason.to_string());
         r["testOutput"] = json!(tail);
@@ -505,7 +505,7 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     }
     if let Some(too_long) = meta.too_long {
         if let Some(ctx) = input.ctx {
-            worktrees.cleanup(ctx).await;
+            worktrees.cleanup_uncollected(ctx).await;
         }
         let mut r = base("FAILED", prompt_too_long_message(meta.prompt_chars));
         r["failureCode"] = json!(PROMPT_TOO_LONG);
@@ -527,7 +527,7 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
         && let Some(reason) = env_failure(code, input.log, duration)
     {
         if let Some(ctx) = input.ctx {
-            worktrees.cleanup(ctx).await;
+            worktrees.cleanup_uncollected(ctx).await;
         }
         let mut r = base("FAILED", format!("执行失败：{reason}（已快速熔断）"));
         r["testOutput"] = json!(tail);
@@ -549,7 +549,7 @@ pub async fn receipt_with(input: ReceiptInput<'_>, worktrees: &Worktrees, meta: 
     if fatal {
         match input.ctx {
             Some(ctx) if meta.going_on => worktrees.cleanup_untouched(ctx).await,
-            Some(ctx) => worktrees.cleanup(ctx).await,
+            Some(ctx) => worktrees.cleanup_uncollected(ctx).await,
             None => {}
         }
         let (summary, detail) = if input.aborted {

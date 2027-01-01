@@ -179,6 +179,8 @@ mod supervisor_fit_tests;
 mod take_back_tests;
 #[cfg(test)]
 mod unfinished_tests;
+#[cfg(test)]
+mod worker_clearing_tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
