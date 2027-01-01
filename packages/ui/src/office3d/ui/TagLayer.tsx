@@ -259,6 +259,7 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
     const tagById = new Map(shown.map(p => [p.id, p]));
     const chipObstacles: Rect[] = [];
     const shownNodes = new Set<string>();
+    const standing: { id: string; el: HTMLElement; mood: (typeof curBubbles.chips)[number]['mood']; tag: TagPlacement; size: { width: number; height: number }; tags: Rect[]; moves: boolean }[] = [];
 
     for (const c of curBubbles.chips) {
       const id = `c:${c.memberId}:${c.mood}`;
@@ -279,11 +280,15 @@ export const TagLayer = forwardRef<TagLayerHandle, TagLayerProps>(function TagLa
         continue;
       }
       // The raised tag lies over the others, and so does its chip.
-      const taken = tag === raisedTag ? [] : [...shown.filter(p => p.visible && p !== tag).map(tagRect), ...obstacles, ...chipObstacles];
-      const { left: chipLeft, top: chipTop } = chipPlace(tag, size, taken, view);
+      const tags = tag === raisedTag ? [] : shown.filter(p => p.visible && p !== tag).map(tagRect);
+      standing.push({ id, el, mood: c.mood, tag, size, tags, moves: chipPlace(tag, size, tags, [], view).moved });
+    }
+    // Who keeps the corner first: a chip that has to move makes way for those, never the other way round.
+    for (const { id, el, mood, tag, size, tags } of [...standing.filter(c => !c.moves), ...standing.filter(c => c.moves)]) {
+      const { left: chipLeft, top: chipTop } = chipPlace(tag, size, tags, [...obstacles, ...chipObstacles], view);
       el.style.transform = `translate3d(${chipLeft}px, ${chipTop}px, 0)`;
       el.style.zIndex = tag === raisedTag ? '5' : ''; // on the corner of the raised tag, which lies over the other chips
-      const sleeping = sleepingLabel(c.mood);
+      const sleeping = sleepingLabel(mood);
       if (sleeping) el.setAttribute('aria-label', sleeping);
       el.removeAttribute('data-hidden');
       shownNodes.add(id);
