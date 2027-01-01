@@ -408,6 +408,37 @@ async fn lkr1s_nb2_a_stop_does_not_keep_the_end_of_a_run_from_its_lock() {
     f.end().await;
 }
 
+/// 直接派工在等项目锁时被停止赶上，和登记之前被赶上一样交代：没人等回答的在对话里说一次，有人等的只回答；会话不再算在干活。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispatch_stopped_while_it_waits_for_the_folder_is_told_like_any_other() {
+    for (caller, told) in [(stopping::Caller::Background, 1), (stopping::Caller::Sync, 0)] {
+        let f = Fixture::new(&format!("stopjoin-{caller:?}")).await;
+        let id = project_id_of(&f.mirror);
+        let elsewhere = lock::project(&f.data, &id).unwrap().unwrap();
+        let sid = f.session.clone();
+        f.state.db.call(move |conn| crate::orchestrator::store::set_status(conn, &sid, "EXECUTING", None)).await.unwrap();
+        let asked = Asked::now(&f.state, &f.session);
+        let waiting = test_hooks::on_lock_wait(&id);
+        let (st, sid) = (f.state.clone(), f.session.clone());
+        let going = tokio::spawn(stopping::on_behalf(asked, async move {
+            let locked = Map::from_iter([("t1".to_string(), json!("codex"))]);
+            let opts = DispatchOptions { run_id: "run_waits".into(), locked, way: Some(Way::Mention), caller, ..Default::default() };
+            dispatch(&st, &sid, &[task()], "等项目锁", opts).await
+        }));
+        waiting.await.unwrap();
+        f.state.orchestrator.registry().stops.stop(&f.session);
+        assert_eq!(going.await.unwrap().unwrap_err(), stopping::NOT_STARTED, "{caller:?}");
+        drop(elsewhere);
+        let sid = f.session.clone();
+        let read = move |conn: &mut rusqlite::Connection| Ok((repo::list_messages(conn, &sid)?, repo::get_session(conn, &sid)?));
+        let (messages, session) = f.state.db.call(read).await.unwrap();
+        assert_eq!(messages.iter().filter(|m| m["content"] == stopping::NOT_STARTED).count(), told, "{caller:?}: {messages:?}");
+        assert_eq!(session.unwrap()["planStatus"], "IDLE", "{caller:?}");
+        assert!(f.run("run_waits").await.is_none() && f.state.orchestrator.registry().run("run_waits").is_none(), "{caller:?}");
+        f.end().await;
+    }
+}
+
 /// 非阻断 4：三个代码工具各自等读锁时，关程序马上打断，话属实。
 #[tokio::test(flavor = "multi_thread")]
 async fn lkr1s_nb4_each_code_tool_waiting_to_read_ends_with_the_program() {

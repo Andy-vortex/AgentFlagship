@@ -52,6 +52,10 @@ pub struct DispatchOptions {
     pub way: Option<Way>,
     /// The turn of whoever decided that this run starts (`take_back::alone`). Without one it is taken here.
     pub turn: Option<take_back::Turn>,
+    /// Who is waiting for the outcome if a stop overtakes this dispatch before registration.
+    pub caller: stopping::Caller,
+    /// The id of the message that tells of it then, for a run whose id is used again (`stopping::notice_of_approval`).
+    pub notice: Option<String>,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -145,7 +149,8 @@ impl From<&str> for DispatchError {
 
 /// `dispatchProposedTasks`: creates the run's threads and candidate, then schedules them.
 pub async fn dispatch(state: &Shared, session_id: &str, tasks: &[Value], goal: &str, opts: DispatchOptions) -> Result<(), String> {
-    dispatch_direct(state, session_id, tasks, goal, opts).await.map_err(DispatchError::into_message)
+    // In a `Box`, as in `mention.rs`: inside of its callers' futures this one overflows the stack of a thread (debug build).
+    Box::pin(dispatch_direct(state, session_id, tasks, goal, opts)).await.map_err(DispatchError::into_message)
 }
 
 /// Same as [`dispatch`], preserving a structured [`crate::error::ApiError`] when an unapproved
@@ -196,9 +201,12 @@ pub async fn dispatch_direct(
         (Some(_), None) if opts.recovery.is_none() && !snapshot.is_null() => {
             return Err("批准之后没有继续占住这个文件夹，没有派工。请重新规划。".into());
         }
-        (Some(_), None) if opts.recovery.is_none() && snapshot.is_null() => match work::hold_or_keep(state, &workspace_key).await? {
-            Some((hold, skip)) => (Some(hold), skip),
-            None => (None, None),
+        (Some(_), None) if opts.recovery.is_none() && snapshot.is_null() => match work::hold_or_keep(state, &workspace_key).await {
+            Ok(Some((hold, skip))) => (Some(hold), skip),
+            Ok(None) => (None, None),
+            // A stop ended the wait for the folder: it came before this start just as one before the registration does.
+            Err(why) if why == stopping::NOT_STARTED => return Err(Box::pin(overtaken(state, session_id, &mut opts)).await),
+            Err(why) => return Err(why.into()),
         },
         (Some(_), None) => (work::hold(state, &workspace_key).await?, None),
     };
@@ -316,11 +324,13 @@ pub async fn dispatch_direct(
         unstarted: vec![],
     };
     let run_ref: RunRef = Arc::new(Mutex::new(run));
+    #[cfg(test)]
+    super::mention::test_hook::fire(state, &format!("dispatch_registers:{session_id}")).await;
     let Some(ctl) = registry.insert(run_ref.clone(), |order| RunCtl::new(&opts.run_id, session_id, abort_tx, order).marked(mark)) else {
         if registry.run(&opts.run_id).is_some() {
             return if opts.recovery.is_some() { Err(WRAPS_UP.into()) } else { Ok(()) };
         }
-        return Err(DispatchError::Other(not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await));
+        return Err(Box::pin(overtaken(state, session_id, &mut opts)).await);
     };
     #[cfg(test)]
     work::test_hooks::reach_dispatch(&opts.run_id, work::test_hooks::DispatchAt::Registered).await;
@@ -430,6 +440,8 @@ pub async fn dispatch_direct(
             persist_logged(state, &run, "PREPARING").await;
         }
     }
+    #[cfg(test)]
+    super::mention::test_hook::fire(state, &format!("dispatch_recorded:{session_id}")).await;
     let agents = state.agents(Some(supervisor.clone())).await.unwrap_or_default();
     let rows = opts.recovery.as_ref().map(|(_, rows)| rows.clone()).unwrap_or_default();
     for task in &sorted {
@@ -654,6 +666,16 @@ fn refused(e: &GitError) -> String {
         GitError::NoStart(why) => format!("未启动：{why}"),
         e => not_isolated(&e.to_string()),
     }
+}
+
+/// A stop came before this start was registered. Whoever waits for the answer shows it; when nobody does, the
+/// conversation is told. Called in a `Box`: a dispatch is a large future already, and this is its rare end.
+async fn overtaken(state: &Shared, session_id: &str, opts: &mut DispatchOptions) -> DispatchError {
+    if opts.caller == stopping::Caller::Background {
+        stopping::tell_run_not_started(state, session_id, &opts.run_id, opts.notice.take()).await;
+        return stopping::NOT_STARTED.into();
+    }
+    not_started(state, session_id, &opts.run_id, opts.recovery.is_some()).await.into()
 }
 
 /// The session was stopped after this run was asked for and before it was registered: its record says

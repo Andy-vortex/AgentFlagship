@@ -12,7 +12,8 @@ use super::git_silence_tests::{commit, on_git};
 use super::local_run_tests::{Fixture, git, task};
 use super::managed::{Run, RunCtl};
 use super::take_back::{self, CARD_BEFORE, NOT_BEGUN};
-use super::{control, late, recovery, runs};
+use super::wrap_up::{At, Pause};
+use super::{approve, control, late, recovery, runs, stopping};
 use crate::process::Spec;
 use crate::process::pretend::{End, Pretend, in_dir, pretend};
 use crate::repo;
@@ -612,4 +613,75 @@ async fn an_approval_does_not_take_the_id_of_a_run_that_is_there() {
         assert_eq!(git(&dir, &["branch", "--list", "agentoffice/*"]).await, "");
     }
     f.end().await;
+}
+
+/// A confirmation nobody waits for that a stop overtakes, before anything of it is recorded or right after. `mark`: what
+/// the record says of the user's approval by then, when that is another thing than was recorded. What the card says.
+async fn overtaken(f: &Fixture, recorded: bool, mark: Option<Value>) -> Value {
+    f.card("plan_a", json!({})).await;
+    let mut request = json!({"planId": "plan_a", "revisionCount": 0});
+    request["shown"] = super::shown::plan_card(&f.state, &f.session, "plan_a", None, &request).await.unwrap()["digest"].clone();
+    let asked = stopping::Asked::now(&f.state, &f.session);
+    let confirmed = stopping::on_behalf(asked, approve::approve_as(&f.state, &f.session, &request, stopping::Caller::Background));
+    let refused = if recorded {
+        let pause = Arc::new(Pause { at: At::Approved, reached: Default::default(), go: Default::default() });
+        *f.state.orchestrator.registry().verdicts.pause.lock().unwrap() = Some(pause.clone());
+        let stop = async {
+            let reached = tokio::time::timeout(std::time::Duration::from_secs(15), pause.reached.notified());
+            reached.await.expect("must reach At::Approved");
+            *f.state.orchestrator.registry().verdicts.pause.lock().unwrap() = None;
+            if let Some(mark) = mark {
+                let mut run = f.run(RUN).await.unwrap();
+                run["userApproved"] = mark;
+                f.state.db.call(move |conn| runs::save_run(conn, RUN, &run)).await.unwrap();
+            }
+            control::stop_session(&f.state, &f.session).await.unwrap();
+            pause.go.notify_one();
+        };
+        tokio::join!(confirmed, stop).0
+    } else {
+        control::stop_session(&f.state, &f.session).await.unwrap();
+        confirmed.await
+    };
+    assert_eq!(refused.unwrap_err().message, stopping::NOT_STARTED);
+    assert_eq!(f.run(RUN).await.is_some(), recorded);
+    let plan = f.plan("plan_a").await;
+    assert_eq!(plan["status"], "PENDING");
+    plan[NOT_BEGUN].clone()
+}
+
+/// The marks a record can have of the user's approval; `None` as the approval itself left it.
+fn marks() -> [(bool, Option<Value>); 4] {
+    [(false, None), (true, None), (true, Some(json!(true))), (true, Some(Value::Null))]
+}
+
+/// A card that a stop gave back says where a Git project was, whatever the record says of the user's approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_start_on_a_git_project_tells_its_place() {
+    let mut told = vec![];
+    for (recorded, mark) in marks() {
+        let (f, dir) = on_git("take-back-stop-git").await;
+        let said = overtaken(&f, recorded, mark.clone()).await;
+        let now = git(&dir, &["rev-parse", "HEAD"]).await;
+        if said != json!({"why": stopping::NOT_STARTED, "branch": "main", "commit": now}) {
+            told.push(format!("recorded: {recorded}, mark: {mark:?}: {said}"));
+        }
+        f.end().await;
+    }
+    assert!(told.is_empty(), "{told:#?}");
+}
+
+/// Nor does the card of a local folder ever name a place: that would be the program's own copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_start_on_a_local_folder_tells_no_place() {
+    let mut told = vec![];
+    for (recorded, mark) in marks() {
+        let f = Fixture::new("take-back-stop-local").await;
+        let said = overtaken(&f, recorded, mark.clone()).await;
+        if said != json!({"why": stopping::NOT_STARTED}) {
+            told.push(format!("recorded: {recorded}, mark: {mark:?}: {said}"));
+        }
+        f.end().await;
+    }
+    assert!(told.is_empty(), "{told:#?}");
 }

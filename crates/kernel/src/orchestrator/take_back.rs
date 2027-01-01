@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use rusqlite::Connection;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::OwnedMutexGuard;
 
 use super::managed::{approval_workspace, emit};
@@ -165,6 +165,55 @@ pub fn make_room(conn: &Connection, run_id: &str, never: &Value) -> ApiResult<()
     Ok(())
 }
 
+/// What a card says of an approval that came to nothing, with where the project was then: `facts` of the approval, or
+/// the record they are in. Nothing of a place for a local folder: that would be the program's own copy.
+fn why_not(why: &str, facts: &Value) -> Value {
+    let mut told = json!({"why": why});
+    let local = facts["targetKind"] == work::LOCAL_FOLDER;
+    if let (false, Some(branch), Some(commit)) = (local, facts["originalBranch"].as_str(), facts["originalSha"].as_str()) {
+        told["branch"] = json!(branch.strip_prefix("refs/heads/").unwrap_or(branch));
+        told["commit"] = json!(commit);
+    }
+    told
+}
+
+/// What [`mark_card`] needs for a `card` whose confirmation came to nothing before it was recorded.
+pub fn to_mark(card: &Value, why: &str, approval: &Map<String, Value>) -> Value {
+    let plan = &card["planPayload"];
+    json!({
+        "id": card["id"], "planId": plan["planId"], "revisionCount": plan["revisionCount"], "before": plan[NOT_BEGUN],
+        NOT_BEGUN: why_not(why, &json!(approval)),
+    })
+}
+
+/// Writes on a card that still waits why its confirmation came to nothing, as [`put_back`] does. `None`, and nothing
+/// changed, when the card was dealt with since. The caller's transaction.
+pub fn mark_card(conn: &Connection, mark: &Value) -> ApiResult<Option<Value>> {
+    let id = text(mark, "id");
+    let Some(current) = repo::get_message(conn, id)? else { return Ok(None) };
+    let mut plan = current["planPayload"].clone();
+    let same = plan["planId"] == mark["planId"] && plan["revisionCount"] == mark["revisionCount"] && plan[NOT_BEGUN] == mark["before"];
+    if plan["status"] != "PENDING" || !same {
+        return Ok(None);
+    }
+    plan[NOT_BEGUN] = mark[NOT_BEGUN].clone();
+    store::update_message(conn, id, MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() })
+}
+
+/// [`put_back`] for a run that ended where it was approved: its card says at once where the project is.
+pub fn put_back_at(conn: &Connection, run: &Value, why: &str) -> ApiResult<Option<Value>> {
+    let Some(card) = put_back(conn, text(run, "runId"), why)? else { return Ok(None) };
+    let mut plan = card["planPayload"].clone();
+    plan[NOT_BEGUN] = why_not(why, run);
+    store::update_message(conn, text(&card, "id"), MessagePatch { plan_payload: Some(plan), ..MessagePatch::default() })
+}
+
+/// The supervisor of a card that was put back waits for the user again.
+pub fn waits_again(state: &Shared, supervisor: &str) {
+    let waiting = Overlay { status: "AWAITING_PLAN_APPROVAL", progress: 25, title: Some("等待方案确认".into()) };
+    state.orchestrator.set_overlay(supervisor, Some(waiting));
+}
+
 /// [`put_back`] for the approval that has just come to nothing, told to everybody; what to tell the user of it.
 pub async fn take_back(state: &Shared, turn: &Turn, workspace: &str, why: &str) -> String {
     let run_id = turn.run_id.as_str();
@@ -202,8 +251,7 @@ pub async fn take_back(state: &Shared, turn: &Turn, workspace: &str, why: &str) 
     }
     emit(state, "MESSAGE_UPDATED", "message", card);
     emit(state, "SESSION_UPDATED", "session", session);
-    let waiting = Overlay { status: "AWAITING_PLAN_APPROVAL", progress: 25, title: Some("等待方案确认".into()) };
-    state.orchestrator.set_overlay(&supervisor, Some(waiting));
+    waits_again(state, &supervisor);
     agents_updated(state, &supervisor).await;
     told
 }
