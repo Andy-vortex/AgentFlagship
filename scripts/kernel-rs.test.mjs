@@ -12,13 +12,16 @@ import {
   MAX_FILE_TIMEOUT_SECONDS,
   MIN_FILE_TIMEOUT_SECONDS,
   PLATFORM_RULES,
+  TIMEOUT_DIAGNOSTIC_LINES,
   fileTimeoutSeconds,
+  formatTimeoutDiagnostics,
   listSuiteFiles,
   parseShard,
   resolveFileTimeoutMs,
   runCommandWithTimeout,
   shardFiles,
   shardParts,
+  snapshotConformanceDirs,
   sudoProblem,
 } from './kernel-rs.mjs';
 
@@ -282,4 +285,76 @@ test('a per-file timeout applies to that file only; --timeout-ms to every file; 
   assert.equal(resolveFileTimeoutMs('01-hang.test.ts', { perFile, all: 9000 }), 1500);
   assert.equal(resolveFileTimeoutMs('02-pass.test.ts', { perFile, all: 9000 }), 9000);
   assert.equal(resolveFileTimeoutMs('02-pass.test.ts'), fileTimeoutSeconds('02-pass.test.ts') * 1000);
+});
+
+test('timeout diagnostics print bounded tails of kernel.log and stub-calls.log, and report when missing', t => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'af-kernel-rs-diag-'));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  const preExisting = path.join(tmpDir, 'af-conformance-old');
+  mkdirSync(path.join(preExisting, 'home', '.agenthub', 'logs'), { recursive: true });
+  writeFileSync(path.join(preExisting, 'stub-calls.log'), '{"name":"old-ignored"}\n');
+  const before = snapshotConformanceDirs(tmpDir);
+
+  // Nothing new created: reports not found.
+  const missing = formatTimeoutDiagnostics({ tmpDir, before });
+  assert.match(missing, /no new af-conformance-\* directory found/);
+  assert.match(missing, /kernel\.log and stub-calls\.log not found/);
+
+  // New folder with both logs exceeding TIMEOUT_DIAGNOSTIC_LINES: only the last 60 lines appear.
+  const runDir = path.join(tmpDir, 'af-conformance-new1');
+  mkdirSync(path.join(runDir, 'home', '.agenthub', 'logs'), { recursive: true });
+  const total = TIMEOUT_DIAGNOSTIC_LINES + 25;
+  writeFileSync(
+    path.join(runDir, 'home', '.agenthub', 'logs', 'kernel.log'),
+    Array.from({ length: total }, (_, i) => `kline-${i + 1}`).join('\n') + '\n',
+  );
+  writeFileSync(
+    path.join(runDir, 'stub-calls.log'),
+    Array.from({ length: total }, (_, i) => JSON.stringify({ event: 'worker', name: 'aider', seq: i + 1 })).join('\n') + '\n',
+  );
+  const printed = formatTimeoutDiagnostics({ tmpDir, before });
+  assert.doesNotMatch(printed, /old-ignored/);
+  assert.match(printed, new RegExp(`kernel\\.log \\(last ${TIMEOUT_DIAGNOSTIC_LINES} of ${total} lines`));
+  assert.match(printed, new RegExp(`stub-calls\\.log \\(last ${TIMEOUT_DIAGNOSTIC_LINES} of ${total} lines`));
+  assert.doesNotMatch(printed, /\bkline-1\b/);
+  assert.match(printed, new RegExp(`\\bkline-${total}\\b`));
+  assert.doesNotMatch(printed, /"seq":1\b/);
+  assert.match(printed, new RegExp(`"seq":${total}\\b`));
+
+  // End-to-end: a timed-out test file that leaves kernel.log and stub-calls.log in its temp dir prints both tails.
+  const suiteDir = mkdtempSync(path.join(os.tmpdir(), 'af-kernel-rs-e2e-diag-'));
+  const childTmp = mkdtempSync(path.join(os.tmpdir(), 'af-kernel-rs-e2e-tmp-'));
+  t.after(() => rmSync(suiteDir, { recursive: true, force: true }));
+  t.after(() => rmSync(childTmp, { recursive: true, force: true }));
+  writeFileSync(path.join(suiteDir, 'package.json'), JSON.stringify({ type: 'module' }));
+  mkdirSync(path.join(suiteDir, 'test'), { recursive: true });
+  writeFileSync(
+    path.join(suiteDir, 'test', '01-hang-with-logs.test.ts'),
+    [
+      "import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';",
+      "import os from 'node:os';",
+      "import path from 'node:path';",
+      "import test from 'node:test';",
+      "test('writes logs then hangs', async () => {",
+      "  const root = mkdtempSync(path.join(os.tmpdir(), 'af-conformance-'));",
+      "  mkdirSync(path.join(root, 'home', '.agenthub', 'logs'), { recursive: true });",
+      "  writeFileSync(path.join(root, 'home', '.agenthub', 'logs', 'kernel.log'), 'DISPATCH line-from-kernel\\n');",
+      "  writeFileSync(path.join(root, 'stub-calls.log'), JSON.stringify({ event: 'worker', name: 'aider', task: 'again' }) + '\\n');",
+      '  await new Promise(() => { setInterval(() => {}, 60_000); });',
+      '});',
+      '',
+    ].join('\n'),
+  );
+  const script = path.join(root, 'scripts', 'kernel-rs.mjs');
+  const childEnv = { ...process.env, TEMP: childTmp, TMP: childTmp, TMPDIR: childTmp };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const res = spawnSync(
+    process.execPath,
+    [script, '--skip-build', '--bin', process.execPath, '--suite-dir', suiteDir, '--file-timeout-ms', '01-hang-with-logs.test.ts=1500'],
+    { encoding: 'utf8', env: childEnv, timeout: 30_000, windowsHide: true },
+  );
+  assert.equal(res.status, 1, `expected exit 1, got ${res.status}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /^TIMEOUT\s+01-hang-with-logs\.test\.ts: timed out after/m);
+  assert.match(res.stdout, /DISPATCH line-from-kernel/);
+  assert.match(res.stdout, /"name":"aider"/);
 });

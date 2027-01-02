@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { startFakeProvider } from '../src/fake-provider.js';
-import { approveAsShown, kernelLogTail, policyFor, requestPlan, startFlowKernel, task, until, WORKER, type FlowKernel, type PlanTask, type Script } from '../src/flow.js';
+import { approveAsShown, flowDiagnostics, kernelLogTail, onlyMembers, policyFor, requestPlan, startFlowKernel, task, until, waitForDelivery, WORKER, WORKING_REASONS, type FlowKernel, type PlanTask, type Script } from '../src/flow.js';
 import { type EventSocket } from '../src/kernel.js';
 
 // Usage, call records and dispatch transcripts (stage 1 gaps B12, P13, N2): the quota each agent
@@ -24,20 +24,38 @@ async function efficiency(kernel: FlowKernel, sessionId: string): Promise<any> {
   return (await kernel.api<any>('GET /api/telemetry/token-efficiency', { query: { sessionId } })).body;
 }
 
+const TERMINAL_FAILURE = new Set(['FAILED', 'CANCELLED', 'STOPPED']);
+
+function failOnTerminalThread(
+  thread: { title?: string; status?: string; agentId?: string; attempt?: number; latestLine?: string; receipt?: { summary?: string } },
+  label: string,
+  kernel: FlowKernel,
+): void {
+  if (!thread.status || !TERMINAL_FAILURE.has(thread.status)) return;
+  const reason = thread.latestLine || thread.receipt?.summary || '(no reason)';
+  throw new Error(
+    `${label} ended with ${thread.status}: agentId=${thread.agentId ?? 'unknown'}, attempt=${thread.attempt ?? 'unknown'}, reason=${reason}`
+      + flowDiagnostics(kernel),
+  );
+}
+
 describe('usage: quota, telemetry and dispatch transcripts of a supervised run', () => {
   let kernel: FlowKernel;
   let events: EventSocket<any>;
   let sessionId: string;
   const cleanups: Array<() => unknown> = [];
   before(async () => {
-    kernel = await startFlowKernel({ after: (fn: () => unknown) => { cleanups.push(fn); } });
+    kernel = await startFlowKernel(
+      { after: (fn: () => unknown) => { cleanups.push(fn); } },
+      { prepare: ({ bin }) => onlyMembers(bin, [WORKER]) },
+    );
     events = await kernel.ws<any>();
     sessionId = (await kernel.api<any>('GET /api/bootstrap')).body.activeSession.session.id;
     assert.equal((await kernel.api<any>('PUT /api/routing-policy', { body: policyFor(kernel.workspace) })).status, 200);
   });
   after(async () => { for (const fn of cleanups.reverse()) await fn(); });
 
-  /** Plans the tasks, approves the card and waits until every task's thread is DONE. */
+  /** Plans the tasks, approves the card, waits until every task's thread is DONE and the run itself leaves working phases. */
   async function run(tasks: PlanTask[], workers: Script['workers']): Promise<void> {
     kernel.setScript({ plan: { tasks }, workers, review: { verdict: 'PASS' } });
     const card = await requestPlan(kernel, events, sessionId);
@@ -47,10 +65,15 @@ describe('usage: quota, telemetry and dispatch transcripts of a supervised run',
     for (const t of tasks) {
       await until(async () => {
         const detail = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: sessionId } });
-        const thread = detail.body.session.threads.find((x: { title: string; status: string }) => x.title === t.title && x.status === 'DONE');
-        return thread;
-      }, 'thread of ' + t.id + ' done' + kernelLogTail(kernel), 120_000);
+        const thread = detail.body.session.threads.find((x: { title: string; status: string }) => x.title === t.title);
+        if (!thread) return undefined;
+        if (thread.status === 'DONE') return thread;
+        failOnTerminalThread(thread, `task ${t.id} (${t.title})`, kernel);
+        return undefined;
+      }, 'thread of ' + t.id + ' done' + kernelLogTail(kernel), 60_000);
     }
+    // Wait for the run to leave ACTIVE/RETURNED so worker cleanup and drop(slot) have completed before the next plan is approved.
+    await waitForDelivery(kernel, sessionId, 'run_' + planId, d => !WORKING_REASONS.includes(d.reason), 60_000);
   }
 
   it('a codex worker\'s printed model and token total reach its quota, the quota file, telemetry and the dispatch log', { timeout: 180_000 }, async () => {
@@ -212,8 +235,12 @@ describe('usage: unit prices of API planning calls (AF_UNIT_PRICES)', () => {
     await approve(card);
     const pending = await until(async () => {
       const commands = await kernel.api<any>('GET /api/workspace-commands', { query: { workspacePath: kernel.workspace } });
-      return (commands.body.requests ?? []).find((r: { status: string }) => r.status === 'pending');
-    }, 'the workspace-command request' + kernelLogTail(kernel), 120_000);
+      const req = (commands.body.requests ?? []).find((r: { status: string }) => r.status === 'pending');
+      if (req) return req;
+      const detail = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: priced } });
+      for (const th of detail.body.session.threads) failOnTerminalThread(th, `priced thread (${th.title})`, kernel);
+      return undefined;
+    }, 'the workspace-command request' + kernelLogTail(kernel), 60_000);
     const decided = await kernel.api<any>('POST /api/workspace-commands/{id}/decision', {
       params: { id: pending.id }, body: { decision: 'approve', contentHash: pending.contentHash } });
     assert.equal(decided.status, 200, JSON.stringify(decided.body));
@@ -224,8 +251,12 @@ describe('usage: unit prices of API planning calls (AF_UNIT_PRICES)', () => {
       const view = await kernel.api<any>('GET /api/sessions/{id}/recoveries', { params: { id: priced }, headers: { 'X-Delivery-View': '1' } });
       const delivery = (view.body.deliveries as Array<{ runId: string; usage?: { rows: Array<Record<string, any>> } }>)
         .find(d => d.runId === 'run_' + second.message.planPayload.planId);
-      return delivery?.usage?.rows.find(r => r.role === 'review' && r.status !== 'pending');
-    }, 'the metered review call' + kernelLogTail(kernel), 150_000);
+      const hit = delivery?.usage?.rows.find(r => r.role === 'review' && r.status !== 'pending');
+      if (hit) return hit;
+      const detail = await kernel.api<any>('GET /api/sessions/{id}', { params: { id: priced } });
+      for (const th of detail.body.session.threads) failOnTerminalThread(th, `priced2 thread (${th.title})`, kernel);
+      return undefined;
+    }, 'the metered review call' + kernelLogTail(kernel), 60_000);
     assert.deepEqual([review.channel, review.source, review.status, review.input, review.output], ['api', 'api', 'completed', 17, 5], JSON.stringify(review));
     assert.deepEqual(review.rate, prices.prov_g4priced['stub-model']);
     const project = await until(async () => {
@@ -327,8 +358,12 @@ describe('usage: an API worker\'s call', () => {
     const sessionId = session.body.session.session.id as string;
     const sent = await kernel.api<any>('POST /api/sessions/{id}/messages', { params: { id: sessionId }, body: { content: '@meterworker 请阅读项目结构并给出一句结论，不要修改任何文件。' } });
     assert.equal(sent.status, 201, JSON.stringify(sent.body));
-    const done = await events.waitFor('THREAD_UPDATED', e => e.thread.sessionId === sessionId && e.thread.agentId === agentId && e.thread.status === 'DONE', 90_000)
-      .catch(error => { throw new Error(String(error) + kernelLogTail(kernel)); });
+    const done = await events.waitFor(
+      'THREAD_UPDATED',
+      e => e.thread.sessionId === sessionId && e.thread.agentId === agentId && (e.thread.status === 'DONE' || TERMINAL_FAILURE.has(e.thread.status)),
+      60_000,
+    ).catch(error => { throw new Error(String(error) + kernelLogTail(kernel)); });
+    failOnTerminalThread(done.thread, `api worker thread (${done.thread.title})`, kernel);
 
     const quota = (await agents(kernel)).find(a => a.id === agentId)?.quota;
     assert.deepEqual([quota?.promptTokens, quota?.usedTokens, quota?.modelId], [17, 22, 'stub-model'], JSON.stringify(quota));

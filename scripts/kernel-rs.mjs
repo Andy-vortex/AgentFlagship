@@ -8,7 +8,8 @@
 // they hold every file exactly once; a file missing from FILE_SECONDS still runs, with
 // DEFAULT_FILE_SECONDS as its weight. Within a part the rules above are unchanged.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -281,6 +282,68 @@ export function shardParts(files, count, weights = FILE_SECONDS, fallback = DEFA
   return totals.map((seconds, p) => ({ files: files.filter(f => partOf.get(f) === p), seconds }));
 }
 
+export const TIMEOUT_DIAGNOSTIC_LINES = 60;
+const TIMEOUT_DIAGNOSTIC_DIRS = 5;
+
+/** Lists existing `af-conformance-*` folders in `tmpDir` so a timed-out run can spot the ones it left behind. */
+export function snapshotConformanceDirs(tmpDir = os.tmpdir()) {
+  try {
+    return new Set(readdirSync(tmpDir).filter(name => name.startsWith('af-conformance-')));
+  } catch {
+    return new Set();
+  }
+}
+
+function formatLogTail(filePath, label, maxLines) {
+  if (!existsSync(filePath)) return `${label}: not found (${filePath})`;
+  try {
+    const raw = readFileSync(filePath, 'utf8');
+    const all = raw.replace(/\r\n/g, '\n').split('\n');
+    if (all.length && all[all.length - 1] === '') all.pop();
+    if (all.length === 0) return `${label}: empty (${filePath})`;
+    const tail = all.slice(-maxLines);
+    return `${label} (last ${tail.length} of ${all.length} lines, ${filePath}):\n${tail.join('\n')}`;
+  } catch (err) {
+    return `${label}: failed to read (${filePath}): ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+/**
+ * Formats the trailing lines of `kernel.log` and `stub-calls.log` from `af-conformance-*` folders
+ * created during a timed-out conformance run.
+ */
+export function formatTimeoutDiagnostics({ tmpDir = os.tmpdir(), before = new Set(), maxLines = TIMEOUT_DIAGNOSTIC_LINES } = {}) {
+  let entries;
+  try {
+    entries = readdirSync(tmpDir).filter(name => name.startsWith('af-conformance-') && !before.has(name));
+  } catch (err) {
+    return `[timeout diagnostics] failed to inspect ${tmpDir}: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  const dirs = [];
+  for (const name of entries) {
+    const full = path.join(tmpDir, name);
+    try {
+      const st = statSync(full);
+      if (st.isDirectory()) dirs.push({ full, mtimeMs: st.mtimeMs });
+    } catch { /* disappeared meanwhile */ }
+  }
+  if (dirs.length === 0) {
+    return `[timeout diagnostics] no new af-conformance-* directory found in ${tmpDir} (kernel.log and stub-calls.log not found)`;
+  }
+  dirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const sections = [];
+  for (const { full } of dirs.slice(0, TIMEOUT_DIAGNOSTIC_DIRS)) {
+    const kernelLog = path.join(full, 'home', '.agenthub', 'logs', 'kernel.log');
+    const stubLog = path.join(full, 'stub-calls.log');
+    sections.push(
+      `[timeout diagnostics] ${full}\n`
+      + `${formatLogTail(kernelLog, 'kernel.log', maxLines)}\n`
+      + `${formatLogTail(stubLog, 'stub-calls.log', maxLines)}`,
+    );
+  }
+  return sections.join('\n');
+}
+
 /** The files of part `index` (1-based) of `count`, in the order of `files`. */
 export function shardFiles(files, index, count, weights, fallback) {
   return shardParts(files, count, weights, fallback)[index - 1].files;
@@ -368,11 +431,13 @@ async function main() {
     const env = { ...process.env, AO_KERNEL_FEATURES: DEFAULT_FEATURES.join(','), AO_KERNEL_CMD: JSON.stringify([bin]) };
     const timeoutMs = resolveFileTimeoutMs(file, { perFile: perFileTimeoutMs, all: timeoutOverrideMs });
     const timeoutSeconds = Math.ceil(timeoutMs / 1000);
+    const beforeDirs = snapshotConformanceDirs();
     const result = await runCommandWithTimeout(
       process.execPath,
       [tsxCli, '--test', '--test-concurrency=2', path.join('test', file)],
       { cwd: suiteDir, env, timeoutMs, maxBuffer: 64 * 1024 * 1024 },
     );
+    const diagnostics = result.timedOut ? formatTimeoutDiagnostics({ before: beforeDirs }) : '';
     const output = result.output ?? '';
     const tests = count(output, 'tests') ?? 0;
     const pass = count(output, 'pass') ?? 0;
@@ -383,7 +448,7 @@ async function main() {
     const full = !result.timedOut && (platformMismatch
       ? result.status === 0 && fail === 0 && pass === 0 && skipped === tests
       : result.status === 0 && fail === 0 && skipped <= allowedSkipped && pass > 0 && pass + skipped === tests);
-    return { full, timedOut: result.timedOut, timeoutSeconds, platformMismatch, tests, pass, fail, skipped, status: result.status, output };
+    return { full, timedOut: result.timedOut, timeoutSeconds, platformMismatch, tests, pass, fail, skipped, status: result.status, output, diagnostics };
   }
 
   let problems = 0;
@@ -398,6 +463,7 @@ async function main() {
         console.log(`TIMEOUT   ${file}${tag}: timed out after ${r.timeoutSeconds}s (${counts})`);
         const tail = r.output.split('\n').filter(Boolean).slice(-40);
         if (tail.length) console.log(tail.join('\n'));
+        if (r.diagnostics) console.log(r.diagnostics);
       } else if (!r.full) {
         problems++;
         console.log(`FAIL      ${file}${tag}: expected to pass (${counts})`);
