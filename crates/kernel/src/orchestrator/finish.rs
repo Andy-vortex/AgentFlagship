@@ -647,7 +647,9 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
         let rid = run.run_id.clone();
         // Not known: the only copy of a result that was paid for stays.
         let stored = state.db.call(move |conn| super::runs::get_run(conn, &rid)).await;
-        stored.map_or(true, |stored| stored.is_some_and(|stored| super::recovery::blocked_after_review(&stored)))
+        stored.map_or(true, |stored| {
+            stored.is_some_and(|stored| super::recovery::blocked_after_review(&stored) || super::recovery::reviewed_by_another(&stored))
+        })
     };
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)

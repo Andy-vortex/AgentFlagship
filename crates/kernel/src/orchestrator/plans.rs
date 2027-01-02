@@ -18,6 +18,7 @@ use super::complexity::{Assessment, Level};
 use super::graph::{self, GraphOptions};
 use super::intent::{is_exact_plan_approval, is_revision_note};
 use super::lineup::{Crew, Positions};
+use super::planned_by;
 use super::planner::{self, DraftError, PlanInput, Stream, find_agent, total_limit_draft};
 use super::store::{self, MessagePatch};
 use super::{ACTIVE_THREAD_STATUSES, Overlay, SUPERVISOR_STREAM_THREAD_ID, plan_gate, routing, scheduled_turn};
@@ -493,6 +494,9 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
         // Asked before this waited, for the folder and for the database. Whoever wants to be asked by now is, with the
         // card they would have got then. It does not count the other way: a card stays one.
         let approval = approval.as_ref().filter(|_| session["requirePlanApproval"] == false);
+        // Nor does a run begin for somebody who leads no more: whoever leads now would review the plan of another.
+        let another = planned_by::another(&st, tx, &session, &sup);
+        let approval = approval.filter(|_| another.is_none());
         let (begins, held) = match approval.map(|approval| first_record(&st, tx, &session, &sup, &plan, approval, level)) {
             None => (None, None),
             Some(Ok(Ok(record))) => (Some(record), None),
@@ -539,6 +543,7 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
             }
         };
         let told = match held {
+            _ if another.is_some() => Some(planned_by::tell(tx, &sid, &another.unwrap_or_default())?),
             Some(why) => {
                 let text = format!("方案没有自动开始，留在方案卡上等你批准。{why}");
                 Some(store::add_message(tx, &sid, ("system", "组织架构"), "SYSTEM_EVENT", &text)?)
@@ -560,6 +565,8 @@ pub(super) async fn propose(state: &Shared, p: Proposal) -> StepResult<()> {
     } else {
         emit(state, "MESSAGE_ADDED", "message", message);
     }
+    // It waits for another reason than positions, and for more than an approval.
+    let barred = barred.filter(|_| held.is_none());
     if let Some(why) = held {
         emit(state, "MESSAGE_ADDED", "message", why);
     }
@@ -716,11 +723,23 @@ pub(crate) fn plan_origin(conn: &Connection, card: &Value) -> Result<(String, Ve
 
 #[cfg(test)]
 pub(crate) async fn propose_for_test(state: &Shared, session_id: &str, origin_message_id: &str, tasks: Vec<Value>) -> StepResult<()> {
+    propose_by_for_test(state, session_id, origin_message_id, tasks, "claude").await
+}
+
+/// [`propose_for_test`], with the plan of `supervisor`.
+#[cfg(test)]
+pub(crate) async fn propose_by_for_test(
+    state: &Shared,
+    session_id: &str,
+    origin_message_id: &str,
+    tasks: Vec<Value>,
+    supervisor: &str,
+) -> StepResult<()> {
     propose(
         state,
         Proposal {
             session_id: session_id.into(),
-            supervisor: "claude".into(),
+            supervisor: supervisor.into(),
             supervisor_name: "主控".into(),
             planned: Planned {
                 draft: super::plan_json::Draft {

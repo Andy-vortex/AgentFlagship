@@ -27,7 +27,7 @@ const ORCHESTRATOR_RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'dlv2d_round
 // Those that go on after a stop or a restart, and what is kept of a try that is done again.
 const ORCHESTRATOR_CARRY = ['accdlv2c2_tests::', 'carry_on::', 'dlv2e_tests::', 'kept_refs::'].map(m => 'orchestrator::' + m);
 // Those held to what a position allows, with the review of a batch and with work that comes late.
-const ORCHESTRATOR_POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::', 'supervisor_fit_tests::'].map(m => 'orchestrator::' + m);
+const ORCHESTRATOR_POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::', 'supervisor_fit_tests::', 'supervisor_swap_tests::'].map(m => 'orchestrator::' + m);
 // What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
 const ORCHESTRATOR_GIT = ['git_'].map(m => 'orchestrator::' + m);
 // The work trees, and a run whose work is taken back.
@@ -59,7 +59,7 @@ const ORCHESTRATOR_CORE = [
   'delivery_check::', 'direct::', 'dispatch::', 'dlv2c_tests::', 'exit_confirm::', 'finish::', 'graph::', 'insights::',
   'given::', 'intent::', 'js_syntax::', 'lineup::', 'live::', 'managed::', 'member_fixture_tests::', 'memory::',
   'mention::', 'nested::', 'org_stamp_tests::', 'orphans::', 'own_stash::', 'parse::', 'plan_approval_tests::', 'plan_gate::',
-  'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planner::', 'planning::',
+  'plan_gate_fixture_tests::', 'plan_gate_tests::', 'plan_json::', 'plan_revise::', 'planned_by::', 'planner::', 'planning::',
   'plans::', 'plugins::', 'position_limits::', 'preflight::', 'readback::', 'receipt::', 'recovery::', 'repair::', 'review::', 'route_sim::',
   'routing::', 'runs::', 'say::', 'scheduled_turn::', 'shown::', 'shown_tests::', 'skill_gate_tests::', 'skill_use::', 'stages::',
   'still_allowed::', 'stopping::', 'store::', 'teams::', 'tests::', 'text::', 'unattended::', 'unfinished_tests::', 'usage::', 'wrap_up::',

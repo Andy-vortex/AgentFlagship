@@ -7,6 +7,7 @@ use super::Overlay;
 use super::complexity::{self, Level};
 use super::intent;
 use super::late::STORED_LATER;
+use super::planned_by;
 use super::planner::PlanInput;
 use super::plans::{
     StepResult, Stored, agents_updated, close_cancelled, display_name, emit, generate, has_active_threads, msg, new_plan_id, plan_origin,
@@ -236,9 +237,12 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
     payload.extend(crate::local::work::card_target(state, &workspace).await);
     let sid = session_id.to_string();
     let content = planned.draft.plan_markdown.clone();
+    let (st, sup) = (state.clone(), supervisor.clone());
     // The plan was paid for: it waits for a database that is busy, and is kept beside one that stays so.
     let plan = Value::Object(payload.clone());
     let record = super::late::plan(&sid, (&supervisor, &name), Some(&placeholder_id), &placeholder_id, &plan, skill.as_deref());
+    #[cfg(test)]
+    super::mention::test_hook::fire(state, &format!("revised:{session_id}")).await;
     let stored = super::late::store(state, record, move |tx, record| {
         if super::late::after_a_stop(tx, record)? {
             let done = super::late::put(tx, record)?;
@@ -252,11 +256,14 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
         };
         let card = store::update_message(tx, &placeholder_id, patch)?;
         let session = store::set_status(tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
-        Ok(Stored::InTime { message: card.unwrap_or_default(), session, told: None, awaiting: true })
+        // Somebody else may lead by now: the revised plan would be refused as the one before it was.
+        let another = repo::get_session(tx, &sid)?.and_then(|now| planned_by::another(&st, tx, &now, &sup));
+        let told = another.map(|why| planned_by::tell(tx, &sid, &why)).transpose()?;
+        Ok(Stored::InTime { message: card.unwrap_or_default(), session, told, awaiting: true })
     });
-    let (card, session) =
+    let (card, session, told) =
         match stored.await.map_err(|e| if e.code == Some(STORED_LATER) { Failed::Kept(e.message) } else { Failed::Said(e.message) })? {
-            Stored::InTime { message, session, .. } => (message, session),
+            Stored::InTime { message, session, told, .. } => (message, session, told),
             Stored::AfterStop(done, session) => {
                 tell_after_stop(state, &done, session, &supervisor).await;
                 return Ok(());
@@ -264,6 +271,9 @@ async fn plan_again(state: &Shared, session_id: &str, req: CardRequest) -> Resul
         };
     if card.is_object() {
         emit(state, "MESSAGE_UPDATED", "message", streaming(&card, false));
+    }
+    if let Some(told) = told {
+        emit(state, "MESSAGE_ADDED", "message", told);
     }
     if let Some(session) = session {
         emit(state, "SESSION_UPDATED", "session", session);

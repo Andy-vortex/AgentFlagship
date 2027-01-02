@@ -44,6 +44,7 @@ pub mod parse;
 mod plan_gate;
 pub mod plan_json;
 pub mod plan_revise;
+mod planned_by;
 pub mod planner;
 mod planning;
 pub mod plans;
@@ -175,6 +176,8 @@ mod shown_tests;
 mod skill_gate_tests;
 #[cfg(test)]
 mod supervisor_fit_tests;
+#[cfg(test)]
+mod supervisor_swap_tests;
 #[cfg(test)]
 mod take_back_tests;
 #[cfg(test)]

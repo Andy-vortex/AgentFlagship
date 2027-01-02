@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::OwnedMutexGuard;
 
 use super::managed::{approval_workspace, emit};
+use super::planned_by;
 use super::plans::{agents_updated, has_active_threads};
 use super::stopping::has_ended_task;
 use super::store::{self, MessagePatch};
@@ -71,7 +72,7 @@ pub async fn came_to(state: &Shared, session_id: &str, plan_id: &str) -> Result<
         .await
         .map_err(|e| format!("{}，不知道这次批准有没有开始。请刷新后看方案卡片。", e.told_of("读取这次批准的结果")))?;
     if card["planPayload"]["status"] != "APPROVED" {
-        return if card["planPayload"][NOT_BEGUN].is_object() { Err(words(&card)) } else { Ok(()) };
+        return if card["planPayload"][NOT_BEGUN].is_object() { Err(words(&session.unwrap_or_default(), &card)) } else { Ok(()) };
     }
     if !run.as_ref().is_some_and(never_began) {
         return Ok(());
@@ -92,14 +93,16 @@ async fn answer_of(state: &Shared, run_id: &str) -> Option<Result<(), String>> {
 }
 
 /// What is told of a card that waits again: what it says itself.
-fn words(card: &Value) -> String {
+fn words(session: &Value, card: &Value) -> String {
     let now = &card["planPayload"][NOT_BEGUN];
     let place = match (now["branch"].as_str(), now["commit"].as_str()) {
         (Some(branch), Some(commit)) => format!("项目现在在分支 {branch}（提交 {}）。", commit.get(..7).unwrap_or(commit)),
         _ => String::new(),
     };
     let why = text(now, "why");
-    format!("{why}这一轮没有开始，这次批准没有用掉，方案回到了待批准。{place}请看过之后在方案卡片上重新批准。")
+    let next =
+        if planned_by::is_of_another(session, card) { planned_by::WAY_OUT } else { "请看过之后在方案卡片上重新批准。" };
+    format!("{why}这一轮没有开始，这次批准没有用掉，方案回到了待批准。{place}{next}")
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -244,7 +247,7 @@ pub async fn take_back(state: &Shared, turn: &Turn, workspace: &str, why: &str) 
         }
     };
     let card = with_place(state, &card, workspace).await.unwrap_or(card);
-    let told = words(&card);
+    let told = words(&session, &card);
     let supervisor = text(&card, "senderId").to_string();
     for thread in threads {
         emit(state, "THREAD_UPDATED", "thread", thread);

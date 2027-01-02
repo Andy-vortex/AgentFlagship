@@ -23,7 +23,7 @@ pub use super::recovery_policy::assert_policy_of_landed;
 pub(crate) use super::recovery_policy::{PolicyError, check_policy, paused_half_for_policy};
 pub use super::recovery_policy::{assert_policy, assert_policy_of_landed_at, policy_stands};
 use super::recovery_state::{self, RunDecision, merge_refused, sent_back, stage_refused_tasks};
-pub(super) use super::recovery_state::{blocked_after_review, has_stage_refused};
+pub(super) use super::recovery_state::{blocked_after_review, has_stage_refused, reviewed_by_another};
 use super::runs;
 use super::stopping::has_ended_task;
 use super::take_back;
@@ -113,7 +113,11 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
             (run["resumed"] == true || run["targetKind"] == LOCAL_FOLDER || held(run) || merge_refused(run)) && (live.is_none() || settled)
         }
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
-        "BLOCKED" => sent_back(run) || has_stage_refused(run) || (blocked_after_review(run) && (live.is_none() || settled)),
+        "BLOCKED" => {
+            sent_back(run)
+                || has_stage_refused(run)
+                || ((blocked_after_review(run) || reviewed_by_another(run)) && (live.is_none() || settled))
+        }
         "NEEDS_REWORK" => sent_back(run) || has_stage_refused(run),
         _ => false,
     }
@@ -461,6 +465,13 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     let has_stage_refusal = !has_refused && !active && has_stage_refused(run);
     if has_stage_refusal {
         return inspect_stage_refused(run, &facts, answers, preview, rows, unread).await;
+    }
+    if reviewed_by_another(run) && !active {
+        for row in &mut rows {
+            set(row, "blocked", "做完了，这一轮不会合入");
+        }
+        preview["reason"] = json!(format!("{}取用后可以点“保留现场并结束”收掉这一轮。", recovery_state::told_of_another(run, agents)));
+        return finish(preview, rows, vec!["end"], None, None, HashMap::new(), unread, vec![], None);
     }
     if !present(run, "planId") {
         if !has_refused || active {
@@ -1382,6 +1393,7 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         let kept = run["targetKind"] == LOCAL_FOLDER && recovery_state::decision_of(run) != RunDecision::None;
         if !kept
             && !blocked_after_review(run)
+            && !reviewed_by_another(run)
             && !stage_refused
             && !preview["suggestion"].is_object()
             && !has_prepare
