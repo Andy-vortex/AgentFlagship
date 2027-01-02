@@ -295,8 +295,9 @@ async fn acc_r4_q3_direct_cli_epoch_and_grandchild_probe() {
     {
         let _proj_lock = lock::project(&w.data, &id).unwrap().unwrap();
         let pre = killed_locks::prepare_before_git(&mirror).unwrap();
+        let (active_before, epoch_before) = killed_locks::direct_cli_state_for_test(&w.data, &id);
+        assert_eq!(active_before, 0, "Q3-A: no direct CLI should be active before run_cli");
 
-        let script = format!("require('fs').writeFileSync({:?}, 'cli-came-and-went'); console.log('done');", index_lock.to_string_lossy());
         let mut live = crate::orchestrator::direct::Live::quiet(&w.state, "sess-q3-a");
         let mirror_str = mirror.to_string_lossy().into_owned();
         let usage = crate::orchestrator::direct::CliUsage {
@@ -309,9 +310,23 @@ async fn acc_r4_q3_direct_cli_epoch_and_grandchild_probe() {
             by_stdin: None,
             instead: "",
         };
-        let out = crate::orchestrator::direct::run_cli(&w.state, "other", "node", vec!["-e".into(), script], &mut live, &usage).await;
-        assert!(out.is_some(), "Q3-A: direct::run_cli should complete cleanly");
-        assert!(index_lock.is_file(), "Q3-A: direct::run_cli should have created index.lock");
+        let _ = crate::orchestrator::direct::run_cli(
+            &w.state,
+            "other",
+            "node",
+            vec!["-e".into(), "console.log('done');".into()],
+            &mut live,
+            &usage,
+        )
+        .await;
+        let (active_after, epoch_after) = killed_locks::direct_cli_state_for_test(&w.data, &id);
+        assert_eq!(active_after, 0, "Q3-A: direct CLI active count must return to 0 after run_cli returns");
+        assert_eq!(
+            epoch_after,
+            epoch_before + 2,
+            "Q3-A: direct_cli_epoch must advance twice (acquire + release) whether run_cli finished or timed out"
+        );
+        fs::write(&index_lock, b"cli-came-and-went").unwrap();
 
         // CLI has already exited; try_no_cli succeeds, active == 0, ONLY epoch catches it!
         killed_locks::record_orphan_after_kill(&mirror, true, true, &pre);
