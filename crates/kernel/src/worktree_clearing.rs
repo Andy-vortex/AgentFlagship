@@ -23,7 +23,7 @@ use super::leftovers::{Item, Report, ask, look, look_past_ignored, name_of, same
 use super::leftovers::{Whereabouts, whereabouts};
 use super::removing::{Nothing, take_away};
 use super::{
-    Answers, Context, GIT_TIME_LIMIT, Left, Place, Preserved, Worktrees, answers, delete_branch, disk, git, turn, unlink_shared_dirs,
+    Answers, Context, GIT_TIME_LIMIT, Left, Place, Preserved, Still, Worktrees, answers, delete_branch, disk, git, turn, unlink_shared_dirs,
 };
 use crate::logging;
 use crate::util;
@@ -47,6 +47,11 @@ pub(super) fn target(context: &Context) -> Target {
 
 fn why_it_stays(found: &str) -> String {
     format!("里面有别处没有的东西，或者没法确认有没有：{found}")
+}
+
+/// When the folder was gone before anything was done.
+fn only_its_branch(found: &str) -> String {
+    format!("成员的工作目录已经不在了，它的分支没有动：{found}")
 }
 
 /// The commit that the branch of the member is at, and of those that no other branch or tag has than this one, which goes
@@ -113,13 +118,22 @@ async fn only_here(context: &Context, when: When, pinned: Option<&str>) -> Resul
 /// What is there of a member's work tree and its branch, under the names they have.
 pub(super) struct Now {
     pub context: Context,
-    /// Something of the folder may have been deleted.
-    pub begun: bool,
+    pub folder: Folder,
+}
+
+/// How far the deletion of the folder came.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Folder {
+    Untouched,
+    /// Something of it may have been deleted.
+    Begun,
+    /// It is gone. What is in its place now is something else.
+    Gone,
 }
 
 impl From<Context> for Now {
     fn from(context: Context) -> Now {
-        Now { context, begun: false }
+        Now { context, folder: Folder::Untouched }
     }
 }
 
@@ -218,12 +232,17 @@ impl Worktrees {
         unlink_shared_dirs(context);
         let path = context.execution_path.to_string_lossy();
         match only_here(context, when, None).await {
+            Err(found) if whereabouts(&target.path) == Whereabouts::Gone => self.stays(&target, &only_its_branch(&found)).await,
             Err(found) => self.stays(&target, &why_it_stays(&found)).await,
             Ok(seen) => match self.remove_as_seen(context, &seen).await {
                 Ok(()) if seen.ignored => {
                     logging::info("WORKTREE", "成员的工作目录收掉了，里面被 .gitignore 忽略的文件一起删了", json!({ "path": path }));
                 }
                 Ok(()) => {}
+                Err(stuck) if stuck.now.folder == Folder::Gone => self.stays(&target, &stuck.why).await,
+                Err(stuck) if whereabouts(&target.path) == Whereabouts::Gone => {
+                    self.stays(&target, &only_its_branch(&stuck.why)).await;
+                }
                 Err(stuck) => self.stays(&target, &format!("没有收掉：{}", stuck.why)).await,
             },
         }
@@ -236,18 +255,19 @@ impl Worktrees {
         let gone = take_away(&item(context), &Nothing { seen: &seen.all, workspace, branch }).await;
         let rest = gone.map_err(|stuck| {
             let context = Context { execution_path: stuck.at, ..context.clone() };
-            NoRoom { why: stuck.why, now: Now { context, begun: stuck.begun } }
+            let folder = if stuck.begun { Folder::Begun } else { Folder::Untouched };
+            NoRoom { why: stuck.why, now: Now { context, folder } }
         })?;
         if !answers::absent(dir) {
-            let why = "它收掉了，但是原来的位置上又有了东西，没有动".to_string();
-            return Err(NoRoom { why, now: Now { context: context.clone(), begun: true } });
+            let why = "成员的工作目录收掉了，但是原来的位置上又有了别的东西，那些没有动，分支也没有动".to_string();
+            return Err(NoRoom { why, now: Now { context: context.clone(), folder: Folder::Gone } });
         }
         if let Some((branch, Some(tip))) = branch
             && let Err(why) = delete_branch(workspace, branch, Some(tip), GIT_TIME_LIMIT).await.done()
         {
             let rest = rest.map(|rest| format!("；{rest}")).unwrap_or_default();
-            let why = format!("没能删除旧分支 `{branch}`（{}）{rest}", why.told());
-            return Err(NoRoom { why, now: Now { context: context.clone(), begun: true } });
+            let why = format!("成员的工作目录收掉了，但是没能删除旧分支 `{branch}`（{}）{rest}", why.told());
+            return Err(NoRoom { why, now: Now { context: context.clone(), folder: Folder::Gone } });
         }
         if let Some(rest) = rest {
             logging::warn("WORKTREE", "成员的工作目录收掉了，它的登记可能还在", json!({ "path": dir.to_string_lossy(), "why": rest }));
@@ -268,7 +288,7 @@ impl Worktrees {
         let there = branch || whereabouts(&target.path) != Whereabouts::Gone;
         let listed = there && self.keep_unsaved(target, why).await;
         let fields = json!({ "path": target.path.to_string_lossy(), "branch": target.branch_name, "why": why, "listed": listed });
-        logging::warn("WORKTREE", "成员的工作目录和分支留着没有收掉", fields);
+        logging::warn("WORKTREE", "成员留下的东西没有全部收掉", fields);
     }
 
     /// Makes room for the next try in the place of `context`: what is in the work tree stays, under another name. `pinned`:
@@ -334,7 +354,10 @@ impl Worktrees {
     /// The answer of [`Worktrees::cleanup_preserving`] when there is no room, after what is there is on the quarantine list.
     /// The list has the folder by its own name, by which it is looked for under every other.
     pub(super) async fn kept(&self, context: &Context, why: String, pinned: Option<(String, String)>, now: Now) -> Preserved {
-        let left: Left = Self::left(&now.context, now.begun).await;
+        let mut left: Left = Self::left(&now.context, now.folder == Folder::Begun).await;
+        if now.folder == Folder::Gone {
+            left.folder = Still::Gone;
+        }
         let target = Target { branch_name: now.context.branch_name.clone(), ..target(context) };
         self.stays(&target, &format!("没能重做：{why}")).await;
         Preserved::KeptInPlace { why, pinned, left, now: Box::new(now.context) }

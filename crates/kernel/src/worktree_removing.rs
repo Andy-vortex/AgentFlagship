@@ -3,10 +3,10 @@
 //! nothing in it to lose ([`take_away`]). One folder at a time: whoever wants several gone asks for each, so that each is
 //! put down, deleted and told by itself.
 //!
-//! What the user asked for is put down. That it begins is put down first, on the list of leftovers and on the disk (`worktree_list.rs`), and once more right
-//! before the first of it goes; when that cannot be done, nothing is deleted. Then what came of it. A program that
-//! stopped in the middle leaves `removing` there, and the next start tells the user whether anything was gone by then.
-//! Nothing goes on by itself.
+//! When the user asked for it, that it begins is put down first, on the list of leftovers and on the disk
+//! (`worktree_list.rs`), and once more right before the first of it goes; when that cannot be done, nothing is deleted.
+//! Then what came of it. A program that stopped in the middle leaves `removing` there, and the next start tells the user
+//! whether anything was gone by then. Nothing goes on by itself.
 //!
 //! The registration in the project's repository goes with the folder, with all that is in it, but only once the folder
 //! is under none of its names any more. When it stays, that is told. A branch never goes.

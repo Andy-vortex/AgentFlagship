@@ -11,7 +11,6 @@ use super::super::removing::meanwhile;
 use super::super::started;
 use super::super::unused::list_on_start;
 use super::*;
-use crate::worktree::Still;
 use crate::worktree_quarantine::{Entry, Kind, path_key, tests::test_state};
 
 const IGNORED: &str = "*.log\nbuilt/\n";
@@ -469,6 +468,18 @@ async fn a_folder_beside_what_a_deletion_left_stays() {
     }
 }
 
+/// The folder went, its branch did not. Nothing that is said has the folder still there, whatever is in its place now.
+async fn says_it_is_gone(place: &Place, ctx: &Context, done: Option<Preserved>) {
+    let reason = reason_of(place, &ctx.execution_path).await.unwrap();
+    let Some(done) = done else {
+        assert!(reason.starts_with("成员的工作目录收掉了，但是") && !reason.contains("没有收掉"), "{reason}");
+        return;
+    };
+    let Preserved::KeptInPlace { why, left, .. } = done else { panic!("{done:?}") };
+    assert!(why.starts_with("成员的工作目录收掉了，但是") && reason == format!("没能重做：{why}"), "{why}, {reason}");
+    assert_eq!(left, Left { folder: Still::Gone, branch: Still::Whole });
+}
+
 /// It is gone, and by then somebody writes by its old name: that is not touched, and it is no room for the next try.
 #[tokio::test]
 async fn what_is_written_at_the_old_place_at_the_last_moment_stays() {
@@ -480,8 +491,8 @@ async fn what_is_written_at_the_old_place_at_the_last_moment_stays() {
         });
         let done = clear_as(&place, &ctx, how).await;
         assert_eq!(fs::read_to_string(ctx.execution_path.join("late.txt")).unwrap(), "paid for\n", "{how}");
-        assert!(listed(&place, &ctx.execution_path).await.unwrap().reason().contains("原来的位置上又有了东西"), "{how}");
-        assert!(done.is_none_or(|done| matches!(done, Preserved::KeptInPlace { .. })), "{how}");
+        assert!(listed(&place, &ctx.execution_path).await.unwrap().reason().contains("原来的位置上又有了别的东西"), "{how}");
+        says_it_is_gone(&place, &ctx, done).await;
     }
 }
 
@@ -497,6 +508,7 @@ async fn a_branch_without_its_folder_is_on_the_lists() {
         assert_eq!(tip(&place, "agentoffice/t1").await, sha, "{how}");
         let entry = listed(&place, &ctx.execution_path).await.expect("on the quarantine list");
         assert_eq!(entry.branch_name(), Some("agentoffice/t1"), "{how}");
+        assert!(entry.reason().starts_with("成员的工作目录已经不在了，它的分支没有动：有提交"), "{}", entry.reason());
         let one = leftover(&place, &ctx.execution_path).await.expect("on the list of leftovers");
         assert!(one.state == State::Gone && one.why.contains("有提交只在成员自己的分支 agentoffice/t1 上"), "{one:?}");
     }
@@ -515,7 +527,8 @@ async fn a_commit_that_comes_to_the_branch_after_the_look_is_not_lost() {
                     fs::write(cwd.join(".git/refs/heads/agentoffice/t1"), format!("{late}\n")).unwrap();
                 }
             });
-            clear_as(&place, &ctx, how).await;
+            let done = clear_as(&place, &ctx, how).await;
+            says_it_is_gone(&place, &ctx, done).await;
         }
         assert_eq!(tip(&place, "agentoffice/t1").await, Some(made), "{how}");
         let entry = listed(&place, &ctx.execution_path).await.unwrap_or_else(|| panic!("{how}: not listed"));
@@ -698,4 +711,167 @@ async fn acc_gap_a_quarantined_folder_with_a_commit_is_not_moved_or_cleared() {
     assert!(matches!(&done, Preserved::KeptInPlace { why, pinned: Some(_), .. } if why.contains("处于隔离状态")), "{done:?}");
     assert!(ctx.execution_path.join("w.txt").exists() && tip(&place, "agentoffice/t1").await.is_some());
     assert_eq!(reason_of(&place, &ctx.execution_path).await.unwrap(), "关机时退出仍未确认");
+}
+
+// Before one of the commands --------------------------------------------------------------------------------------
+
+/// Clears with `act` right before the git command number `at` of this place. Also what the commands were.
+async fn clear_with(
+    (place, ctx): (&Place, &Context),
+    how: &str,
+    at: usize,
+    act: impl Fn() + Send + Sync + 'static,
+) -> (Option<Preserved>, Vec<String>) {
+    let (ws, data) = (place.ws.to_path_buf(), place.trees.base().to_path_buf());
+    let log = std::sync::Arc::new(StdMutex::new(Vec::new()));
+    let into = log.clone();
+    let done = {
+        let _before = started::before_each(move |cwd, args| {
+            if !cwd.starts_with(&ws) && !cwd.starts_with(&data) {
+                return;
+            }
+            let mut log = into.lock().unwrap();
+            log.push(args.join(" "));
+            if log.len() - 1 == at {
+                act();
+            }
+        });
+        clear_as(place, ctx, how).await
+    };
+    let log = log.lock().unwrap().clone();
+    (done, log)
+}
+
+/// The numbers of the commands that `how` runs, when nobody comes in: those of the look at the folder, and all.
+async fn commands(how: &str) -> (Vec<usize>, Vec<String>) {
+    let (place, ctx) = idle("wc-commands").await;
+    let (_, log) = clear_with((&place, &ctx), how, usize::MAX, || {}).await;
+    let look = (0..log.len()).filter(|at| log[*at].starts_with("--no-optional-locks")).collect();
+    (look, log)
+}
+
+/// By ACC-WP3B. A file comes in by the name of the folder while it is looked at: before the first question to git, before
+/// it is asked for new files, and twice after that, when it has nothing more to say of them. What the folder is held
+/// against in the end must be from the beginning of this look, not from later. It is the first `status` that counts: who
+/// looks again right before the deletion asks once more.
+async fn a_file_during_the_look(how: &str) {
+    let (look, log) = commands(how).await;
+    let first = |word: &str| log.iter().position(|one| one.contains(word)).unwrap();
+    let (asked, last) = (first(" status --porcelain"), first(" hash-object --stdin-paths"));
+    assert!(look[0] < asked && asked + 1 < last, "{how}: {log:#?}");
+    for at in [look[0], asked, asked + 1, last] {
+        let (place, ctx) = idle("wc-any-file").await;
+        let (dir, wrote) = (ctx.execution_path.clone(), std::sync::Arc::new(StdMutex::new(false)));
+        let (into, flag) = (dir.clone(), wrote.clone());
+        let act = move || *flag.lock().unwrap() = into.is_dir() && fs::write(into.join("late.txt"), "paid for\n").is_ok();
+        let (done, log) = clear_with((&place, &ctx), how, at, act).await;
+        let command = &log[at];
+        assert!(*wrote.lock().unwrap(), "{how} {at} {command}");
+        let all = fs::read_dir(dir.parent().unwrap()).unwrap().map(|one| one.unwrap().path());
+        let has: Vec<PathBuf> = all.filter(|one| one.join("late.txt").exists()).collect();
+        assert_eq!(has.len(), 1, "{how} {at} {command}: {has:?} {done:?}");
+        assert_eq!(fs::read_to_string(has[0].join("late.txt")).unwrap(), "paid for\n");
+        let entry = listed(&place, &has[0]).await;
+        let entry = entry.unwrap_or_else(|| panic!("{how} {at} {command}: not on the quarantine list, {done:?}"));
+        // Its branch is there under the name that the list has.
+        assert!(tip(&place, entry.branch_name().unwrap()).await.is_some(), "{how} {at} {command}");
+        if let Some(Preserved::KeptInPlace { now, left, .. }) = &done {
+            assert_eq!((&now.execution_path, left.folder), (&has[0], Still::Whole), "{how} {at} {command}");
+        }
+    }
+}
+
+/// By ACC-WP3B. The branch gets another commit before the first and the last question of the look, before the branch
+/// is asked for once more, and before it is deleted.
+async fn a_commit_before_the_branch_goes(how: &str) {
+    let (look, log) = commands(how).await;
+    let again = log.iter().rposition(|one| one.starts_with("for-each-ref")).unwrap();
+    let goes = log.iter().rposition(|one| one.starts_with("update-ref -d")).unwrap();
+    assert!(look.last().unwrap() < &again && again < goes, "{how}: {log:#?}");
+    for at in [look[0], *look.last().unwrap(), again, goes] {
+        let (place, ctx) = idle("wc-any-tip").await;
+        let made = git(&place.ws, &["commit-tree", "-p", "main", "-m", "late", "main^{tree}"]).await.stdout.trim().to_string();
+        let (file, late) = (place.ws.join(".git/refs/heads/agentoffice/t1"), made.clone());
+        let (done, log) = clear_with((&place, &ctx), how, at, move || fs::write(&file, format!("{late}\n")).unwrap()).await;
+        let command = &log[at];
+        let kept = git(&place.ws, &["for-each-ref", "--contains", &made, "--format=%(refname)"]).await.stdout;
+        assert!(!kept.trim().is_empty(), "{how} {at} {command}: lost, {done:?}");
+        // A ref that is made to keep it is told of by itself.
+        if matches!(&done, Some(Preserved::Pinned { tip, .. }) if *tip == made) {
+            continue;
+        }
+        let list = place.trees.quarantine_list().list().await;
+        let on_it = |one: &Entry| one.branch_name().is_some_and(|name| kept.lines().any(|kept| kept == format!("refs/heads/{name}")));
+        assert!(list.iter().any(on_it), "{how} {at} {command}: not on the quarantine list, {kept} {list:?} {done:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_during_the_look_is_not_lost_after_a_delivery() {
+    a_file_during_the_look("collected").await;
+}
+
+#[tokio::test]
+async fn a_file_during_the_look_is_not_lost_without_a_delivery() {
+    a_file_during_the_look("uncollected").await;
+}
+
+#[tokio::test]
+async fn a_file_during_the_look_is_not_lost_before_the_next_try() {
+    a_file_during_the_look("again").await;
+}
+
+#[tokio::test]
+async fn a_commit_before_the_branch_goes_is_not_lost_after_a_delivery() {
+    a_commit_before_the_branch_goes("collected").await;
+}
+
+#[tokio::test]
+async fn a_commit_before_the_branch_goes_is_not_lost_without_a_delivery() {
+    a_commit_before_the_branch_goes("uncollected").await;
+}
+
+#[tokio::test]
+async fn a_commit_before_the_branch_goes_is_not_lost_before_the_next_try() {
+    a_commit_before_the_branch_goes("again").await;
+}
+
+/// A deletion without the user's yes goes by what a look saw. Anybody in `worktree` could say that they looked, so there
+/// is one place that does, and it has to be [`Worktrees::remove_as_seen`]. Outside of `worktree` the compiler sees to it.
+#[test]
+fn only_the_clean_up_deletes_without_a_yes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut open, mut files) = (vec![root.clone()], vec![]);
+    while let Some(dir) = open.pop() {
+        for path in fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+            match path.is_dir() {
+                true => open.push(path),
+                false => files.push(path),
+            }
+        }
+    }
+    let mut found = vec![];
+    for file in files.iter().filter(|file| file.extension().is_some_and(|e| e == "rs")) {
+        let name = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        if name == "worktree_clearing_tests.rs" {
+            continue;
+        }
+        // Elsewhere `Nothing` is a word of others.
+        let words: &[&str] = if name.starts_with("worktree") { &["take_away", "Nothing", "Look("] } else { &["take_away"] };
+        let source = fs::read_to_string(file).unwrap();
+        let code = source.lines().map(str::trim).filter(|line| !line.starts_with("//"));
+        found.extend(code.filter(|line| words.iter().any(|word| line.contains(word))).map(|line| format!("{name}: {line}")));
+    }
+    found.sort();
+    let known = [
+        "worktree_clearing.rs: let gone = take_away(&item(context), &Nothing { seen: &seen.all, workspace, branch }).await;",
+        "worktree_clearing.rs: use super::removing::{Nothing, take_away};",
+        "worktree_removing.rs: Look(&'a Nothing<'a>),",
+        "worktree_removing.rs: Word::Look(nothing) => nothing,",
+        "worktree_removing.rs: Word::Look(nothing) => nothing.seen,",
+        "worktree_removing.rs: delete_one(item, Word::Look(nothing), false).await.map_err(|failed| match failed {",
+        "worktree_removing.rs: pub(super) async fn take_away(item: &Item, nothing: &Nothing<'_>) -> Result<Rest, Stuck> {",
+        "worktree_removing.rs: pub(super) struct Nothing<'a> {",
+    ];
+    assert_eq!(found, known, "a folder is deleted without the user's yes only where it was looked at first");
 }
