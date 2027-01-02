@@ -190,6 +190,9 @@ impl Writer {
             // The user may have said since that another folder is their project now: it is ended there, by the same
             // comparison of every file, and every step from here on asks for that one.
             Ok(known) if journal.root_identity.as_deref() != known.identity() => {
+                if journal.root_identity.is_some() {
+                    journal::mark_recognized_anew(jdir).map_err(|e| io_err("mark recognized anew", e))?;
+                }
                 journal.root_identity = known.identity().map(str::to_string);
                 journal::write(jdir, journal).map_err(|e| io_err("write the folder of the journal", e))?;
             }

@@ -90,16 +90,23 @@ impl Writer {
                     set?;
                 }
             }
-            Act::Aside(target, aside) if by_rename => self.rename_synced(k, target, aside)?,
+            Act::Aside(target, aside) if by_rename => self.rename_synced(ctx, k, target, aside)?,
             // The only call of fs::rename for a file of the user's.
-            Act::Aside(target, aside) => self.retry_io(k, || fs::rename(target, aside))?,
-            Act::Place(src, target) if by_rename => self.rename_synced(k, src, target)?,
+            Act::Aside(target, aside) => self.retry_io(k, || {
+                Writer::check_way(ctx, k)?;
+                fs::rename(target, aside)
+            })?,
+            Act::Place(src, target) if by_rename => self.rename_synced(ctx, k, src, target)?,
             Act::Place(src, target) => {
                 let dir = ctx.journal.ops[k].path.rsplit_once('/').map_or("", |(dir, _)| dir);
                 if self.force_no_hard_links(dir) {
                     return Err(io::Error::new(io::ErrorKind::Unsupported, "hard links disabled"));
                 }
-                self.retry_io(k, || fs::hard_link(src, target)).map_err(|e| {
+                self.retry_io(k, || {
+                    Writer::check_way(ctx, k)?;
+                    fs::hard_link(src, target)
+                })
+                .map_err(|e| {
                     let unsupported = e.kind() != io::ErrorKind::AlreadyExists && links_unsupported(&e);
                     if unsupported { io::Error::new(io::ErrorKind::Unsupported, e) } else { e }
                 })?;
@@ -128,7 +135,7 @@ impl Writer {
         dropped
     }
 
-    fn check_way(ctx: &JournalCtx<'_>, k: usize) -> io::Result<()> {
+    pub(super) fn check_way(ctx: &JournalCtx<'_>, k: usize) -> io::Result<()> {
         if Writer::way_is_clear(ctx, k) { Ok(()) } else { Err(io::Error::other("the way to the file is not the one it was")) }
     }
 
@@ -171,7 +178,10 @@ impl Writer {
             return Ok(Dropped::Stays);
         }
         self.fire_remove(k, path);
-        let act = || held.as_ref().map_or_else(|| fs::remove_file(path), Held::remove);
+        let act = || {
+            Writer::check_way(ctx, k)?;
+            held.as_ref().map_or_else(|| fs::remove_file(path), Held::remove)
+        };
         if counted {
             self.retry_io(k, act)?
         } else {

@@ -376,8 +376,11 @@ impl Writer {
     }
 
     /// `rename_no_replace`, on the disk when it returns: on Windows by itself, elsewhere with the folder.
-    pub(super) fn rename_synced(&self, op_idx: usize, src: &Path, dst: &Path) -> io::Result<()> {
-        self.retry_io(op_idx, || self.rename_no_replace(src, dst))?;
+    pub(super) fn rename_synced(&self, ctx: &JournalCtx<'_>, op_idx: usize, src: &Path, dst: &Path) -> io::Result<()> {
+        self.retry_io(op_idx, || {
+            Writer::check_way(ctx, op_idx)?;
+            self.rename_no_replace(src, dst)
+        })?;
         // `sync_renamed` does it again before the journal is closed, and reports a failure.
         if let Some(parent) = dst.parent() {
             let _ = self.sync_dir_checked(parent);

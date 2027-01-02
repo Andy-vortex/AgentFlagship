@@ -581,6 +581,150 @@ async fn a_reconciliation_changes_nothing_in_another_folder() {
     f.finished().await;
 }
 
+// Half a write-back is in the user's folder, and that folder was moved away with another in its place. The question
+// before a removal must not say that the folder is where it was and will be put right: it is not, and with the copy
+// goes the only backup. The removal itself is not blocked once the user confirms.
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_of_a_swapped_folder_does_not_promise_to_put_right_what_it_leaves_half_written() {
+    let f = Fixture::new("li1b3-removal-swapped").await;
+    f.delivered(three).await;
+    f.cut_off(cut(2)).await;
+    f.faults(TestHooks::default());
+    f.store(|run| {
+        (run["phase"], run["settled"], run["cancelled"]) = (json!("PUBLISHING"), json!(false), json!(true));
+        run["writeBack"]["state"] = json!("writing");
+    })
+    .await;
+    let swapped = Swapped::new(&f);
+    let project = row(&f).await;
+    let check = told_first(&f.state, &project.id).await;
+    let about = check["about"].to_string();
+    let found = check["found"].as_array().expect("found array");
+    assert_eq!(check["folder"]["state"], "otherFolder", "{check}");
+    assert!(!about.contains("程序会先收拾它") && !about.contains("还在原来的位置"), "promised to put it right: {about}");
+    assert!(
+        about.contains(OTHER)
+            && about.contains("不会去收拾")
+            && about.contains("原来那个文件夹里写到一半的文件会停在半路")
+            && about.contains("移除会把这份备份一起删掉")
+            && about.contains("journal"),
+        "{about}"
+    );
+    assert!(found.iter().any(|one| one["kind"] == "halfway"), "must require explicit confirmation: {found:?}");
+    let copy = f.mirror.parent().unwrap().to_path_buf();
+    delete_project(&f.state, &project.id).await.unwrap();
+    assert!(!copy.exists());
+    swapped.untouched("after removal");
+    swapped.back();
+    f.finished().await;
+}
+
+// Same when the folder at the place cannot be recognized (`Unknown`): never promises to put it right.
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_of_an_unrecognized_folder_does_not_promise_to_put_right() {
+    let f = Fixture::new("li1b3-removal-unsure").await;
+    f.delivered(three).await;
+    f.cut_off(cut(2)).await;
+    f.faults(TestHooks::default());
+    f.store(|run| {
+        (run["phase"], run["settled"], run["cancelled"]) = (json!("PUBLISHING"), json!(false), json!(true));
+        run["writeBack"]["state"] = json!("writing");
+    })
+    .await;
+    registered(&f, Some(FOREIGN)).await;
+    let before = relative(&f.user);
+    let project = row(&f).await;
+    let check = told_first(&f.state, &project.id).await;
+    let about = check["about"].to_string();
+    let found = check["found"].as_array().expect("found array");
+    assert_eq!(check["folder"]["state"], "unsureFolder", "{check}");
+    assert!(!about.contains("程序会先收拾它") && !about.contains("还在原来的位置"), "promised to put it right: {about}");
+    assert!(
+        about.contains(UNSURE)
+            && about.contains("不会去收拾")
+            && about.contains("原来那个文件夹里写到一半的文件会停在半路")
+            && about.contains("移除会把这份备份一起删掉")
+            && about.contains("journal"),
+        "{about}"
+    );
+    assert!(found.iter().any(|one| one["kind"] == "halfway"), "must require explicit confirmation: {found:?}");
+    let copy = f.mirror.parent().unwrap().to_path_buf();
+    delete_project(&f.state, &project.id).await.unwrap();
+    assert!(!copy.exists());
+    assert_eq!(relative(&f.user), before);
+    f.finished().await;
+}
+
+// Swapped during the wait between busy retries: each retry checks the folder identity again, so the other folder is
+// never touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_swapped_during_busy_retry_is_not_touched() {
+    let busy = if cfg!(windows) { 32 } else { 16 };
+    for k in [0usize, 2] {
+        let f = Fixture::new(&format!("li1b3-retry-{k}")).await;
+        f.delivered(three).await;
+        let root = f.user.to_path_buf();
+        let swapped = Arc::new(std::sync::Mutex::new(None));
+        let (at, put) = (root.clone(), swapped.clone());
+        let fail = move |op: usize, attempt: u32| {
+            if op == k && attempt == 0 {
+                let mut put = put.lock().unwrap();
+                if put.is_none() {
+                    let kept = move_away(&at);
+                    fs::create_dir(&at).unwrap();
+                    for (path, bytes, _) in files(&kept) {
+                        let to = at.join(path.strip_prefix(&kept).unwrap());
+                        fs::create_dir_all(to.parent().unwrap()).unwrap();
+                        fs::write(to, bytes).unwrap();
+                    }
+                    fs::write(at.join("别人的.txt"), "和这个项目没有关系\n").unwrap();
+                    *put = Some(Swapped { others: relative(&at), own: relative(&kept), at: at.clone(), kept });
+                    return Some(std::io::Error::from_raw_os_error(busy));
+                }
+            }
+            None
+        };
+        f.faults(TestHooks { fail_attempt: Some(Arc::new(fail)), ..TestHooks::default() });
+        let came = f.click("publish").await;
+        f.faults(TestHooks::default());
+        assert!(came.is_err(), "k={k}: must not succeed after swap");
+        let swapped = swapped.lock().unwrap().take().expect("never hit busy retry");
+        swapped.untouched(&format!("busy retry k={k}"));
+        swapped.back();
+        f.finished().await;
+    }
+}
+
+// After recognizing another folder, settling a cancelled half-written write-back states plainly that the old folder
+// will not be settled, names where its backup is, and scopes "restored" to the current folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn recognizing_another_folder_tells_that_the_old_one_is_not_settled() {
+    let f = Fixture::new("li1b3-recog-msg").await;
+    f.delivered(three).await;
+    f.cut_off(cut(2)).await;
+    f.faults(TestHooks::default());
+    f.store(|run| {
+        (run["phase"], run["settled"], run["cancelled"]) = (json!("PUBLISHING"), json!(false), json!(true));
+        run["writeBack"]["state"] = json!("writing");
+    })
+    .await;
+    let swapped = Swapped::new(&f);
+    agree(&f).await;
+    f.restart().await;
+    let record = write_back(&f).await;
+    let said = text(&record);
+    assert!(
+        said.contains("现在这个文件夹里已经写进去的，内容都恢复成写回之前的了")
+            && said.contains("原来那个文件夹里写到一半的文件不会再被收拾")
+            && said.contains("pre"),
+        "{said}"
+    );
+    assert!(crate::local::publish::shown(&record)["fileNotes"].is_null(), "internal field must not leak: {record}");
+    assert_eq!(relative(&swapped.kept), swapped.own, "old folder must stay untouched");
+    fs::remove_dir_all(&swapped.kept).unwrap();
+    f.finished().await;
+}
+
 // ---- nobody goes round it ----
 
 /// Every source file but the tests, without its comments.

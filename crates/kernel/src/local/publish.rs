@@ -134,6 +134,9 @@ impl Place {
     pub(super) fn ended(&self, id: &str, journal: &journal::Journal) -> Fate {
         let mut theirs = Theirs::default();
         let dir = self.dir_of(id);
+        if journal::is_recognized_anew(&dir) {
+            theirs.notes.push(Note::of(About::RecognizedAnew, String::new(), Some(dir.join("pre"))));
+        }
         let mine = |rel: &str| rel.split('/').fold(dir.clone(), |p, part| p.join(part));
         for op in &journal.ops {
             theirs.rescued.extend(op.rescued.iter().map(|rel| (op.path.clone(), mine(rel))));

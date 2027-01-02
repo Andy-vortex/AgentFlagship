@@ -85,6 +85,8 @@ pub(super) enum About {
     Folder,
     /// Of none in particular: the journal cannot be read now, so what the user did meanwhile is not known.
     Unread,
+    /// Settled in a newly recognized folder: `at` is the backup dir (`pre/`) for the old folder that was left halfway.
+    RecognizedAnew,
 }
 
 /// The try before the one that is told of.
@@ -126,7 +128,7 @@ impl Theirs {
     /// There is no file to name.
     pub fn is_empty(&self) -> bool {
         self.rescued.is_empty()
-            && self.notes.is_empty()
+            && self.notes.iter().all(|note| note.about == About::RecognizedAnew)
             && [&self.kept, &self.lost, &self.from_backup, &self.left].iter().all(|all| all.is_empty())
     }
 
@@ -142,7 +144,7 @@ impl Theirs {
 
     /// Nothing was done to any file: only then may anybody say that the folder is as it was.
     pub fn nothing_done(&self) -> bool {
-        self.is_empty() && self.back.is_empty()
+        self.is_empty() && self.back.is_empty() && !self.notes.iter().any(|note| note.about == About::RecognizedAnew)
     }
 
     pub fn add(&mut self, mut more: Theirs) {
@@ -271,6 +273,12 @@ impl Theirs {
                 "断电或拔盘留下了这些临时文件，它们可能和你的文件共用磁盘上的同一份数据，所以没有删：{all}。请先给这个磁盘做一次“检查错误”，再自己删。"
             ));
         }
+        if let Some(backup) = about(About::RecognizedAnew).find_map(|note| note.at.as_ref()) {
+            out.push_str(&format!(
+                "原来那个文件夹里写到一半的文件不会再被收拾，{act}前的备份在“{}”里，需要时可以拷回去。",
+                said::name(&backup.to_string_lossy())
+            ));
+        }
         out
     }
 
@@ -283,7 +291,8 @@ impl Theirs {
     /// That a write-back was taken back, but for the files that are named after this.
     pub fn taken_back(&self) -> String {
         let but = if self.is_empty() { "" } else { "除了下面点名的文件，" };
-        format!("{but}已经写进去的，内容都恢复成写回之前的了{NOT_KEPT}")
+        let where_now = if self.notes.iter().any(|note| note.about == About::RecognizedAnew) { "现在这个文件夹里" } else { "" };
+        format!("{but}{where_now}已经写进去的，内容都恢复成写回之前的了{NOT_KEPT}")
     }
 
     /// Into the record, next to the words, in place of what it named. All of them: whatever becomes of the
