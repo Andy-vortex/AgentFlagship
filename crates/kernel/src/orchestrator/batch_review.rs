@@ -755,7 +755,16 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         json!({"sha": sha, "checks": checks.iter().filter(|c| c.exit_code == Some(0)).map(|c| c.name.clone()).collect::<Vec<_>>(),
                "passed": verdict.verdict == "PASS", "reasons": verdict.reasons.iter().take(12).map(|r| js_head(&r.message, 300).to_string()).collect::<Vec<_>>()}),
     );
+    let mut on_record = Value::Null;
     if verdict.verdict == "PASS" {
+        // What `has_review` holds a review against, which an approval writes down for a run with a plan. Without one it is
+        // recorded as it was used here, and no plan and no yes of the user with it: there was none.
+        if !super::runs::truthy(&stored["planId"]) && stored["allowAutoPublish"] == false && stored["tasks"].is_null() {
+            run.evidence.insert("tasks".into(), json!(run.tasks));
+            run.evidence.insert("policy".into(), run.policy.clone());
+            run.evidence.insert("repository".into(), json!(integration.repository));
+            run.evidence.insert("originalBranch".into(), json!(integration.original_branch));
+        }
         let saved = super::late::keep_run(state, run, "REVIEWING", None).await.map_err(|e| e.message)?;
         // Of an earlier version: recorded for one supervisor and led by another (`planned_by`).
         let mut ended = saved.clone();
@@ -769,6 +778,7 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
             verdict.verdict = "BLOCKED";
             return Err("逐项验收证据未闭合".into());
         }
+        on_record = saved;
     }
     let reviewed = verdict.verdict == "PASS";
     let label = match verdict.verdict {
@@ -854,14 +864,18 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         phase = "REVIEWED";
         result = if is_local(run) && run.evidence.get("resumed") == Some(&json!(true)) {
             "主控验收通过，还没有写回你的文件夹。请在恢复区点“写回文件夹”确认。"
-        } else if is_local(run) {
-            "主控验收通过。直接点名成员做的改动不会写回你的文件夹；需要写回的话，请把同样的要求发给主控，批准方案后再执行。"
         } else if run.evidence.get("resumed") == Some(&json!(true)) {
             "主控验收通过，等待单独确认合入。"
         } else {
             "主控验收通过；本次派发未授权自动合入。"
         }
         .into();
+        // No plan: nobody said yes to the result. The recovery list shows it to look at and to put away, by the record.
+        on_record["phase"] = json!(phase);
+        if super::recovery_state::passed_without_plan(&on_record) {
+            let (told, place) = (super::recovery_state::told_without_plan(is_local(run)), super::kept_refs::candidate_note(&on_record));
+            result = format!("主控验收通过。{told}{place}恢复区里有这一轮，取用后可以点“{}”收掉它。", publish::BTN_END);
+        }
     } else {
         phase = if verdict.verdict == "NEEDS_REWORK" { "NEEDS_REWORK" } else { "BLOCKED" };
         let mut exhausted = Vec::new();
@@ -888,6 +902,10 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     }
     if reviewed && kept && phase == "BLOCKED" {
         result.push_str(&format!("\n\n{}", way_on(run)));
+    }
+    // Its user has no way on, and has never heard of the branch.
+    if reviewed && phase == "BLOCKED" && is_local(run) && !super::runs::truthy(&stored["planId"]) {
+        result.push_str(&format!("\n\n{}", super::kept_refs::candidate_note(&run.snapshot(phase, None))));
     }
     if !verified.is_empty() {
         result.push_str(&format!("\n\n验证（同一候选提交）：{}。", verified.join("、")));

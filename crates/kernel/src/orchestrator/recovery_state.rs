@@ -101,6 +101,25 @@ pub(super) fn reviewed_by_another(run: &Value) -> bool {
         && !s(run, "candidateBranch").is_empty()
 }
 
+/// The review of `run` passed, and no plan stands behind it: a member was sent straight away (`@member`, the MCP tool).
+/// Nobody said yes to its result, so nothing writes or merges it; it stays on its candidate branch. Both fields are on
+/// record as what they are: a run that lost its plan id, or one that goes on by a click, is none of these.
+pub(super) fn passed_without_plan(run: &Value) -> bool {
+    s(run, "phase") == "REVIEWED"
+        && run["cancelled"] != true
+        && run["resumed"] != true
+        && !runs::truthy(&run["planId"])
+        && run["allowAutoPublish"] == false
+        && has_review(run)
+        && !s(run, "candidateBranch").is_empty()
+}
+
+/// Why nothing of such a run is in the project. Of what the program did: its user may have taken the result meanwhile.
+pub(super) fn told_without_plan(local: bool) -> String {
+    let what = if local { "写回你的文件夹" } else { "合入" };
+    format!("这一轮的任务是直接派给成员的，没有经过方案批准，结果不会自动{what}，程序没有{what}。")
+}
+
 /// Why such a run was not merged, and where its result is.
 pub(super) fn told_of_another(run: &Value, agents: &[Value]) -> String {
     let name = |id: &str| display_name(agents, id);
@@ -160,7 +179,8 @@ pub(super) fn has_stage_refused(run: &Value) -> bool {
 /// (or a `sent_back` review/carry-on decision). A run whose card only offers viewing and `end`
 /// is `ViewOrEndOnly` and must NOT block subsequent runs: one with a delivery the candidate did not
 /// take (whatever else it has: a review that sent it back before, work cut short, a restart), one with
-/// a task the user ended, and a `positionRefused` one that was cancelled or has no plan card.
+/// a task the user ended, a `positionRefused` one that was cancelled or has no plan card, and one that passed its review
+/// without a plan.
 /// Any other run without a plan card counts as waiting, though its card offers nothing: it holds no folder, as
 /// `local::work` asks for the approval too, and the removal of a copy (`local::check`) rather names one too many.
 pub fn decision_of(run: &Value) -> RunDecision {
@@ -173,6 +193,7 @@ pub fn decision_of(run: &Value) -> RunDecision {
     }
     let refused_unplanned = || !runs::truthy(&run["planId"]) && position_limits::has_refused(run);
     match phase {
+        "REVIEWED" if passed_without_plan(run) => RunDecision::ViewOrEndOnly,
         "REVIEWED" | "INTERRUPTED" if has_ended_task(run) || has_stage_refused(run) || refused_unplanned() => RunDecision::ViewOrEndOnly,
         "REVIEWED" | "INTERRUPTED" => RunDecision::CanLand,
         "BLOCKED" | "NEEDS_REWORK" if has_stage_refused(run) => RunDecision::ViewOrEndOnly,

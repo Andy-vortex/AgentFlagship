@@ -88,3 +88,11 @@ test('the way back puts the instruction into the message box and sends nothing',
     clock.restore();
   }
 });
+
+test('a passed result without a plan: nothing merged it, and no button offers to or asks for it again', async () => {
+  const shown = await card('PASSED_NOT_MERGED');
+  assert.ok(shown.querySelector('header')!.textContent.startsWith('复核通过，没有自动合入'), shown.textContent);
+  assert.match(shown.textContent, /没有经过方案批准.*成果还在.*收尾消息和恢复核对/);
+  assert.match(shown.textContent, /合入未合入/);
+  assert.deepEqual([...shown.querySelectorAll('button')].map(b => b.textContent), ['导出接班单']);
+});

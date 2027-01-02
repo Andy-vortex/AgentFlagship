@@ -131,6 +131,8 @@ mod local_overwrite_look_accept_tests;
 #[cfg(test)]
 mod local_overwrite_tests;
 #[cfg(test)]
+mod local_planless_tests;
+#[cfg(test)]
 pub(crate) mod local_publish_tests;
 #[cfg(test)]
 mod local_reasons_tests;

@@ -168,6 +168,52 @@ pub fn kept_refs_note(looked: &Value) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// Where the reviewed result of a run is that nothing writes or merges, and how its user gets it. As far as the record
+/// goes: for the end of a run, which has just left it there.
+pub fn candidate_note(run: &Value) -> String {
+    let branch = s(run, "candidateBranch");
+    placed(run, &format!("候选分支 `{branch}`（提交 `{}`）", js_head(s(run, "candidateSha"), 12)), branch)
+}
+
+/// The words of its card in the recovery list, and of the refusal when something else than its end is asked for.
+pub async fn card_without_plan(answers: &Answers, run: &Value) -> String {
+    let local = run["targetKind"] == LOCAL_FOLDER;
+    let (told, place) = (super::recovery_state::told_without_plan(local), candidate_now(answers, run).await);
+    let here = if local { "写回" } else { "合入" };
+    format!("已通过复核。{told}在这里也不能{here}。{place}取用后可以点“{}”收掉这一轮。", crate::local::publish::BTN_END)
+}
+
+/// [`candidate_note`], looked at now: its user may have deleted the branch, or gone on with it.
+/// Nothing of its folder, which the end of the run puts away.
+async fn candidate_now(answers: &Answers, run: &Value) -> String {
+    let (branch, sha) = (s(run, "candidateBranch"), s(run, "candidateSha"));
+    let found = answers.tip(Path::new(s(run, "workspace")), &format!("refs/heads/{branch}")).await;
+    match found {
+        Ok(Some(tip)) if tip == sha => candidate_note(run),
+        // The commit that was reviewed is still below it, or Git keeps it for a while: asked for by its own name.
+        Ok(Some(_)) => placed(run, &format!("提交 `{sha}`（候选分支 `{branch}` 后来变过，现在指着别的提交）"), sha),
+        Ok(None) => format!("候选分支 `{branch}` 已经不在了（可能被删掉了），复核过的那一份是提交 `{sha}`。"),
+        Err(silent) => format!("成果留在候选分支 `{branch}`（提交 `{}`），但是{silent}，没能核对现在还在不在。", js_head(sha, 12)),
+    }
+}
+
+/// `at`: what the result is called, `name`: what Git knows it by.
+fn placed(run: &Value, at: &str, name: &str) -> String {
+    let (repository, windows) = (Path::new(s(run, "workspace")), cfg!(windows));
+    if run["targetKind"] != LOCAL_FOLDER {
+        let look = command(repository, &format!("diff {}...{name}", s(run, "originalSha")));
+        let merge = command(repository, &format!("merge {name}"));
+        return format!("成果在这个项目的{at}。先看改动：{look}；要用上它，合进项目现在所在的分支：{merge}。");
+    }
+    let ways = Ways::of(run, name, windows);
+    let what = match ways.folder {
+        true => "要用上它，把它取到你的文件夹旁边的一个新文件夹，不动你的文件夹",
+        false => "要用上它，先在内部副本里给它建一个分支，不动你的文件夹",
+    };
+    let shell = if ways.only_powershell { "（在 PowerShell 里运行）" } else { "" };
+    format!("成果在程序的内部副本里，不在你的文件夹里：{at}。{what}。取回：{}{shell}。", code(&ways.get))
+}
+
 /// The commands for one ref, to be pasted as they are.
 struct Ways {
     get: String,
@@ -179,11 +225,15 @@ struct Ways {
 
 impl Ways {
     /// On a Git project a branch is what its user can go on with. On a local folder the repository is one they never see: a
-    /// folder with the files is. Both are named after the run and the try, so the next one does not find the name taken.
+    /// folder with the files is. Both are named after the run and the try, so the next one does not find the name taken; for
+    /// a candidate its branch has a name of its own at its end.
     fn of(run: &Value, reference: &str, windows: bool) -> Ways {
         let (at, mut only_powershell) = in_repository(s(run, "workspace"), windows);
-        let ends: Vec<&str> = reference.rsplit('/').take(2).filter_map(|part| part.rsplit('-').next()).collect();
+        let parts = if reference.starts_with("refs/") { 2 } else { 1 };
+        let ends: Vec<&str> = reference.rsplit('/').take(parts).filter_map(|part| part.rsplit('-').next()).collect();
         let tag = ends.into_iter().rev().collect::<Vec<_>>().join("-");
+        // A commit is named by all of its digits.
+        let tag = if parts == 1 { js_head(&tag, 12) } else { &tag };
         let own = Path::new(s(run, "workspaceKey"));
         let beside = own.parent().zip(own.file_name()).filter(|_| run["targetKind"] == LOCAL_FOLDER);
         let get = match beside {

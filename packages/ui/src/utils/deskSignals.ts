@@ -12,7 +12,7 @@ interface Signal { label: string; action?: DeskAction }
 const reasons: Record<DeliveryReason, string> = {
   ACTIVE: '进行中', RETURNED: '已回传', WORK_INCOMPLETE: '任务未完成', CHECK_PERMISSION: '待授权验证',
   REVIEW_UNAVAILABLE: '复核不可用', REVIEW_NOT_PERMITTED: '职位不允许复核', REVIEW_RANK: '复核职级不够', MISSING_DEPENDENCY: '缺少依赖', INCOMPLETE_DIFF: '差异不完整',
-  INSUFFICIENT_EVIDENCE: '验收证据不足', REVIEW_GIT_SILENT: 'Git 没回应', REVIEW_GIT_FAILED: 'Git 没给结果', REWORK: '待返工', TARGET_CHANGED: '目标需重验', TARGET_UNKNOWN: '没能核对目标', AWAITING_MERGE: '待合入',
+  INSUFFICIENT_EVIDENCE: '验收证据不足', REVIEW_GIT_SILENT: 'Git 没回应', REVIEW_GIT_FAILED: 'Git 没给结果', REWORK: '待返工', TARGET_CHANGED: '目标需重验', TARGET_UNKNOWN: '没能核对目标', AWAITING_MERGE: '待合入', PASSED_NOT_MERGED: '通过，没自动合入',
   MERGED: '已合入', NO_CODE: '无代码变更', INTERRUPTED: '已中断', CANCELLED: '已取消',
   TASK_ENDED: '有任务被你中止',
 };

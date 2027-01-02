@@ -243,6 +243,10 @@ fn inspect_run(run: &Value) -> Result<(Vec<Member>, Observation), Excluded> {
             return Err(Excluded::Handoff);
         }
     }
+    // Given to a member without a plan: such runs have never counted here, whatever they came to.
+    if !truthy(&run["planId"]) && run["allowAutoPublish"] == false {
+        return Err(Excluded::Incomplete);
+    }
     let receipt = delivery::project(run);
     if (phase == "PUBLISHED" && receipt["reason"] != "MERGED") || (phase == "REVIEWED" && receipt["reason"] != "AWAITING_MERGE") {
         return Err(Excluded::Incomplete);

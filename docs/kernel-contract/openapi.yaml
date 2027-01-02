@@ -7354,6 +7354,7 @@ components:
             - "TARGET_CHANGED"
             - "TARGET_UNKNOWN"
             - "AWAITING_MERGE"
+            - "PASSED_NOT_MERGED"
             - "MERGED"
             - "NO_CODE"
             - "INTERRUPTED"
