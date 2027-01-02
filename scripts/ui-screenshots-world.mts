@@ -1,7 +1,7 @@
 // The small world's routes for the screenshot run (scripts/ui-screenshots.py), on 127.0.0.1 only.
 // No new data: it is the page's own fake world kernel (packages/ui/src/world/fixture.ts, createFixtureWorld,
 // the same rules and error codes the UI tests use) selling the kernel's built-in catalog as the UI tests
-// keep it (packages/ui/test/fixtures/world-catalog.json), behind plain HTTP. The browser never talks
+// keep it (crates/kernel/assets/world-catalog.json), behind plain HTTP. The browser never talks
 // to this server: the screenshot script answers the page's /api/world requests to the fixture kernel from
 // here (Playwright route.fetch), so the page sees one kernel, as with the real one.
 //
@@ -31,7 +31,7 @@ const fromUi = createRequire(new URL('../packages/ui/package.json', import.meta.
 const { localDay } = await import(pathToFileURL(fromUi.resolve('@agent-office/shared/world-season')).href) as typeof import('@agent-office/shared/world-season');
 
 const agents = (process.argv[2] ?? 'claude,codex,gemini').split(',').filter(Boolean);
-const builtIn = JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const builtIn = JSON.parse(readFileSync(new URL('../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const TODAY = new Date(JSON.parse(readFileSync(new URL('../packages/ui/test/fixtures/shop-counts.json', import.meta.url), 'utf8')).today + 'T12:00:00');
 const day = (from: number, to: number) => {
   const text = (offset: number) => {

@@ -15,7 +15,7 @@ import { itemsForTab, type ShopTab } from '../src/components/world/shopModel.ts'
 import { createUiVite } from './fixtures/domHarness.ts';
 
 const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8');
-const CATALOG = JSON.parse(read('./fixtures/world-catalog.json')) as WorldCatalog;
+const CATALOG = JSON.parse(read('../../../crates/kernel/assets/world-catalog.json')) as WorldCatalog;
 const COUNTS = JSON.parse(read('./fixtures/shop-counts.json')) as typeof import('./fixtures/shop-counts.json');
 const { load } = await createUiVite();
 const { ShopItemRow, ShopArt } = await load('/src/components/world/ShopItemRow.tsx');

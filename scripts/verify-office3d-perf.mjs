@@ -464,7 +464,7 @@ const allMixed = turn => TEAM_IDS.map((agentId, i) => ({ agentId, equipment: Obj
  * ones, until that many stand; `facilities` and `pets` (item ids) are the company's too.
  */
 async function furnishedWorld(level, looks, { pieces: wanted = 0, facilities, pets = [] } = {}) {
-  const catalog = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
+  const catalog = JSON.parse(readFileSync(path.join(root, 'crates/kernel/assets/world-catalog.json'), 'utf8'));
   // Collected over a whole year: the seasonal pieces stand there too, whatever the date of this run.
   for (const item of catalog.items) delete item.availability;
   const world = createFixtureWorld({ agents: TEAM_IDS, catalog, milestones: true });
@@ -588,7 +588,7 @@ function marksSent(marks, eye) {
   return count;
 }
 async function heaviestToLookAt() {
-  const { items } = JSON.parse(readFileSync(path.join(root, 'packages/ui/test/fixtures/world-catalog.json'), 'utf8'));
+  const { items } = JSON.parse(readFileSync(path.join(root, 'crates/kernel/assets/world-catalog.json'), 'utf8'));
   let best = null;
   for (const item of items) {
     const model = item.category === 'furniture' && item.stackable && !item.reward ? furnitureModelOf(item.assetKey) : null;

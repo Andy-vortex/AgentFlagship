@@ -15,7 +15,7 @@ import { gearInOffices } from '../../src/office3d/scene/officeGear.ts';
 import { TOP, screenFaces } from '../../src/office3d/scene/gearScreens.ts';
 import { DESK_TOP, gearRoomGeometry, placeMatrix, roomInstances, type RoomInstances } from '../../src/office3d/scene/instancing.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const ENTRIES = Object.values(GEAR_REGISTRY);
 const box = (shape: GearShape) => { const g = gearGeometry(shape); g.computeBoundingBox(); return g.boundingBox!; };
 const count = (r: RoomInstances, model: string) => r.models.filter(m => m.model === model).reduce((n, m) => n + m.matrices.length, 0);

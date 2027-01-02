@@ -16,7 +16,7 @@ import { CUSHION_MODELS, FURNITURE_MODELS, MADE_MODELS, SEASON_MODELS, isMadeMod
 import { bakeModel, modelBatch } from '../../src/office3d/scene/instancing.ts';
 import { madeScene } from '../../src/office3d/scene/madeFurniture.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const FURNITURE = CATALOG.items.filter(i => i.category === 'furniture');
 const CELL = 0.4;
 

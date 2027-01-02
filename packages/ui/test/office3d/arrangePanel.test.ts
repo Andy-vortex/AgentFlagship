@@ -36,7 +36,7 @@ const { apiClient } = await import('../../src/api/client.ts');
 const settings = { config: { items: [], lightingMode: 'auto' } } as unknown as Awaited<ReturnType<typeof apiClient.getOffice3DDiyConfig>>;
 Object.assign(apiClient, { getOffice3DDiyConfig: async () => settings, saveOffice3DDiyConfig: async () => settings });
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 for (const item of CATALOG.items) delete item.availability;
 const user = new User();
 const BOUGHT = ['furniture.plant-small', 'furniture.round-table', 'furniture.plant-sprout', 'furniture.plant-snake', 'furniture.cushion-chair', 'furniture.round-back-chair'];

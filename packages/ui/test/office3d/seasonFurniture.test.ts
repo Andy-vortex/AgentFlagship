@@ -10,7 +10,7 @@ import { MADE_MODELS, SEASON_MODELS, isAllowedModelPath, isMadeModel, isSeasonMo
 import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
 import { madeGeometry } from '../../src/office3d/scene/madeFurniture.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
 test('each seasonal piece stands on the floor and has 200 to 700 triangles, all nine together at most 4,800', () => {
   let all = 0;

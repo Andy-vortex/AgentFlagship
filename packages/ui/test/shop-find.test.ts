@@ -14,7 +14,7 @@ import {
 import { seasonReturnText, seasonState, seasonText, setProgress } from '../src/components/world/shopSeason.ts';
 import { decorChoiceOf } from '../src/office3d/logic/itemPreview.ts';
 
-const BUILT_IN = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const BUILT_IN = JSON.parse(readFileSync(new URL('../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const COUNTS = JSON.parse(readFileSync(new URL('./fixtures/shop-counts.json', import.meta.url), 'utf8')) as typeof import('./fixtures/shop-counts.json');
 const SEASONS: Record<string, WorldCatalogItem['availability']> = {
   'apparel.head.santa-hat-red': { from: '12-01', to: '01-10' }, 'apparel.head.pumpkin-hat-orange': { from: '10-15', to: '11-02' },

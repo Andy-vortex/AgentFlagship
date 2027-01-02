@@ -13,7 +13,7 @@ import { MAX_PETS, PET_KINDS, PET_REGISTRY, petFloor, petHomes, type PetPerson }
 import { keepsClear } from '../../src/office3d/scene/petScreen.ts';
 import { useWorldStore } from '../../src/world/store.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const OLD = new Date(2027, 2, 1, 12).getTime();
 const six: OwnedPet[] = PET_KINDS.map((kind, i) => ({ id: kind, kind, acquiredAt: OLD + i }));
 const WALKERS = PET_KINDS.filter(k => !PET_REGISTRY[k].settled);
