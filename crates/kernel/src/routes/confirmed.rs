@@ -2,8 +2,9 @@
 
 use crate::util::now_ms;
 
-/// Without one nothing of a member's folder is deleted ([`crate::worktree::removing`]). Only the routes can make one, and
-/// only for a request in which the user said so just now: no start, no clean-up and no timer has a way to one.
+/// What is in a member's folder is deleted only with one ([`crate::worktree::removing`]). Only the routes can make one, and
+/// only for a request in which the user said so just now: no start, no clean-up and no timer has a way to one. The
+/// clean-up after a member has none: it deletes a folder only when its own look found nothing in it to lose.
 #[derive(Debug, Clone)]
 pub struct Confirmed {
     at: i64,
