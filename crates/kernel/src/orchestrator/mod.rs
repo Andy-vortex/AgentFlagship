@@ -91,6 +91,8 @@ mod accdlv2c2_tests;
 #[cfg(test)]
 mod ask_again_tests;
 #[cfg(test)]
+mod check_permission_kept_tests;
+#[cfg(test)]
 mod dlv2c_tests;
 #[cfg(test)]
 mod dlv2d_rounds_tests;

@@ -731,12 +731,21 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
 }
 
 /// `retainForChecks`: a planned run blocked only by a missing dependency that an offline
-/// preparation could supply keeps its candidate work tree, so the `prepare` recovery can check it.
+/// preparation could supply, or by workspace commands awaiting user consent, keeps its candidate
+/// work tree so recovery can re-verify it without re-running workers.
 fn retain_for_checks(phase: &str, evidence: &serde_json::Map<String, Value>, planned: bool) -> bool {
-    phase == "BLOCKED"
-        && evidence.get("blockReason") == Some(&json!("MISSING_DEPENDENCY"))
-        && evidence.get("preflight").is_some_and(|p| p["eligible"] == true)
-        && planned
+    if phase != "BLOCKED" || !planned {
+        return false;
+    }
+    let missing_dependency = evidence.get("blockReason") == Some(&json!("MISSING_DEPENDENCY"))
+        && evidence.get("preflight").is_some_and(|p| p["eligible"] == true);
+    let command_consent = evidence.get("blockReason") == Some(&json!("CHECK_PERMISSION"))
+        && evidence.get("commandConsent").is_some_and(|c| {
+            c.is_object()
+                && c["requestId"].as_str().is_some_and(|s| !s.is_empty())
+                && c["contentHash"].as_str().is_some_and(|s| !s.is_empty())
+        });
+    missing_dependency || command_consent
 }
 
 async fn get_line(state: &Shared, thread: &Value) -> String {

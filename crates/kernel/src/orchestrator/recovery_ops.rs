@@ -735,6 +735,14 @@ fn claim_change(
                     return Err("接手成员或模型配置已变化，请重新核对".into());
                 }
             }
+            if super::recovery_state::blocked_for_command_consent(run) {
+                let status = super::recovery_state::command_consent_status(conn, run).map_err(|e| e.message)?;
+                if status.as_deref() != Some("approved") {
+                    return Err("检查命令尚未允许，请先到设置里确认".into());
+                }
+                next["commandConsent"] = Value::Null;
+                next["blockReason"] = Value::Null;
+            }
             if carry_on::open(run) {
                 // `run` has the lists of this click already.
                 let stored = runs::get_run(conn, s(run, "runId")).map_err(|e| e.message)?;
@@ -791,7 +799,7 @@ async fn not_begun(state: &Shared, run: &Value, why: String) -> String {
             if now[carry_on::CONTINUED].is_object() {
                 runs::mark_unstarted(&tx, &rid, &format!("没有开始：{told}。"))?;
             } else {
-                for key in ["phase", "settled", "resumed", "feedbackId", "publishIntent"] {
+                for key in ["phase", "settled", "resumed", "feedbackId", "publishIntent", "commandConsent", "blockReason"] {
                     now[key] = before[key].clone();
                 }
                 runs::save_run(&tx, &rid, &now)?;

@@ -74,6 +74,14 @@ export interface RecoverySuggestion {
   /** 能做、但职位不让接手的成员，和要给用户看的原因。只在职位限制生效、而且真有这样的成员时才有 */
   refused?: {id: string; name: string; message: string}[];
 }
+/** 停在 CHECK_PERMISSION 等用户确认工作区命令时才有：列出基底提交上的命令与当前状态，不新增同意按钮。 */
+export interface RecoveryCommandConsent {
+  status: import('./consent.js').WorkspaceCommandStatus;
+  source: string;
+  origin: string;
+  commands: import('./consent.js').WorkspaceCommand[];
+}
+
 export interface RecoveryPreview {
   sessionId: string;
   workspace: string;
@@ -103,4 +111,6 @@ export interface RecoveryPreview {
    * 点它要带回的是这里的 `shown`，不是外层的。
    */
   continues?: { tasks: string[]; shown: string };
+  /** 停在 CHECK_PERMISSION 等用户确认工作区命令时才有：列出基底提交上的命令与当前状态。 */
+  commandConsent?: RecoveryCommandConsent;
 }

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DeliveryBoard } from './DeliveryBoard';
 import { ConflictDecide } from './ConflictDecide';
-import { AlertCircle, History, RefreshCw, TriangleAlert } from 'lucide-react';
-import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
+import { AlertCircle, Ban, Check, Clock, History, RefreshCw, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { revealInvisibleCommandCharacters, type RecoveryAction, type RecoveryCommandConsent, type RecoveryPreview, type RecoveryTask } from '@agent-office/shared';
 import { ERROR_COPY } from '../api/errors';
 import { recoveryConfirmSignature } from '../localFolder/conflictDecisions.ts';
 import { shownFor } from '../store/recoverySlice';
@@ -63,6 +63,50 @@ export function taskNamer(tasks: readonly RecoveryTask[]): (id: string) => strin
 /** How often a task can still be started. A member that breaks off uses up more than one that comes to its end. */
 function triesText({ remaining, remainingRange: range }: RecoveryTask): string {
   return range ? `剩余 ${range[0]} 到 ${range[1]} 次（成员异常退出的话会少得更快）` : `剩余 ${remaining} 次`;
+}
+
+/** 图标和文字一起说检查命令的当前状态，不靠颜色。 */
+const commandConsentStatus: Record<RecoveryCommandConsent['status'], { text: string; icon: LucideIcon; cls: string }> = {
+  pending: { text: '等你确认', icon: Clock, cls: 'text-amber-700 dark:text-amber-300 border-amber-500/25 bg-amber-500/10' },
+  approved: { text: '已允许执行', icon: Check, cls: 'text-emerald-700 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/10' },
+  refused: { text: '已选择不执行', icon: Ban, cls: 'text-ao-secondary border-ao-hairline bg-ao-elevated' },
+};
+
+function CommandConsentSummary({ consent }: { consent: RecoveryCommandConsent }) {
+  const openSettings = useOfficeStore(s => s.openSettings);
+  const status = commandConsentStatus[consent.status];
+  const Icon = status.icon;
+  const lines = consent.commands.map(
+    c => `${revealInvisibleCommandCharacters(c.name)}: ${revealInvisibleCommandCharacters(c.command)}`,
+  );
+  return (
+    <section
+      aria-label="待确认的工作区检查命令"
+      data-testid="recovery-command-consent"
+      className="rounded-lg border border-ao-hairline bg-ao-subtle p-2.5 space-y-1.5"
+    >
+      <div className="flex flex-wrap items-center gap-1.5 text-ao-caption">
+        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${status.cls}`}>
+          <Icon aria-hidden="true" className="w-3 h-3 shrink-0" />
+          {status.text}
+        </span>
+        <span className="text-ao-secondary">共 {lines.length} 条命令</span>
+        <span className="text-ao-secondary">来自 {consent.origin}</span>
+      </div>
+      <pre
+        aria-label={`来自 ${consent.origin} 的检查命令`}
+        style={{ direction: 'ltr', unicodeBidi: 'bidi-override' }}
+        className="text-ao-caption font-mono text-ao-primary whitespace-break-spaces break-all bg-ao-canvas border border-ao-hairline rounded p-2"
+      >
+        {lines.join('\n')}
+      </pre>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={button} onClick={() => openSettings('routing')}>
+          {consent.status === 'approved' ? '查看工作区命令' : '前往设置确认命令'}
+        </button>
+      </div>
+    </section>
+  );
 }
 
 function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
@@ -386,7 +430,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
       <header className="flex items-start gap-2">
         <History className="mt-0.5 w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
         <div className="min-w-0 flex-1">
-          <h3 className="font-semibold text-ao-body text-ao-primary">{preview.goal || '任务批次'} · {tasks.some(t => t.checkpoint) ? '断点接力' : suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
+          <h3 className="font-semibold text-ao-body text-ao-primary">{preview.goal || '任务批次'} · {tasks.some(t => t.checkpoint) ? '断点接力' : suggestion ? '调整建议' : preview.commandConsent ? (preview.commandConsent.status === 'approved' ? '检查命令已允许' : '等待确认检查命令') : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
           {tasks.length > 0 && <p>{tasks.length} 项任务中，{counts.join('，')}</p>}
         </div>
         <button type="button" disabled={loading || !!pending} onClick={() => void refresh()}
@@ -395,6 +439,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
         </button>
       </header>
       {decision?.action !== 'resume' && <RelaySummary tasks={tasks} />}
+      {preview.commandConsent && <CommandConsentSummary consent={preview.commandConsent} />}
       {preview.reason !== suggestion?.reason && <p className="whitespace-pre-line">{preview.reason}</p>}
       <details>
         <summary className="cursor-pointer w-fit text-ao-primary">核对详情与文件 · {preview.runId} · 修订 {preview.revision}</summary>

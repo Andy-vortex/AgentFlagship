@@ -85,6 +85,142 @@ pub(super) fn blocked_after_review(run: &Value) -> bool {
         && matches!(s(run, "blockReason"), "CHECK_PERMISSION" | "INSUFFICIENT_EVIDENCE" | "REVIEW_NOT_PERMITTED" | "REVIEW_RANK")
 }
 
+/// Whether a planned `BLOCKED` run stopped at `CHECK_PERMISSION` because workspace commands need
+/// user consent (pending or refused, without hidden characters), and still holds its candidate
+/// work tree so the user can approve the commands and run "re-review only" (`all_reuse`).
+pub(super) fn blocked_for_command_consent(run: &Value) -> bool {
+    let path = s(run, "candidatePath");
+    let consent = &run["commandConsent"];
+    s(run, "phase") == "BLOCKED"
+        && s(run, "blockReason") == "CHECK_PERMISSION"
+        && run["cancelled"] != true
+        && runs::truthy(&run["planId"])
+        && run["allowAutoPublish"] == true
+        && !has_ended_task(run)
+        && !s(run, "candidateBranch").is_empty()
+        && !path.is_empty()
+        && !matches!(Path::new(path).try_exists(), Ok(false))
+        && consent.is_object()
+        && !s(consent, "requestId").is_empty()
+        && !s(consent, "contentHash").is_empty()
+        && consent["sha"] == run["candidateSha"]
+        && consent["commands"].as_array().is_some_and(|c| !c.is_empty())
+}
+
+/// Live consent status (`"approved"` / `"refused"` / `"pending"`) for a run stopped by
+/// [`blocked_for_command_consent`]. Recomputes the command hash and rejects hidden characters so a
+/// tampered record can never report `"approved"`.
+pub(super) fn command_consent_status(conn: &rusqlite::Connection, run: &Value) -> crate::error::ApiResult<Option<String>> {
+    if !blocked_for_command_consent(run) {
+        return Ok(None);
+    }
+    let consent = &run["commandConsent"];
+    let workspace_key = if run["workspaceKey"].is_string() { s(run, "workspaceKey") } else { s(run, "workspace") };
+    let source = s(consent, "source");
+    let expected_hash = s(consent, "contentHash");
+    let commands: Vec<crate::consent::Command> = consent["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some(crate::consent::Command { name: c["name"].as_str()?.to_string(), command: c["command"].as_str()?.to_string() })
+        })
+        .collect();
+    if commands.is_empty()
+        || crate::consent::unsafe_reason(source, &commands).is_some()
+        || crate::consent::command_hash(workspace_key, source, &commands) != expected_hash
+    {
+        return Ok(Some("refused".into()));
+    }
+    if crate::consent::is_approved(conn, workspace_key, source, &commands)? {
+        return Ok(Some("approved".into()));
+    }
+    let refused = crate::consent::list_requests(conn, Some(workspace_key))?
+        .into_iter()
+        .any(|r| r["contentHash"] == expected_hash && r["status"] == "refused");
+    Ok(Some(if refused { "refused" } else { "pending" }.into()))
+}
+
+/// Whether a `BLOCKED` run is kept in recovery (either passed review or awaiting command consent).
+pub(super) fn blocked_kept(run: &Value) -> bool {
+    blocked_after_review(run) || blocked_for_command_consent(run)
+}
+
+/// Fills recovery preview fields for a run stopped by [`blocked_for_command_consent`].
+pub(super) fn apply_command_consent(
+    run: &Value,
+    crew: &Crew,
+    status: Option<&str>,
+    reusable: bool,
+    preview: &mut Value,
+    rows: &mut [Value],
+    actions: &mut Vec<&'static str>,
+) -> Result<(), String> {
+    if rows.is_empty() || !reusable {
+        return Err("无法复用全部交付".into());
+    }
+    let status = status.unwrap_or("pending");
+    preview["commandConsent"] = json!({
+        "status": status,
+        "source": run["commandConsent"]["source"],
+        "origin": run["commandConsent"]["origin"],
+        "commands": run["commandConsent"]["commands"],
+    });
+    if status == "approved" {
+        let lists = super::lineup::resumed(crew, run);
+        actions.push("resume");
+        preview["shown"] = json!(super::shown::resume(run, &lists));
+        for (id, next) in lists {
+            if let Some(row) = rows.iter_mut().find(|r| r["id"] == id.as_str()) {
+                if next.changed {
+                    row["agreed"] = json!(super::lineup::kept(run, &id));
+                }
+                row["routes"] = json!(next.entries);
+            }
+        }
+        preview["reason"] = json!("检查命令已允许，可只重新验收当前候选，不重做实现，合入前另行确认");
+    } else if status == "refused" {
+        preview["reason"] = json!(
+            "你已选择不执行检查命令，候选已保留，未执行也未合入。如不再继续，可点“保留现场并结束”；若改主意，可到「设置 → 模型调度」的“工作区命令”里允许后再回来重新核对。"
+        );
+    } else {
+        preview["reason"] = json!(
+            "检查命令尚未确认，候选已保留，不会执行命令也不会合入。请先到「设置 → 模型调度」的“工作区命令”里查看并确认，再回到这里点“重新核对”后仅重新验收。"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn git_base(run: &Value) -> Result<Base, String> {
+    let (repository, original_sha, original_branch) = (s(run, "repository"), s(run, "originalSha"), s(run, "originalBranch"));
+    if repository.is_empty() || original_sha.is_empty() || original_branch.is_empty() {
+        return Err("缺少审批时的 Git 基线，请重新规划".into());
+    }
+    Ok(Base {
+        repository: repository.into(),
+        original_sha: original_sha.into(),
+        original_branch: original_branch.into(),
+        workspace: s(run, "workspace").into(),
+    })
+}
+
+/// The candidate of a run that is only looked at, when it is still as the run left it; otherwise why it cannot be read.
+pub(super) async fn view_candidate(run: &Value, base: Option<&Base>, answers: &Answers) -> Result<RunIntegration, String> {
+    let (path, branch, sha) = (s(run, "candidatePath"), s(run, "candidateBranch"), s(run, "candidateSha"));
+    let Some(base) = base.filter(|_| !path.is_empty() && !branch.is_empty() && !sha.is_empty()) else {
+        return Err("没有候选工作树的完整记录".into());
+    };
+    RunIntegration::reconnect_in(answers, base, Path::new(path), branch, sha).await.map_err(|error| error.to_string())
+}
+
+/// For a run on a local folder: why nothing can be done with its copy when a removal of the project stopped on its way.
+pub(super) async fn stopped_removal(state: &crate::server::Shared, run: &Value) -> Option<String> {
+    if run["targetKind"] != crate::local::work::LOCAL_FOLDER {
+        return None;
+    }
+    crate::local::work::stopped_removal(state, s(run, "workspaceKey")).await
+}
+
 /// The review that was given in the end passed, but by another one than the run is recorded for: a run of an earlier
 /// version, which began with the plan of the supervisor before. Nothing merges it, as the record does not agree with
 /// itself. What its members made was paid for: it is kept, and the recovery list says where it is.
@@ -201,6 +337,8 @@ pub fn decision_of(run: &Value) -> RunDecision {
         "BLOCKED" | "NEEDS_REWORK" if sent_back(run) => RunDecision::CanLand,
         // Its review passed, and only the merge was stopped: the user's click lands it.
         "BLOCKED" if blocked_after_review(run) => RunDecision::CanLand,
+        // Stopped before review for workspace command consent: candidate is kept for re-review once approved.
+        "BLOCKED" if blocked_for_command_consent(run) => RunDecision::CanLand,
         _ => RunDecision::None,
     }
 }

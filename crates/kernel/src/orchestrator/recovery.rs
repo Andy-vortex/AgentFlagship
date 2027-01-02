@@ -22,8 +22,12 @@ use super::position_limits::{self, Held as ByPosition};
 pub use super::recovery_policy::assert_policy_of_landed;
 pub(crate) use super::recovery_policy::{PolicyError, check_policy, paused_half_for_policy};
 pub use super::recovery_policy::{assert_policy, assert_policy_of_landed_at, policy_stands};
-use super::recovery_state::{self, RunDecision, merge_refused, sent_back, stage_refused_tasks};
-pub(super) use super::recovery_state::{blocked_after_review, has_stage_refused, passed_without_plan, reviewed_by_another};
+use super::recovery_state::{
+    self, RunDecision, blocked_kept, command_consent_status, git_base, merge_refused, sent_back, stage_refused_tasks, view_candidate,
+};
+pub(super) use super::recovery_state::{
+    blocked_after_review, blocked_for_command_consent, has_stage_refused, passed_without_plan, reviewed_by_another, stopped_removal,
+};
 use super::runs;
 use super::stopping::has_ended_task;
 use super::take_back;
@@ -115,9 +119,7 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
         }
         "PUBLISHED" | "NO_CHANGES" => live.is_none() && !settled && run["schemaVersion"] == 1,
         "BLOCKED" => {
-            sent_back(run)
-                || has_stage_refused(run)
-                || ((blocked_after_review(run) || reviewed_by_another(run)) && (live.is_none() || settled))
+            sent_back(run) || has_stage_refused(run) || ((blocked_kept(run) || reviewed_by_another(run)) && (live.is_none() || settled))
         }
         "NEEDS_REWORK" => sent_back(run) || has_stage_refused(run),
         _ => false,
@@ -190,19 +192,6 @@ fn still_there(error: &PolicyError, local: bool) -> String {
     format!("{what}。成果已经通过复核，还在：{then}，在这里点“{button}”就能用上，不用重新派工。")
 }
 
-fn git_base(run: &Value) -> Result<Base, String> {
-    let (repository, original_sha, original_branch) = (s(run, "repository"), s(run, "originalSha"), s(run, "originalBranch"));
-    if repository.is_empty() || original_sha.is_empty() || original_branch.is_empty() {
-        return Err("缺少审批时的 Git 基线，请重新规划".into());
-    }
-    Ok(Base {
-        repository: repository.into(),
-        original_sha: original_sha.into(),
-        original_branch: original_branch.into(),
-        workspace: s(run, "workspace").into(),
-    })
-}
-
 // ---------------------------------------------------------------------------------------------
 // RunRecovery.inspect
 
@@ -229,6 +218,7 @@ struct Facts {
     /// The base parts of the write-back digest for a local folder run.
     write_back_parts: Option<[Value; 3]>,
     crew: Crew,
+    command_consent_status: Option<String>,
 }
 
 async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
@@ -250,12 +240,14 @@ async fn facts(state: &Shared, run: &Value) -> ApiResult<Facts> {
                 }
             }
             let write_back_parts = if run["targetKind"] == LOCAL_FOLDER { Some(super::shown::write_back_parts(conn, &run)?) } else { None };
+            let command_consent_status = command_consent_status(conn, &run)?;
             Ok(Facts {
                 approved: assert_approved(conn, &run).map(|(t, _)| t),
                 policy: check_policy(conn, &run),
                 threads,
                 write_back_parts,
                 crew,
+                command_consent_status,
             })
         })
         .await
@@ -304,7 +296,7 @@ pub async fn inspect(state: &Shared, run: &Value, agents: &[Value], active: bool
 /// Adds "续做" to what the user can do with a run that waits with work cut short, or says why it cannot go on.
 /// Whether that is since the tries are used up.
 async fn offer_to_go_on(state: &Shared, run: &Value, agents: &[Value], answers: &Answers, found: &mut Inspection) -> ApiResult<bool> {
-    if arr(&found.preview["actions"]).iter().any(|a| a == "prepare") {
+    if arr(&found.preview["actions"]).iter().any(|a| a == "prepare") || blocked_for_command_consent(run) {
         return Ok(false); // the check of it comes first
     }
     if s(&found.preview, "reason").starts_with(LANDED) {
@@ -497,7 +489,8 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     }
     let phase = s(run, "phase");
     let blocked_passed = blocked_after_review(run);
-    let reviewing = (phase == "BLOCKED" && !blocked_passed) || phase == "NEEDS_REWORK";
+    let command_consent = blocked_for_command_consent(run);
+    let reviewing = (phase == "BLOCKED" && !blocked_passed && !command_consent) || phase == "NEEDS_REWORK";
     // A run on a local folder can always be ended: until then it keeps the copy where it is.
     if !active && (!reviewing || local) {
         actions.push("end");
@@ -937,6 +930,16 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 }
                 actions.push("prepare");
                 preview["reason"] = json!("离线准备并只重验原提交，不重新派工、不自动合入");
+            } else if command_consent {
+                recovery_state::apply_command_consent(
+                    run,
+                    &facts.crew,
+                    facts.command_consent_status.as_deref(),
+                    all_reuse && integration.is_some(),
+                    &mut preview,
+                    &mut rows,
+                    &mut actions,
+                )?;
             } else if phase == "REVIEWED"
                 || blocked_passed
                 || (phase == "INTERRUPTED"
@@ -1028,7 +1031,11 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 });
             }
         }
-        if run["dismissed"] != true && run["blockReason"] != "MISSING_DEPENDENCY" && !rows.iter().any(|r| r["status"] == "blocked") {
+        if run["dismissed"] != true
+            && run["blockReason"] != "MISSING_DEPENDENCY"
+            && !command_consent
+            && !rows.iter().any(|r| r["status"] == "blocked")
+        {
             let failure = reviewing
                 .then(|| {
                     let reasons: Vec<String> =
@@ -1140,15 +1147,6 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         }
     }
     finish(preview, rows, actions, integration, halted.map(|(_, why)| why), halted_by_task, unread, delivered, unrecorded_head)
-}
-
-/// The candidate of a run that is only looked at, when it is still as the run left it; otherwise why it cannot be read.
-async fn view_candidate(run: &Value, base: Option<&Base>, answers: &Answers) -> Result<RunIntegration, String> {
-    let (path, branch, sha) = (s(run, "candidatePath"), s(run, "candidateBranch"), s(run, "candidateSha"));
-    let Some(base) = base.filter(|_| !path.is_empty() && !branch.is_empty() && !sha.is_empty()) else {
-        return Err("没有候选工作树的完整记录".into());
-    };
-    RunIntegration::reconnect_in(answers, base, Path::new(path), branch, sha).await.map_err(|error| error.to_string())
 }
 
 /// Inspects an ordinary run (planned or planless) whose completed delivery failed to stage into the
@@ -1366,14 +1364,6 @@ pub async fn agents(state: &Shared, supervisor: &str) -> Vec<Value> {
         .collect()
 }
 
-/// For a run on a local folder: why nothing can be done with its copy when a removal of the project stopped on its way.
-pub(super) async fn stopped_removal(state: &Shared, run: &Value) -> Option<String> {
-    if run["targetKind"] != LOCAL_FOLDER {
-        return None;
-    }
-    crate::local::work::stopped_removal(state, s(run, "workspaceKey")).await
-}
-
 /// `recoveryPreviews`.
 pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]) -> ApiResult<Vec<Value>> {
     let workspace = &session["workspacePath"];
@@ -1398,7 +1388,7 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         // A run on a local folder that waits for its user, or can only be looked at and ended: always shown.
         let kept = run["targetKind"] == LOCAL_FOLDER && recovery_state::decision_of(run) != RunDecision::None;
         if !kept
-            && !blocked_after_review(run)
+            && !blocked_kept(run)
             && !reviewed_by_another(run)
             && !stage_refused
             && !preview["suggestion"].is_object()

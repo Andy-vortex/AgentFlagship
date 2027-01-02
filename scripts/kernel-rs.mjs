@@ -97,6 +97,7 @@ export const FILE_SECONDS = {
   'mcp-stdio.test.ts': 58,
   'flow-api-worker.test.ts': 29,
   'flow-approval.test.ts': 73,
+  'flow-check-permission-kept.test.ts': 120,
   'flow-checkpoint.test.ts': 90,
   'flow-containment-posix.test.ts': 1,
   'flow-containment-windows.test.ts': 35,

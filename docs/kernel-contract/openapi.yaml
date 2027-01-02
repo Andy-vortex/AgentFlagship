@@ -10934,6 +10934,28 @@ components:
           required:
             - "tasks"
             - "shown"
+        commandConsent:
+          type: "object"
+          description: "Only while a planned run is held at `CHECK_PERMISSION` awaiting user consent for workspace verification commands: baseline commands, origin, and live consent status."
+          properties:
+            status:
+              enum:
+                - "pending"
+                - "approved"
+                - "refused"
+            source:
+              type: "string"
+            origin:
+              type: "string"
+            commands:
+              type: "array"
+              items:
+                $ref: "#/components/schemas/WorkspaceCommand"
+          required:
+            - "status"
+            - "source"
+            - "origin"
+            - "commands"
       required:
         - "sessionId"
         - "workspace"

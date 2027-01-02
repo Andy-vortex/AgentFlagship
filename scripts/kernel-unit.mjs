@@ -23,7 +23,7 @@ const CRASH_MATRICES = [
 // The modules of the orchestrator are named one by one, in one of the lists below or by `local_`: a new one
 // is in no shard, and the check fails, until somebody who knows how long its tests take on Windows puts it in one.
 // Each is known by the start of its name. The slowest, whole runs, are the first three lists.
-const ORCHESTRATOR_RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'dlv2d_rounds_tests::', 'dlv2d_tests::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
+const ORCHESTRATOR_RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'check_permission_kept_tests::', 'dlv2d_rounds_tests::', 'dlv2d_tests::', 'lineup_flow_tests::', 'recovery_', 'worker'].map(m => 'orchestrator::' + m);
 // Those that go on after a stop or a restart, and what is kept of a try that is done again.
 const ORCHESTRATOR_CARRY = ['accdlv2c2_tests::', 'carry_on::', 'dlv2e_tests::', 'kept_refs::'].map(m => 'orchestrator::' + m);
 // Those held to what a position allows, with the review of a batch and with work that comes late.

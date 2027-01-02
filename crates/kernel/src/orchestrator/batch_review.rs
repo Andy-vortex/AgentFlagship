@@ -328,6 +328,12 @@ pub fn describe_blocked(request: &Value) -> String {
     )
 }
 
+/// Same as [`describe_blocked`] when the candidate is kept for the recovery list: once approved,
+/// the user re-reviews the kept candidate without re-dispatching workers.
+fn describe_blocked_kept(request: &Value) -> String {
+    describe_blocked(request).replace("确认后重新发起即可。", "确认后在恢复区点“仅重新验收”即可，不用重新派工。")
+}
+
 pub(super) fn checks_of(policy: &Value, key: &str) -> Vec<String> {
     policy["approvedVerificationChecksByWorkspace"][key]
         .as_array()
@@ -423,6 +429,9 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     let stored = state.db.call(move |conn| super::runs::get_run(conn, &id)).await.map_err(|e| e.message)?;
     let stored = stored.unwrap_or(Value::Null);
     forget_silence(&mut run.evidence, &stored);
+    if run.evidence.contains_key("commandConsent") || stored["commandConsent"].is_object() {
+        run.evidence.insert("commandConsent".into(), Value::Null);
+    }
     // Only a plan the user approved has a way on in the recovery list (`recovery::blocked_after_review`).
     let kept = run.allow_auto_publish && super::runs::truthy(&stored["planId"]);
     let base = integration.original_head.clone();
@@ -539,8 +548,23 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
         return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
     }
     if let Some(request) = request.as_ref().filter(|r| r["status"] != "approved") {
+        let planned_kept = super::runs::truthy(&stored["planId"]) && stored["allowAutoPublish"] == true;
         run.evidence.insert("blockReason".into(), json!("CHECK_PERMISSION"));
-        return Ok(Outcome::Done { phase: "BLOCKED", result: describe_blocked(request), reviewed: false, keep: true });
+        if planned_kept {
+            run.evidence.insert(
+                "commandConsent".into(),
+                json!({
+                    "requestId": request["id"],
+                    "contentHash": request["contentHash"],
+                    "source": request["source"],
+                    "origin": request["origin"],
+                    "commands": request["commands"],
+                    "sha": sha,
+                }),
+            );
+        }
+        let result = if planned_kept { describe_blocked_kept(request) } else { describe_blocked(request) };
+        return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
     }
     let approvals = if set.is_some() {
         let k = key.clone();
