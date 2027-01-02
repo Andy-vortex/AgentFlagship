@@ -653,6 +653,16 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
             stored.is_some_and(|stored| super::recovery::blocked_after_review(&stored) || super::recovery::reviewed_by_another(&stored))
         })
     };
+    let kept_for_review = planned
+        && phase == "BLOCKED"
+        && !run.cancelled
+        && run.stops.ended_tasks().is_empty()
+        && !passed
+        && candidate.as_ref().is_some_and(|c| !sha.is_empty() && sha != c.original_head)
+        && matches!(
+            run.evidence.get("blockReason").and_then(Value::as_str),
+            Some("REVIEW_NOT_PERMITTED" | "REVIEW_RANK" | "REVIEW_UNAVAILABLE")
+        );
     if let Some(c) = &candidate
         && !(relay && phase == "INTERRUPTED" && !run.cancelled)
         && !(phase == "INTERRUPTED" && refused_open)
@@ -660,6 +670,7 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
         && !stage_refused_open
         && !retain_for_checks(phase, &run.evidence, planned)
         && !kept_for_click
+        && !kept_for_review
         // The user's click goes on with it.
         && !(waits || (resumed || run.allow_auto_publish && local) && phase == "REVIEWED")
         && let Err(e) = c.close(keep).await

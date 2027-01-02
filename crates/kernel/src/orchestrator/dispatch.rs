@@ -1117,8 +1117,26 @@ async fn pump(state: &Shared, run_ref: RunRef) {
             }
             continue;
         }
+        let mut fit = Vec::new();
+        let mut supervisor_refusal: Option<String> = None;
+        let attempts_now = run.attempts();
+        for p in allowed {
+            if let Ok(org) = crew.positions.read()
+                && let Err(refused) = supervise::may_start_member(org, &crew.agents, &run.supervisor_id, &attempts_now, &[p.agent()])
+            {
+                supervisor_refusal.get_or_insert(refused.message);
+                continue;
+            }
+            fit.push(p);
+        }
+        if fit.is_empty() {
+            if let Some(why) = supervisor_refusal {
+                barred.push((id, why));
+            }
+            continue;
+        }
         // `isBusy(agent.id, agent.providerId)`: one member per provider at a time.
-        let free = allowed.into_iter().find(|p| !registry.busy_with(p.agent(), p.provider()));
+        let free = fit.into_iter().find(|p| !registry.busy_with(p.agent(), p.provider()));
         let Some(pinned) = free else { continue };
         let Some(agent) = crew.agents.iter().find(|a| a["id"] == pinned.agent() && a["kind"] == pinned.kind()).cloned() else {
             continue;

@@ -85,6 +85,29 @@ pub(super) fn blocked_after_review(run: &Value) -> bool {
         && matches!(s(run, "blockReason"), "CHECK_PERMISSION" | "INSUFFICIENT_EVIDENCE" | "REVIEW_NOT_PERMITTED" | "REVIEW_RANK")
 }
 
+/// Whether a `BLOCKED` run has a delivered candidate that stopped before passing review because of
+/// reviewer position / permission / availability (`REVIEW_NOT_PERMITTED`, `REVIEW_RANK`, `REVIEW_UNAVAILABLE`).
+/// `finish::report` keeps the candidate worktree when planned, and recovery lists these so the user
+/// can re-review without re-running workers once restored, or view and end them.
+pub(super) fn blocked_before_review(run: &Value) -> bool {
+    s(run, "phase") == "BLOCKED"
+        && run["cancelled"] != true
+        && run["dismissed"] != true
+        && !has_review(run)
+        && !has_ended_task(run)
+        && !s(run, "candidateBranch").is_empty()
+        && !s(run, "candidateSha").is_empty()
+        && run["candidateSha"] != run["originalSha"]
+        && matches!(s(run, "blockReason"), "REVIEW_NOT_PERMITTED" | "REVIEW_RANK" | "REVIEW_UNAVAILABLE")
+}
+
+/// A `blocked_before_review` run that has an approved plan and its candidate worktree still on disk,
+/// so it can be re-reviewed without re-running workers once permission/supervisor is restored.
+pub(super) fn can_re_review(run: &Value) -> bool {
+    let path = s(run, "candidatePath");
+    blocked_before_review(run) && runs::truthy(&run["planId"]) && !path.is_empty() && !matches!(Path::new(path).try_exists(), Ok(false))
+}
+
 /// The review that was given in the end passed, but by another one than the run is recorded for: a run of an earlier
 /// version, which began with the plan of the supervisor before. Nothing merges it, as the record does not agree with
 /// itself. What its members made was paid for: it is kept, and the recovery list says where it is.
@@ -201,6 +224,9 @@ pub fn decision_of(run: &Value) -> RunDecision {
         "BLOCKED" | "NEEDS_REWORK" if sent_back(run) => RunDecision::CanLand,
         // Its review passed, and only the merge was stopped: the user's click lands it.
         "BLOCKED" if blocked_after_review(run) => RunDecision::CanLand,
+        // Delivered candidate blocked before review by position/permission/availability: can re-review when planned.
+        "BLOCKED" if can_re_review(run) => RunDecision::CanLand,
+        "BLOCKED" if blocked_before_review(run) => RunDecision::ViewOrEndOnly,
         _ => RunDecision::None,
     }
 }
@@ -265,6 +291,102 @@ pub(super) async fn view_row(
             (row["files"], row["sha"]) = (json!(files), sha);
         }
         Err(why) => tell("blocked", format!("已收进候选分支 `{branch}`，这一轮不会合入（这次没能核对文件：{why}）")),
+    }
+    None
+}
+
+/// For a run on a local folder: why nothing can be done with its copy when a removal of the project stopped on its way.
+pub(super) async fn stopped_removal(state: &crate::server::Shared, run: &Value) -> Option<String> {
+    if run["targetKind"] != crate::local::work::LOCAL_FOLDER {
+        return None;
+    }
+    crate::local::work::stopped_removal(state, s(run, "workspaceKey")).await
+}
+
+/// [`PolicyError`] for a result that passed its review and is kept: nothing has to be done again.
+pub(super) fn still_there(error: &super::recovery_policy::PolicyError, local: bool) -> String {
+    let (what, then) = match error {
+        super::recovery_policy::PolicyError::Unreadable(_) => ("授权的记录现在读不出来，没法核对", "等能读出来以后"),
+        super::recovery_policy::PolicyError::Revoked(why) => (why.trim_end_matches("，请重新审批"), "把它改回批准这个方案时的样子以后"),
+    };
+    let button = if local { crate::local::publish::BTN_PUBLISH } else { super::recovery::BTN_MERGE };
+    format!("{what}。成果已经通过复核，还在：{then}，在这里点“{button}”就能用上，不用重新派工。")
+}
+
+pub(super) fn git_base(run: &Value) -> Result<Base, String> {
+    let (repository, original_sha, original_branch) = (s(run, "repository"), s(run, "originalSha"), s(run, "originalBranch"));
+    if repository.is_empty() || original_sha.is_empty() || original_branch.is_empty() {
+        return Err("缺少审批时的 Git 基线，请重新规划".into());
+    }
+    Ok(Base {
+        repository: repository.into(),
+        original_sha: original_sha.into(),
+        original_branch: original_branch.into(),
+        workspace: s(run, "workspace").into(),
+    })
+}
+
+/// The candidate of a run that is only looked at, when it is still as the run left it; otherwise why it cannot be read.
+pub(super) async fn view_candidate(run: &Value, base: Option<&Base>, answers: &Answers) -> Result<RunIntegration, String> {
+    let (path, branch, sha) = (s(run, "candidatePath"), s(run, "candidateBranch"), s(run, "candidateSha"));
+    let Some(base) = base.filter(|_| !path.is_empty() && !branch.is_empty() && !sha.is_empty()) else {
+        return Err("没有候选工作树的完整记录".into());
+    };
+    RunIntegration::reconnect_in(answers, base, Path::new(path), branch, sha).await.map_err(|error| error.to_string())
+}
+
+/// The project's files are still as a merge of `run` left them that broke off in the middle, or nobody can say
+/// whether they are; `None` when they are not.
+pub(super) async fn left_by_a_merge(run: &Value, base: &Base) -> Option<String> {
+    let begun = run[super::batch_review::MERGE_LEFT] == true || run["interruptedPhase"] == "PUBLISHING";
+    if !begun || run["targetKind"] == crate::local::work::LOCAL_FOLDER || !Path::new(&base.workspace).is_dir() {
+        return None;
+    }
+    match git_run::left_half(base, s(run, "candidateSha"), s(run, "candidateBranch")).await {
+        Ok(left) => left,
+        Err(why) => {
+            Some(format!("{why}。上次合入没有做完，没能查清项目文件夹里有没有那时留下的半成品。请先不要提交项目里的改动，稍后再核对一次。"))
+        }
+    }
+}
+
+/// Truthful card reason for a planless `blocked_before_review` run (view/end-only).
+pub(super) async fn told_planless_blocked(answers: &Answers, run: &Value) -> String {
+    let why = s(run, "summary").split("\n\n").next().unwrap_or_default().trim();
+    let place = super::kept_refs::candidate_now(answers, run).await;
+    format!("{why} {place}取用后可以点“{}”收掉这一轮。", crate::local::publish::BTN_END)
+}
+
+/// Why a `blocked_before_review` run still cannot re-review right now (`None` once restored).
+pub(super) async fn review_still_blocked(
+    state: &crate::server::Shared,
+    run: &Value,
+    agents: &[Value],
+    unread: Option<&str>,
+    org_refused: Option<String>,
+) -> Option<String> {
+    if let Some(why) = unread {
+        return Some(format!(
+            "这一轮的成员交付已完成、候选已保留，但现在读不到组织架构：{why}等恢复后再点继续，不用重新派工；也可以点“保留现场并结束”。"
+        ));
+    }
+    if let Some(why) = org_refused {
+        return Some(format!(
+            "这一轮的成员交付已完成、候选已保留，但现在还不能复核：{}。恢复复核权限后，可以在这里只重新复核，不用重新派工；也可以点“保留现场并结束”。",
+            why.trim_end_matches('。')
+        ));
+    }
+    if s(run, "blockReason") == "REVIEW_UNAVAILABLE" {
+        let sup = super::planner::find_agent(agents, s(run, "supervisorId")).filter(|a| a["id"] == run["supervisorId"]);
+        let policy_now = state.db.call(|c| super::store::read_policy(c)).await.unwrap_or(Value::Null);
+        let key = s(run, "workspaceKey");
+        let cli_ok = run["policy"]["cliReviewByWorkspace"][key] == true && policy_now["cliReviewByWorkspace"][key] == true;
+        if super::batch_review::pick_reviewer(state, sup, cli_ok).await.is_none() {
+            return Some(
+                "这一轮的成员交付已完成、候选已保留，但原主控当前仍不可复核。恢复主控配置或复核授权后，可以在这里只重新复核，不用重新派工；也可以点“保留现场并结束”。"
+                    .into(),
+            );
+        }
     }
     None
 }

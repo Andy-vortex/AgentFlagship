@@ -116,6 +116,28 @@ pub fn start_facts(state: &AppState, conn: &Connection, ways: &[(String, Way)], 
     Ok((effective::facts_of(&org, ways), needed.lists(&org, &agents)))
 }
 
+/// Before starting one more member for a run that is already on record (waiting, reassigned, downstream,
+/// or reworked): asks the same question as [`still_begins`] (`held_up` + [`sees_through`]) against the
+/// run's `Applied::for_run`, everyone who has already worked on it, and `workers` about to be given work.
+pub fn may_start_member(org: &Applied, agents: &[Value], supervisor: &str, attempts: &[Value], workers: &[&str]) -> ApiResult<()> {
+    if !org.in_force() {
+        return Ok(());
+    }
+    let mut all: Vec<&str> = attempts.iter().filter_map(|a| a["agentId"].as_str()).map(|id| member(agents, id)).collect();
+    for w in workers {
+        let id = member(agents, w);
+        if !all.contains(&id) {
+            all.push(id);
+        }
+    }
+    let lead = member(agents, supervisor);
+    let everybody: Vec<&str> = [lead].into_iter().chain(all.iter().copied()).collect();
+    if let Some(why) = held_up(org, agents, &everybody) {
+        return Err(ApiError::conflict(format!("{NOT_GIVEN}{why}"), Some(POSITION_LOST_CODE)));
+    }
+    sees_through(org, agents, lead, &all)
+}
+
 /// The same of a run that has a record, where it is registered: the organization may have changed since the record was
 /// written, or since the run was cut off. Everybody who worked on it counts too, and what it began under, as the review
 /// asks at its end (`batch_review`). `needed`: of the tasks that are still to be done. The lists it goes on with; `None`
@@ -127,14 +149,10 @@ pub fn still_begins(state: &AppState, conn: &Connection, run_id: &str, needed: N
     let run = runs::get_run(conn, run_id)?.unwrap_or(Value::Null);
     let org = Applied::for_run(conn, &run)?;
     let agents = state.agents_in(conn, None)?;
-    let mut workers = needed.workers();
-    workers.extend(run["attempts"].as_array().into_iter().flatten().filter_map(|a| a["agentId"].as_str()).map(str::to_string));
-    let workers: Vec<&str> = workers.iter().map(|id| member(&agents, id)).collect();
-    let everybody: Vec<&str> = [member(&agents, needed.supervisor)].into_iter().chain(workers.iter().copied()).collect();
-    if let Some(why) = held_up(&org, &agents, &everybody) {
-        return Err(ApiError::conflict(format!("{NOT_GIVEN}{why}"), Some(POSITION_LOST_CODE)));
-    }
-    sees_through(&org, &agents, needed.supervisor, &workers)?;
+    let workers = needed.workers();
+    let workers: Vec<&str> = workers.iter().map(String::as_str).collect();
+    let attempts = run["attempts"].as_array().map(Vec::as_slice).unwrap_or_default();
+    may_start_member(&org, &agents, needed.supervisor, attempts, &workers)?;
     Ok(Some(needed.lists(&org, &agents)))
 }
 

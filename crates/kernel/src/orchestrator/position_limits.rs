@@ -602,11 +602,15 @@ pub fn takes_on(crew: &Crew, task: &Value, held: &Held, member: &str) -> bool {
 }
 
 /// Why a candidate member cannot take over `held` due to position limits; `None` if not refused by position.
-fn refusal_reason(crew: &Crew, task: &Value, held: &Held, member: &str) -> Option<String> {
+fn refusal_reason(crew: &Crew, run: &Value, task: &Value, held: &Held, member: &str) -> Option<String> {
     if let Some(why) = crew.against_member(task, member, Way::Recovery) {
         return Some(why);
     }
     let applied = crew.positions.read().ok()?;
+    let attempts = run["attempts"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if let Err(refused) = crate::org::supervise::may_start_member(applied, &crew.agents, &crew.supervisor, attempts, &[member]) {
+        return Some(refused.message);
+    }
     if applied.lost_position(member) {
         return Some(unreadable("成员的职位已经不在了").message);
     }
@@ -650,6 +654,12 @@ pub fn way_out(
         if known || !fits || !takes_on(crew, task, held, member) {
             continue;
         }
+        let all_attempts = run["attempts"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if let Ok(applied) = crew.positions.read()
+            && crate::org::supervise::may_start_member(applied, &crew.agents, &crew.supervisor, all_attempts, &[member]).is_err()
+        {
+            continue;
+        }
         let routes = lineup::shown(&crew.takeover(task, Some(member)));
         if routes.is_empty() {
             continue;
@@ -679,7 +689,7 @@ pub fn way_out(
             if !fits {
                 continue;
             }
-            if let Some(why) = refusal_reason(crew, task, held, member) {
+            if let Some(why) = refusal_reason(crew, run, task, held, member) {
                 refused.push(json!({"id": member, "name": crew.name_of(member), "message": why}));
             }
         }

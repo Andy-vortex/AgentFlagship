@@ -92,6 +92,8 @@ pub struct Adjust<'a> {
     pub failure: Option<String>,
     /// The checks of that failure have no result, because git gave no answer.
     pub unanswered: bool,
+    /// The run stopped before review ever ran (e.g. reviewer permission/rank/availability), not because a check failed.
+    pub unreviewed: bool,
     pub exit_models: &'a HashMap<String, String>,
     /// The first task nobody can go on with whom the user agreed to, and who could instead.
     pub stuck: Option<(String, Vec<String>)>,
@@ -146,6 +148,9 @@ pub fn suggest(input: Adjust) -> Option<Value> {
     };
     if input.failure.is_some() && input.unanswered {
         return evidence("git 没有给出结果，检查没有得出结论，并不是检查没通过。候选还在，也没有合入，请稍后重新发起。");
+    }
+    if input.failure.is_some() && input.unreviewed {
+        return evidence("本轮尚未完成复核，候选已保留且未合入。请查看停下的原因与候选提交，暂不重跑。");
     }
     if input.failure.is_some() {
         return evidence("检查未通过，缺少失败检查与具体任务的对应记录。请核对检查输出和候选提交，暂不重跑。");
@@ -235,6 +240,7 @@ mod tests {
             invalidated: &invalidated,
             failure: None,
             unanswered: false,
+            unreviewed: false,
             exit_models: &exits,
             stuck: None,
         })
@@ -335,6 +341,7 @@ mod tests {
             invalidated: &[],
             failure: Some("secret-log: retry D".into()),
             unanswered: false,
+            unreviewed: false,
             exit_models: &exits,
             stuck: None,
         })
@@ -374,6 +381,7 @@ mod tests {
             invalidated: &[],
             failure: None,
             unanswered: false,
+            unreviewed: false,
             exit_models: &exits,
             stuck: None,
         })

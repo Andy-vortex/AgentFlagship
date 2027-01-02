@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 
 use super::adjustment::{Adjust, affected, can_resume_with, suggest};
-use super::batch_review::{MERGE_LEFT, NO_ANSWER};
+use super::batch_review::NO_ANSWER;
 use super::carry_on;
 use super::claude_quota::QuotaStop;
 use super::delivery::{has_review, held, may_check_target, returned, unfinished_of};
@@ -23,7 +23,9 @@ pub use super::recovery_policy::assert_policy_of_landed;
 pub(crate) use super::recovery_policy::{PolicyError, check_policy, paused_half_for_policy};
 pub use super::recovery_policy::{assert_policy, assert_policy_of_landed_at, policy_stands};
 use super::recovery_state::{self, RunDecision, merge_refused, sent_back, stage_refused_tasks};
-pub(super) use super::recovery_state::{blocked_after_review, has_stage_refused, passed_without_plan, reviewed_by_another};
+pub(super) use super::recovery_state::{
+    blocked_after_review, blocked_before_review, has_stage_refused, passed_without_plan, reviewed_by_another, stopped_removal,
+};
 use super::runs;
 use super::stopping::has_ended_task;
 use super::take_back;
@@ -117,7 +119,7 @@ pub fn visible(state: &Shared, run: &Value) -> bool {
         "BLOCKED" => {
             sent_back(run)
                 || has_stage_refused(run)
-                || ((blocked_after_review(run) || reviewed_by_another(run)) && (live.is_none() || settled))
+                || ((blocked_after_review(run) || blocked_before_review(run) || reviewed_by_another(run)) && (live.is_none() || settled))
         }
         "NEEDS_REWORK" => sent_back(run) || has_stage_refused(run),
         _ => false,
@@ -179,29 +181,6 @@ pub fn approved(conn: &Connection, run: &Value) -> ApiResult<Result<Approved, St
 
 /// The button of the recovery list that merges a Git project's result; `publish::BTN_PUBLISH` is that of a local folder.
 pub(super) const BTN_MERGE: &str = "合入候选提交";
-
-/// [`PolicyError`] for a result that passed its review and is kept: nothing has to be done again.
-fn still_there(error: &PolicyError, local: bool) -> String {
-    let (what, then) = match error {
-        PolicyError::Unreadable(_) => ("授权的记录现在读不出来，没法核对", "等能读出来以后"),
-        PolicyError::Revoked(why) => (why.trim_end_matches("，请重新审批"), "把它改回批准这个方案时的样子以后"),
-    };
-    let button = if local { publish::BTN_PUBLISH } else { BTN_MERGE };
-    format!("{what}。成果已经通过复核，还在：{then}，在这里点“{button}”就能用上，不用重新派工。")
-}
-
-fn git_base(run: &Value) -> Result<Base, String> {
-    let (repository, original_sha, original_branch) = (s(run, "repository"), s(run, "originalSha"), s(run, "originalBranch"));
-    if repository.is_empty() || original_sha.is_empty() || original_branch.is_empty() {
-        return Err("缺少审批时的 Git 基线，请重新规划".into());
-    }
-    Ok(Base {
-        repository: repository.into(),
-        original_sha: original_sha.into(),
-        original_branch: original_branch.into(),
-        workspace: s(run, "workspace").into(),
-    })
-}
 
 // ---------------------------------------------------------------------------------------------
 // RunRecovery.inspect
@@ -479,6 +458,11 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         preview["reason"] = json!(super::kept_refs::card_without_plan(answers, run).await);
         return finish(preview, rows, vec!["end"], None, None, HashMap::new(), unread, vec![], None);
     }
+    if blocked_before_review(run) && !active && !present(run, "planId") {
+        rows.iter_mut().for_each(|row| set(row, "blocked", "做完了，未复核，不会合入"));
+        preview["reason"] = json!(recovery_state::told_planless_blocked(answers, run).await);
+        return finish(preview, rows, vec!["end"], None, None, HashMap::new(), unread, vec![], None);
+    }
     if !present(run, "planId") {
         if !has_refused || active {
             for row in &mut rows {
@@ -497,7 +481,8 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     }
     let phase = s(run, "phase");
     let blocked_passed = blocked_after_review(run);
-    let reviewing = (phase == "BLOCKED" && !blocked_passed) || phase == "NEEDS_REWORK";
+    let blocked_review = blocked_before_review(run);
+    let reviewing = (phase == "BLOCKED" && !blocked_passed && !blocked_review) || phase == "NEEDS_REWORK";
     // A run on a local folder can always be ended: until then it keeps the copy where it is.
     if !active && (!reviewing || local) {
         actions.push("end");
@@ -532,8 +517,14 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
         }
     }
     let checked: Result<Option<&str>, String> = async {
-        let approved = facts.approved.clone()?;
-        let base = git_base(run)?;
+        let approved = facts.approved.clone().map_err(|why| {
+            if blocked_review {
+                format!("{why}。把主控换回原主控并恢复复核权限后，可以在这里只重新复核，不用重新派工；否则可以点“保留现场并结束”。")
+            } else {
+                why
+            }
+        })?;
+        let base = recovery_state::git_base(run)?;
         if !active && (prepare || !reviewing) {
             crate::git_version::need(&state.data_dir).await?;
             let (head, unclean) = match git_run::check_target_in(answers, &base).await {
@@ -546,9 +537,12 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
             if head == base.original_sha
                 && let Some(why) = unclean
             {
-                return Err(left_by_a_merge(run, &base).await.unwrap_or(why));
+                return Err(recovery_state::left_by_a_merge(run, &base).await.unwrap_or(why));
             }
-            facts.policy.clone().map_err(|e| if blocked_passed { still_there(&e, local) } else { e.message().to_string() })?;
+            facts
+                .policy
+                .clone()
+                .map_err(|e| if blocked_passed { recovery_state::still_there(&e, local) } else { e.message().to_string() })?;
             if head != base.original_sha {
                 let candidate = s(run, "candidateSha");
                 let reviewed = has_review(run) && run["review"]["sha"] == candidate && !candidate.is_empty();
@@ -990,8 +984,25 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 let lists = lineup::resumed(&facts.crew, run);
                 let open = |id: &str| rows.iter().any(|r| r["id"] == id && r["status"] != "reuse");
                 let nobody = lists.iter().find(|(id, next)| next.entries.is_empty() && open(id)).map(|(id, _)| id.clone());
-                // With nobody there is nothing to agree to: going on would only stop again.
-                if nobody.is_none() {
+                let review_blocked_reason: Option<String> = if blocked_review && all_reuse {
+                    let unread_why = facts.crew.positions.unread_info().map(|(why, _)| why);
+                    let org_refused = facts.crew.positions.read().ok().and_then(|org| {
+                        crate::org::supervise::may_start_member(
+                            org,
+                            &facts.crew.agents,
+                            &facts.crew.supervisor,
+                            &arr(&run["attempts"]),
+                            &[],
+                        )
+                        .err()
+                        .map(|e| e.message)
+                    });
+                    recovery_state::review_still_blocked(state, run, agents, unread_why, org_refused).await
+                } else {
+                    None
+                };
+                // With nobody (or a still-blocked reviewer) there is nothing to agree to: going on would only stop again.
+                if nobody.is_none() && review_blocked_reason.is_none() {
                     actions.push("resume");
                 }
                 preview["shown"] = json!(super::shown::resume(run, &lists));
@@ -1020,11 +1031,12 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                         format!("现在继续不了：“{title}”按组织架构不能派工。{why}")
                     }
                 }));
-                preview["reason"] = json!(match nobody {
-                    _ if let Some((_, why)) = &halted => why.clone(),
-                    Some(id) => format!("现在没有能做 {id} 的成员和模型，继续不了。请检查成员、额度和设置后重新核对。"),
-                    None if all_reuse => "只重新验收当前候选，不重做实现".into(),
-                    None => "继续剩余任务，合入前另行确认".into(),
+                preview["reason"] = json!(match (&review_blocked_reason, nobody) {
+                    (Some(why), _) => why.clone(),
+                    (None, _) if let Some((_, why)) = &halted => why.clone(),
+                    (None, Some(id)) => format!("现在没有能做 {id} 的成员和模型，继续不了。请检查成员、额度和设置后重新核对。"),
+                    (None, None) if all_reuse => "只重新验收当前候选，不重做实现".into(),
+                    (None, None) => "继续剩余任务，合入前另行确认".into(),
                 });
             }
         }
@@ -1051,6 +1063,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                 invalidated: &invalidated,
                 failure,
                 unanswered: run[NO_ANSWER] == true,
+                unreviewed: !run["review"].is_object(),
                 exit_models: &exit_models,
                 stuck,
             });
@@ -1060,8 +1073,23 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                     sg["alternatives"] = json!([]);
                     sg["reason"] = json!(format!("现在改派不了。{why}"));
                 } else if let Some(task) = tasks.iter().find(|t| t["id"] == sg["taskId"]) {
-                    // Whom a position keeps from taking over is no offer, but is named with the reason.
-                    let against = |a: &Value| facts.crew.against_member(task, s(a, "id"), Way::Recovery);
+                    // Whom a position keeps from taking over (or whom the supervisor could not review) is no offer,
+                    // but is named with the reason.
+                    let run_attempts = arr(&run["attempts"]);
+                    let against = |a: &Value| {
+                        facts.crew.against_member(task, s(a, "id"), Way::Recovery).or_else(|| {
+                            let org = facts.crew.positions.read().ok()?;
+                            crate::org::supervise::may_start_member(
+                                org,
+                                &facts.crew.agents,
+                                &facts.crew.supervisor,
+                                &run_attempts,
+                                &[s(a, "id")],
+                            )
+                            .err()
+                            .map(|e| e.message)
+                        })
+                    };
                     let refused: Vec<Value> = arr(&sg["alternatives"])
                         .into_iter()
                         .filter_map(|a| against(&a).map(|why| json!({"id": a["id"], "name": a["name"], "message": why})))
@@ -1072,7 +1100,7 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
                         a["routes"] = json!(entries);
                         a
                     };
-                    let offers: Vec<Value> = arr(&sg["alternatives"]).into_iter().map(offer).collect();
+                    let offers: Vec<Value> = arr(&sg["alternatives"]).into_iter().filter(|a| against(a).is_none()).map(offer).collect();
                     let offers: Vec<Value> = offers.into_iter().filter(|a| !arr(&a["routes"]).is_empty()).collect();
                     if !refused.is_empty() {
                         sg["refused"] = json!(refused);
@@ -1142,15 +1170,6 @@ pub(super) async fn inspect_with(state: &Shared, run: &Value, agents: &[Value], 
     finish(preview, rows, actions, integration, halted.map(|(_, why)| why), halted_by_task, unread, delivered, unrecorded_head)
 }
 
-/// The candidate of a run that is only looked at, when it is still as the run left it; otherwise why it cannot be read.
-async fn view_candidate(run: &Value, base: Option<&Base>, answers: &Answers) -> Result<RunIntegration, String> {
-    let (path, branch, sha) = (s(run, "candidatePath"), s(run, "candidateBranch"), s(run, "candidateSha"));
-    let Some(base) = base.filter(|_| !path.is_empty() && !branch.is_empty() && !sha.is_empty()) else {
-        return Err("没有候选工作树的完整记录".into());
-    };
-    RunIntegration::reconnect_in(answers, base, Path::new(path), branch, sha).await.map_err(|error| error.to_string())
-}
-
 /// Inspects an ordinary run (planned or planless) whose completed delivery failed to stage into the
 /// candidate: shows the retained worktree folder, branch, refusal reason, and offers `end` only.
 /// Does not require the target branch head to stay unmoved so subsequent runs do not break this card.
@@ -1201,8 +1220,8 @@ async fn inspect_stage_refused(
             }));
         }
     }
-    let base = git_base(run).ok();
-    let candidate = view_candidate(run, base.as_ref(), answers).await;
+    let base = recovery_state::git_base(run).ok();
+    let candidate = recovery_state::view_candidate(run, base.as_ref(), answers).await;
     let mut notes: Vec<String> = Vec::new();
     for row in rows.iter_mut() {
         if let Some(note) = recovery_state::view_row(run, &facts.crew, answers, base.as_ref(), &candidate, row).await {
@@ -1280,8 +1299,8 @@ async fn inspect_planless_refused(
             }));
         }
     }
-    let base = git_base(run).ok();
-    let candidate = view_candidate(run, base.as_ref(), answers).await;
+    let base = recovery_state::git_base(run).ok();
+    let candidate = recovery_state::view_candidate(run, base.as_ref(), answers).await;
     let mut held: Vec<ByPosition> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     for row in rows.iter_mut() {
@@ -1366,14 +1385,6 @@ pub async fn agents(state: &Shared, supervisor: &str) -> Vec<Value> {
         .collect()
 }
 
-/// For a run on a local folder: why nothing can be done with its copy when a removal of the project stopped on its way.
-pub(super) async fn stopped_removal(state: &Shared, run: &Value) -> Option<String> {
-    if run["targetKind"] != LOCAL_FOLDER {
-        return None;
-    }
-    crate::local::work::stopped_removal(state, s(run, "workspaceKey")).await
-}
-
 /// `recoveryPreviews`.
 pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]) -> ApiResult<Vec<Value>> {
     let workspace = &session["workspacePath"];
@@ -1399,6 +1410,7 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         let kept = run["targetKind"] == LOCAL_FOLDER && recovery_state::decision_of(run) != RunDecision::None;
         if !kept
             && !blocked_after_review(run)
+            && !blocked_before_review(run)
             && !reviewed_by_another(run)
             && !stage_refused
             && !preview["suggestion"].is_object()
@@ -1410,23 +1422,6 @@ pub async fn previews(state: &Shared, session: &Value, runs_of_session: &[Value]
         out.push(preview);
     }
     Ok(out)
-}
-
-/// The project's files are still as a merge of `run` left them that broke off in the middle, or nobody can say
-/// whether they are; `None` when they are not.
-async fn left_by_a_merge(run: &Value, base: &Base) -> Option<String> {
-    let begun = run[MERGE_LEFT] == true || run["interruptedPhase"] == "PUBLISHING";
-    // A folder that is not there is told as that.
-    if !begun || run["targetKind"] == LOCAL_FOLDER || !Path::new(&base.workspace).is_dir() {
-        return None;
-    }
-    match git_run::left_half(base, s(run, "candidateSha"), s(run, "candidateBranch")).await {
-        Ok(left) => left,
-        // Taken for the user's own changes, half a result would be committed.
-        Err(why) => {
-            Some(format!("{why}。上次合入没有做完，没能查清项目文件夹里有没有那时留下的半成品。请先不要提交项目里的改动，稍后再核对一次。"))
-        }
-    }
 }
 
 /// `verifyLanded`: the stored approval and receipts hold, and the target has the commit; read-only.
@@ -1490,7 +1485,7 @@ pub async fn verify_landed(state: &Shared, run: &Value) -> Result<Held, String> 
     };
     match git_run::verify_landing(&base, s(run, "candidateSha")).await {
         Ok(held) => Ok(held),
-        Err(e) => Err(left_by_a_merge(run, &base).await.unwrap_or(match e {
+        Err(e) => Err(recovery_state::left_by_a_merge(run, &base).await.unwrap_or(match e {
             GitError::Unclean { .. } => "原目录有草稿，请先自行保存并清理。".into(),
             GitError::NoAnswer(silent) => format!("{silent}，没能核对目标分支。这次核对没有改动任何东西，请再试一次。"),
             e => e.to_string(),

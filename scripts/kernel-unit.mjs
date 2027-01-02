@@ -27,7 +27,7 @@ const ORCHESTRATOR_RUNS = ['acc_r6b2_tests::', 'ask_again_tests::', 'dlv2d_round
 // Those that go on after a stop or a restart, and what is kept of a try that is done again.
 const ORCHESTRATOR_CARRY = ['accdlv2c2_tests::', 'carry_on::', 'dlv2e_tests::', 'kept_refs::'].map(m => 'orchestrator::' + m);
 // Those held to what a position allows, with the review of a batch and with work that comes late.
-const ORCHESTRATOR_POSITIONS = ['batch_review::', 'late::', 'position_accept_tests::', 'position_planless_tests::', 'supervisor_fit_tests::', 'supervisor_swap_tests::'].map(m => 'orchestrator::' + m);
+const ORCHESTRATOR_POSITIONS = ['batch_review::', 'late::', 'open1b_tests::', 'position_accept_tests::', 'position_planless_tests::', 'supervisor_fit_tests::', 'supervisor_swap_tests::'].map(m => 'orchestrator::' + m);
 // What git itself says and does in the middle of a run, and a git that is slow, stuck or gone.
 const ORCHESTRATOR_GIT = ['git_'].map(m => 'orchestrator::' + m);
 // The work trees, and a run whose work is taken back.

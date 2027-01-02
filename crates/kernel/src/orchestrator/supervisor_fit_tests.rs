@@ -20,7 +20,7 @@ use crate::server::Shared;
 
 /// What the supervisor is without.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Lost {
+pub(super) enum Lost {
     Nothing,
     Lead,
     Review,
@@ -52,7 +52,7 @@ impl Lost {
 }
 
 /// claude leads from the second rank and codex works from the fifth, with the rule on that the reviewer ranks higher.
-async fn organize(state: &Shared, enforced: bool, lost: Lost) {
+pub(super) async fn organize(state: &Shared, enforced: bool, lost: Lost) {
     let grants = |lead: bool, review: bool| {
         json!({"canSupervise": lead, "canReview": review, "canWrite": true, "roles": ["design", "implement", "verify", "docs"],
             "autoDispatch": true, "advisable": true, "mentionable": true, "mcpDispatchable": true, "recoveryPickable": true,
@@ -90,7 +90,7 @@ fn task() -> Value {
 
 /// A way to begin a run, or to go on with one.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Entry {
+pub(super) enum Entry {
     /// The button of a card.
     Approve,
     /// The same said in words, where nobody waits for the answer.
@@ -103,17 +103,17 @@ enum Entry {
     Itself,
 }
 
-struct Case {
-    e: Env,
-    entry: Entry,
+pub(super) struct Case {
+    pub(super) e: Env,
+    pub(super) entry: Entry,
     /// The card the click is on.
-    card: (String, String),
+    pub(super) card: (String, String),
     /// How many members were started before.
-    before: usize,
+    pub(super) before: usize,
 }
 
 impl Case {
-    async fn new(entry: Entry) -> Case {
+    pub(super) async fn new(entry: Entry) -> Case {
         let e = Env::new().await;
         organize(&e.state, true, Lost::Nothing).await;
         let sid = e.f.session_id.clone();
@@ -154,13 +154,13 @@ impl Case {
     }
 
     /// How many members were started since the kernel is there: what costs money.
-    fn started(&self) -> usize {
+    pub(super) fn started(&self) -> usize {
         let text = std::fs::read_to_string(self.e.f.root.join("stub-calls.log")).unwrap_or_default();
         let calls = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
         calls.filter(|v| v["event"] == "argv" && v["role"] == "worker").count()
     }
 
-    async fn approve(&self, caller: Caller) -> Result<(), approve::Refusal> {
+    pub(super) async fn approve(&self, caller: Caller) -> Result<(), approve::Refusal> {
         let (sid, (plan, message)) = (&self.e.f.session_id, &self.card);
         let card = shown::plan_card(&self.e.state, sid, plan, Some(message), &json!({})).await.unwrap();
         let req = json!({"planId": plan, "messageId": message, "revisionCount": 0, "shown": card["digest"]});
@@ -168,7 +168,7 @@ impl Case {
     }
 
     /// What the user, or the supervisor, does; the sentence and the code of a refusal.
-    async fn begin(&self) -> Result<(), (String, Option<&'static str>)> {
+    pub(super) async fn begin(&self) -> Result<(), (String, Option<&'static str>)> {
         let (state, sid) = (&self.e.state, self.e.f.session_id.clone());
         match self.entry {
             Entry::Approve => self.approve(Caller::Sync).await.map_err(|r| (r.message, r.code)),
@@ -213,7 +213,7 @@ impl Case {
     }
 
     /// The one run there is.
-    async fn run(&self) -> Value {
+    pub(super) async fn run(&self) -> Value {
         let runs = self.runs().await;
         assert_eq!(runs.len(), 1, "{runs:#?}");
         runs[0].clone()
@@ -224,7 +224,7 @@ impl Case {
         self.e.state.db.call(move |conn| repo::list_messages(conn, &sid)).await.unwrap()
     }
 
-    async fn ended(&self, phases: &[&str]) -> Value {
+    pub(super) async fn ended(&self, phases: &[&str]) -> Value {
         let began = Instant::now();
         loop {
             let run = self.runs().await.into_iter().next().unwrap_or_default();

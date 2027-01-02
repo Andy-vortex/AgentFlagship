@@ -154,6 +154,9 @@ fn agreed_routes(
         if let Some(why) = crew.against_member(&task, member, Way::Recovery) {
             return Err(position_refused(not_reassigned(&why)));
         }
+        if let Ok(org) = crew.positions.read() {
+            crate::org::supervise::may_start_member(org, &crew.agents, &crew.supervisor, &arr(&run["attempts"]), &[member])?;
+        }
         let entries = lineup::shown(&crew.takeover(&task, Some(member)));
         if held && entries.is_empty() {
             return Err(ApiError::conflict("改派成员或任务状态已变化", None));
@@ -431,6 +434,7 @@ async fn carry_out(state: &Shared, session_id: &str, run_id: &str, value: &Value
         .await
         .map_err(|e| {
             if shown::is_refusal(&e)
+                || crate::org::supervise::is_refusal(&e)
                 || matches!(e.code, Some(c) if c == Code::AssignmentRefused.as_str() || c == unreadable::CODE || c == unreadable::NOT_READ_CODE)
             {
                 e

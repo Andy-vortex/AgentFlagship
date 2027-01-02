@@ -153,6 +153,8 @@ pub(crate) mod local_wait_tests;
 #[cfg(test)]
 pub(crate) mod member_fixture_tests;
 #[cfg(test)]
+mod open1b_tests;
+#[cfg(test)]
 mod org_stamp_tests;
 #[cfg(test)]
 mod plan_approval_tests;

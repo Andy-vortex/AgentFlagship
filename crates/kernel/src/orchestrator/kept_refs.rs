@@ -185,7 +185,7 @@ pub async fn card_without_plan(answers: &Answers, run: &Value) -> String {
 
 /// [`candidate_note`], looked at now: its user may have deleted the branch, or gone on with it.
 /// Nothing of its folder, which the end of the run puts away.
-async fn candidate_now(answers: &Answers, run: &Value) -> String {
+pub(super) async fn candidate_now(answers: &Answers, run: &Value) -> String {
     let (branch, sha) = (s(run, "candidateBranch"), s(run, "candidateSha"));
     let found = answers.tip(Path::new(s(run, "workspace")), &format!("refs/heads/{branch}")).await;
     match found {
