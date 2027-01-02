@@ -744,7 +744,7 @@ async fn a_deletion_that_does_not_come_to_its_end_is_told_by_the_project() {
 async fn every_route_needs_the_session_token() {
     let w = world("token").await;
     let ops: Vec<&str> = crate::server::CONTRACT_OPERATIONS.iter().copied().filter(|op| op.contains("/api/local-projects")).collect();
-    assert_eq!(ops.len(), 11);
+    assert_eq!(ops.len(), 12);
     for op in ops {
         let (method, path) = op.split_once(' ').unwrap();
         let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();

@@ -320,6 +320,62 @@ async fn a_folder_that_is_swapped_between_two_files_is_told_apart() {
     f.finished().await;
 }
 
+/// Sets when the folder was made, and tells when that was before. Nothing in it changes, nor does its path.
+#[cfg(windows)]
+fn set_made(dir: &Path, made: SystemTime) -> SystemTime {
+    use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let was = fs::metadata(dir).unwrap().created().unwrap();
+    let open = fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir).unwrap();
+    open.set_times(fs::FileTimes::new().set_created(made)).unwrap();
+    was
+}
+
+// Nobody can say any more which folder it is, and nobody says that it is another one: that is no leave to go on. A
+// time from before 1970 is none that an identity is made of. Only on Windows, where a program can set it.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_cannot_be_told_any_more_between_two_files_is_left_alone() {
+    let f = Fixture::new("li1b-between-unsure").await;
+    let before = contents(&f.user);
+    f.delivered(three).await;
+    let found = Arc::new(std::sync::Mutex::new(None));
+    let (root, put) = (f.user.to_path_buf(), found.clone());
+    let hook = move |k: usize, _: &Path| {
+        let mut put = put.lock().unwrap();
+        if k == 1 && put.is_none() {
+            let made = set_made(&root, SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(86_400));
+            assert_eq!(registry::root_identity(&root), None);
+            assert!(registry::in_place(&root));
+            *put = Some((relative(&root), made));
+        }
+    };
+    f.faults(TestHooks { before_op: Some(Arc::new(hook)), ..TestHooks::default() });
+    let refused = f.click("publish").await.unwrap_err();
+    let (left, made) = found.lock().unwrap().take().expect("never came to the second file");
+    f.faults(TestHooks::default());
+    assert_eq!(relative(&f.user), left, "the second file or a later one was touched, or the first one taken back");
+    let record = write_back(&f).await;
+    assert_eq!((record["state"].as_str(), f.open_journals()), (Some("unfinished"), 1), "{record}");
+    for said in [refused.message.as_str(), text(&record)] {
+        assert!(!said.contains("保持原样") && !said.contains("已写回") && !said.contains(OTHER), "{said}");
+    }
+    // Nor does a start end it there, and it says why.
+    f.restart().await;
+    assert_eq!(relative(&f.user), left, "the start");
+    let record = write_back(&f).await;
+    let said = text(&record);
+    assert_eq!((record["state"].as_str(), f.open_journals()), (Some("unfinished"), 1), "{record}");
+    assert!(said.contains(UNSURE) && said.contains("没有动这里的任何文件") && said.contains(BUTTON), "{said}");
+    assert!(!said.contains("保持原样") && !said.contains("恢复成写回之前的了") && !said.contains(OTHER), "{said}");
+    // It can be told again, and is the one it was.
+    set_made(&f.user, made);
+    f.restart().await;
+    assert_eq!((contents(&f.user), f.open_journals()), (before, 0));
+    f.finished().await;
+}
+
 // ---- what is known of it ----
 
 // As it always did, and for the last time without knowing.
@@ -638,8 +694,14 @@ fn only_the_users_click_says_that_another_folder_is_theirs() {
     // One for the route and one for the function.
     expect(&all, "recognize_again", &[("local/routes.rs", 2)]);
     expect(&all, "SET root_identity = ?", &[("local/registry.rs", 2)]);
+    // One route, and its name in the list of what the contract has, word for word. No other file has it.
+    expect(&all, "/recognize\"", &[("local/routes.rs", 1), ("server.rs", 1)]);
+    let server = &all.iter().find(|(rel, _)| rel == "server.rs").unwrap().1;
+    let list = server.split_once("pub const CONTRACT_OPERATIONS: &[&str] = &[").unwrap().1.split_once("];").unwrap().0;
+    let named = list.lines().filter(|line| line.trim() == "\"POST /api/local-projects/{id}/recognize\",").count();
+    assert_eq!(named, 1, "what server.rs has is not the line of the list");
     for (rel, text) in all.iter().filter(|(rel, _)| !rel.starts_with("local/")) {
-        for word in ["recognize::again", "recognize_again", "/recognize\""] {
+        for word in ["recognize::again", "recognize_again"] {
             assert!(!text.contains(word), "{rel} has {word}");
         }
     }
