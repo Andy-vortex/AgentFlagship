@@ -15,14 +15,21 @@ export interface PersonHandle {
   anchorHeight: () => number;
   /** Current pose for tight body hit-testing (logic/personPick.ts); defaults to 'stand'. */
   pose?: () => 'sit' | 'stand';
-  /** Lazy model-derived tight body bounds in group-local coordinates (logic/personPick.ts). */
-  bodyBounds?: () => PersonBodyBounds | null;
+  /** Lazy model-derived tight body bounds in group-local coordinates (logic/personPick.ts).
+   *  When `exact` is true (click / press), moving or emoting people always re-measure the current frame's pose. */
+  bodyBounds?: (exact?: boolean) => PersonBodyBounds | null;
   /** Lightweight monotonic counter bumped whenever outfit, clip, rig, or cached bounds change. */
   boundsVersion?: () => number;
 }
 
+export type PersonTick = (camera: THREE.Camera, clock: THREE.Clock, rawDelta: number) => void;
+
 export class SceneRuntime {
   readonly people = new Map<string, PersonHandle>();
+  /** Per-person frame callbacks driven by one scene-level useFrame (PeopleDriver) instead of N useFrame hooks. */
+  readonly personTicks = new Map<string, PersonTick>();
+  /** True when a scene-level PeopleDriver owns the single useFrame loop for all Person instances. */
+  hasPeopleDriver = false;
   /** Where the desk ornaments stand, by the id they are known by in `near`. */
   readonly ornaments = new Map<string, { x: number; y: number; z: number }>();
   /** Where each person's position badge hangs (scene/chestBadge.ts); set by Accessories. */
@@ -55,6 +62,10 @@ export class SceneRuntime {
 
   setReducedMotion(on: boolean): void {
     this.reducedMotion = on;
+  }
+
+  tickPeople(camera: THREE.Camera, clock: THREE.Clock, rawDelta: number): void {
+    for (const tick of this.personTicks.values()) tick(camera, clock, rawDelta);
   }
 
   /** Says whether the animations have just come to rest: one more frame then shows everybody as they rest. */

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { PressWatch, arrangeSession, onArrangeSession, pickAlong, theirsIs, type ArrangeSession } from '../logic/arrangePick.ts';
+import { PressWatch, arrangeSession, onArrangeSession, pickAlong, theirsIs, type ArrangeSession, type PickBox } from '../logic/arrangePick.ts';
 import { MARKER_MODELS, type MarkerModel } from '../logic/furniture.ts';
 import { useBatch } from './InstancedFurniture';
 import { IDENTITY, bakedBatch, placeMatrix, type InstanceBatch } from './instancing.ts';
@@ -31,11 +31,23 @@ const isSomebody = (o: THREE.Object3D) => /^hit(-pet)?:/.test(o.name);
 function PickSurface({ session }: { session: ArrangeSession }) {
   const canvas = useThree(s => s.gl.domElement);
   const { boxes, onPick } = session;
+  const lastHitRef = useRef<{
+    boxes: readonly PickBox[];
+    ox: number; oy: number; oz: number;
+    dx: number; dy: number; dz: number;
+    hit: ReturnType<typeof pickAlong>;
+  } | null>(null);
   // One hit always, however far: a click on nothing at all is one on an empty place.
   const raycast = useMemo(() => function (this: THREE.Mesh, caster: THREE.Raycaster, hits: THREE.Intersection[]) {
     const { origin, direction } = caster.ray;
-    const { enter } = pickAlong(caster.ray, boxes);
-    hits.push({ distance: enter, point: origin.clone().addScaledVector(direction, enter), object: this });
+    const hit = pickAlong(caster.ray, boxes);
+    lastHitRef.current = {
+      boxes,
+      ox: origin.x, oy: origin.y, oz: origin.z,
+      dx: direction.x, dy: direction.y, dz: direction.z,
+      hit,
+    };
+    hits.push({ distance: hit.enter, point: origin.clone().addScaledVector(direction, hit.enter), object: this });
   }, [boxes]);
 
   const press = useRef(new PressWatch());
@@ -58,7 +70,14 @@ function PickSurface({ session }: { session: ArrangeSession }) {
 
   /** What is there for the panel; null when somebody stands before it or sits on it: the event goes on to them. */
   const found = (e: ThreeEvent<MouseEvent>) => {
-    const hit = pickAlong(e.ray, boxes);
+    const cached = lastHitRef.current;
+    const { origin, direction } = e.ray;
+    const hit = cached
+      && cached.boxes === boxes
+      && cached.ox === origin.x && cached.oy === origin.y && cached.oz === origin.z
+      && cached.dx === direction.x && cached.dy === direction.y && cached.dz === direction.z
+      ? cached.hit
+      : pickAlong(e.ray, boxes);
     return e.intersections.some(i => isSomebody(i.object) && theirsIs(hit, i.distance)) ? null : hit.what;
   };
   const click = (e: ThreeEvent<MouseEvent>) => {

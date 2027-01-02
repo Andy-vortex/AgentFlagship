@@ -94,6 +94,40 @@ export class PersonBoundsCache {
   }
 }
 
+/** Re-measures moving/emoting bounds at most once every N frames during hover; exact (click) always measures fresh. */
+export const MOVING_BOUNDS_STRIDE = 4;
+
+export class MovingBoundsCache {
+  private frame = -1;
+  private value: PersonBodyBounds | null = null;
+  private readonly stride: number;
+
+  constructor(stride = MOVING_BOUNDS_STRIDE) {
+    this.stride = stride;
+  }
+
+  get(frame: number, exact: boolean, measure: () => PersonBodyBounds | null): PersonBodyBounds | null {
+    if (exact) {
+      const measured = measure();
+      this.frame = measured !== null ? frame : -1;
+      this.value = measured;
+      return measured;
+    }
+    if (this.value !== null && this.frame >= 0 && frame >= this.frame && frame - this.frame < this.stride) {
+      return this.value;
+    }
+    const measured = measure();
+    this.frame = measured !== null ? frame : -1;
+    this.value = measured;
+    return measured;
+  }
+
+  invalidate(): void {
+    this.frame = -1;
+    this.value = null;
+  }
+}
+
 function quantizeRay(ray: Ray): string {
   const q = (n: number) => Math.round(n * 1e5);
   return `${q(ray.origin.x)},${q(ray.origin.y)},${q(ray.origin.z)}|${q(ray.direction.x)},${q(ray.direction.y)},${q(ray.direction.z)}`;
@@ -124,6 +158,11 @@ export class FramePickGate {
   private lastSceneKey = '';
   private lastResult: PersonPickResult | null = null;
   private pendingRay: Ray | null = null;
+
+  /** True when a hover ray is waiting for the next animation frame. */
+  get hasPending(): boolean {
+    return this.pendingRay !== null;
+  }
 
   /** Queues a hover ray for the next frame; returns `{ queued, result }` where `queued` is true only if new work is needed. */
   queue(ray: Ray, state: PickGateState): { queued: boolean; result: PersonPickResult | null } {

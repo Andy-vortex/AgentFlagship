@@ -9,7 +9,7 @@ import { footingOf, howTo, isHandAid, isWheeled, WHEELED_Y, wheeledSpot } from '
 import { DRESSING_WALK_SECONDS } from '../logic/wardrobe.ts';
 import { SEAT_Y, type Spot } from '../logic/layout.ts';
 import { lookupAsset } from '../logic/appearance.ts';
-import { PersonBoundsCache, type PersonBodyBounds } from '../logic/personPick.ts';
+import { MovingBoundsCache, PersonBoundsCache } from '../logic/personPick.ts';
 import { statureOf } from '../logic/profile.ts';
 import { useMemberAid, useMemberLook } from '../hooks/useMemberProfile';
 import { Accessories } from './Accessories';
@@ -29,7 +29,7 @@ import {
   type ClipName, type Emote,
 } from './personMotion';
 import { FIRST_STEP, PersonBody } from './personBody.ts';
-import { letGoOfArm } from './routineHand.ts';
+import { hasArmTurn, letGoOfArm } from './routineHand.ts';
 import { useSceneRuntime } from './sceneContext';
 import { hangSweat } from './sweat.ts';
 import { placeOf, traveller, underWay, type Traveller } from './traffic.ts';
@@ -86,6 +86,21 @@ function SelectionRing({ y }: { y: number }) {
   return <mesh geometry={geometry} material={material} rotation={[-Math.PI / 2, 0, 0]} position={[0, y, 0]} />;
 }
 
+export function PeopleDriver() {
+  const runtime = useSceneRuntime();
+  useFrame(({ camera, clock }, rawDelta) => {
+    runtime.tickPeople(camera, clock, rawDelta);
+  });
+  return null;
+}
+
+function StandalonePersonTick({ tickRef }: { tickRef: { current: (camera: THREE.Camera, clock: THREE.Clock, rawDelta: number) => void } }) {
+  useFrame(({ camera, clock }, rawDelta) => {
+    tickRef.current(camera, clock, rawDelta);
+  });
+  return null;
+}
+
 export function Person({ id, model, spot: given, working, carrying = false, sweating = false, worried = false, seatFixed = false, halted = false, act, gaze, selected, shown = false }: PersonProps) {
   // What aid they use decides where they stop and how they move (logic/aids.ts).
   const aid = useMemberAid(id);
@@ -121,16 +136,34 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   }, [loaded, model]);
 
   /** What the person has in the right hand (look slot `hand`), set by Accessories. */
+  const dirty = useRef(true);
+  const oneDirty = useRef(true);
+  const lastSettled = useRef(false);
+  const lastAnimate = useRef(runtime.animate);
+  const lastReducedMotion = useRef(runtime.reducedMotion);
   const held = useRef<HeldItem | null>(null);
-  const hold = useCallback((item: HeldItem | null) => { held.current = item; }, []);
+  const hold = useCallback((item: HeldItem | null) => {
+    held.current = item;
+    dirty.current = true;
+    oneDirty.current = true;
+  }, []);
   const wornAid = useRef<WornAid | null>(null);
-  const takeAid = useCallback((worn: WornAid | null) => { wornAid.current = worn; }, []);
+  const takeAid = useCallback((worn: WornAid | null) => {
+    wornAid.current = worn;
+    dirty.current = true;
+    oneDirty.current = true;
+  }, []);
+  const onDress = useCallback(() => {
+    dirty.current = true;
+    oneDirty.current = true;
+  }, []);
   /** How much of the holding pose the right arm has (personMotion.ts nextGrip): a gesture takes it over smoothly. */
   const grip = useRef(1);
 
   const workingRef = useRef(working);
   useEffect(() => {
     workingRef.current = working;
+    dirty.current = true;
     invalidate();
   }, [working, invalidate]);
 
@@ -140,7 +173,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   const boundsCache = useRef(new PersonBoundsCache());
   const boundsVersion = useRef(0);
   const liveFrame = useRef(0);
-  const liveBounds = useRef<{ frame: number; value: PersonBodyBounds | null }>({ frame: -1, value: null });
+  const movingBounds = useRef(new MovingBoundsCache());
   const rigRef = useRef(rig);
   const outfitKey = `${model}|${look.top ?? ''}|${look.bottom ?? ''}|${look.head ?? ''}|${look.face ?? ''}|${look.hand ?? ''}|${aid ?? ''}|${carrying ? 1 : 0}`;
   const outfitKeyRef = useRef(outfitKey);
@@ -148,7 +181,10 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     rigRef.current = rig;
     outfitKeyRef.current = outfitKey;
     boundsCache.current.invalidate();
+    movingBounds.current.invalidate();
     boundsVersion.current += 1;
+    dirty.current = true;
+    oneDirty.current = true;
   }, [outfitKey, rig]);
   const headphones = useMemo(() => {
     const e = lookupAsset(headKey, 'head');
@@ -157,6 +193,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   const [body] = useState(() => new PersonBody(id, runtime));
   useEffect(() => {
     body.want({ act, gaze, carrying, headphones, aid, seatFixed, stopped: halted || worried, stature: statureOf(model) }, held.current !== null);
+    dirty.current = true;
     invalidate();
   }, [body, act, gaze, carrying, headphones, seatFixed, halted, worried, aid, model, invalidate]);
   // The cup over the name tag goes with the sip, and with nothing else (logic/bubbles.ts withDrinking).
@@ -167,6 +204,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   useEffect(() => {
     const off = onGesture(id, cue => {
       if (!rig || !body.take(cue)) return false;
+      dirty.current = true;
       invalidate();
       return true;
     });
@@ -184,9 +222,13 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     if (!arm) return;
     const folder = hangFolder(scene, arm);
     folder.matrix.copy(folderMatrix(side));
+    dirty.current = true;
+    oneDirty.current = true;
     invalidate();
     return () => {
       folder.remove();
+      dirty.current = true;
+      oneDirty.current = true;
       invalidate();
     };
   }, [rig, scene, carrying, body, invalidate]);
@@ -196,10 +238,12 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     if (!head || !sweating) return;
     const drop = hangSweat(scene, head);
     body.sweats(drop);
+    dirty.current = true;
     invalidate();
     return () => {
       body.sweats(null);
       drop.remove();
+      dirty.current = true;
       invalidate();
     };
   }, [rig, scene, sweating, body, invalidate]);
@@ -210,10 +254,14 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     if (!head) return;
     const undo = cutMesh(head, { worried: true });
     noteGesture(id, looksWorried(head) ? 'worried' : 'smiling');
+    dirty.current = true;
+    oneDirty.current = true;
     invalidate();
     return () => {
       undo();
       noteGesture(id, looksWorried(head) ? 'worried' : 'smiling');
+      dirty.current = true;
+      oneDirty.current = true;
       invalidate();
     };
   }, [rig, id, worried, invalidate]);
@@ -221,6 +269,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   const aidRef = useRef(aid);
   useEffect(() => {
     aidRef.current = aid;
+    dirty.current = true;
     invalidate();
   }, [aid, invalidate]);
 
@@ -248,6 +297,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     const off = onEmote(id, name => {
       if (runtime.reducedMotion || !rig?.actions.has(name)) return false;
       emote.current.pending = name;
+      dirty.current = true;
       runtime.setMoving(key, true);
       invalidate();
       return true;
@@ -268,6 +318,8 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
   // A new spot: walk there (or cut, with reduced motion or on first appearance).
   useEffect(() => {
     const one = self.current;
+    dirty.current = true;
+    lastSettled.current = false;
     runtime.traffic.aim(one, spot, wheeled, runtime.reducedMotion, shown ? DRESSING_WALK_SECONDS : undefined);
     const going = !!one.state.walk || !!one.asked;
     if (going) runtime.setMoving('walk:' + id, true);
@@ -279,6 +331,8 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     if (!rig) return;
     play(baseClip(underWay(self.current), placeOf(self.current)?.pose, aidRef.current));
     rig.mixer.update(0);
+    dirty.current = true;
+    oneDirty.current = true;
     invalidate();
     return () => {
       currentClip.current = null;
@@ -298,16 +352,14 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     const g = group.current;
     if (!g) return;
     const isSitting = () => placeOf(self.current)?.pose === 'sit' && (!underWay(self.current) || isWheeled(aidRef.current));
-    const bodyBounds = () => {
-      // While moving or playing a one-shot emote, bones shift every frame; measure at most once per frame without polluting the steady cache.
+    const bodyBounds = (exact = false) => {
+      // While moving or playing a one-shot emote, bones shift every frame; throttle hover re-measures
+      // to once every MOVING_BOUNDS_STRIDE frames, while click/press (`exact = true`) always measures fresh.
       if (underWay(self.current) || emote.current.action !== null) {
-        if (liveBounds.current.frame === liveFrame.current && liveBounds.current.value !== null) {
-          return liveBounds.current.value;
-        }
-        boundsCache.current.invalidate();
-        const measured = measurePersonLocalBounds(g);
-        liveBounds.current = { frame: liveFrame.current, value: measured };
-        return measured;
+        return movingBounds.current.get(liveFrame.current, exact, () => {
+          boundsCache.current.invalidate();
+          return measurePersonLocalBounds(g);
+        });
       }
       const pose = isSitting() ? 'sit' : 'stand';
       const clip = currentClip.current ?? '';
@@ -324,14 +376,44 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     };
   }, [id, runtime]);
 
-  useFrame(({ camera, clock }, rawDelta) => {
+  const tickRef = useRef<(camera: THREE.Camera, clock: THREE.Clock, rawDelta: number) => void>(() => {});
+  useLayoutEffect(() => {
+    tickRef.current = (camera: THREE.Camera, clock: THREE.Clock, rawDelta: number) => {
     liveFrame.current += 1;
     const g = group.current;
     if (!g) return;
     const one = self.current;
     const s = one.state;
+    const e = emote.current;
+    const c = cheer.current;
+    const animate = runtime.animate;
+    const reducedMotion = runtime.reducedMotion;
+    if (animate !== lastAnimate.current || reducedMotion !== lastReducedMotion.current) {
+      lastAnimate.current = animate;
+      lastReducedMotion.current = reducedMotion;
+      dirty.current = true;
+    }
+    if (
+      !dirty.current
+      && !oneDirty.current
+      && rig !== null
+      && lastSettled.current
+      && s.walk === null
+      && one.asked === null
+      && e.pending === null
+      && e.action === null
+      && c.seconds >= CHEER_SECONDS
+      && (!animate || reducedMotion)
+      && !body.needsFrame
+      && !(held.current && grip.current < 1)
+      && !hasArmTurn(rig.armRight)
+    ) {
+      return;
+    }
+    dirty.current = false;
     // In place, one shared result: nothing is allocated per frame for a person who is not walking.
     const step = runtime.traffic.frame(one, rawDelta, clock.elapsedTime);
+    lastSettled.current = step.settled;
     runtime.setMoving('walk:' + id, !step.settled);
     if (step.arrived) reportWay(id, false);
     const target = placeOf(one) ?? spot;
@@ -342,7 +424,6 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     g.rotation.y = s.heading;
     if (!rig) return;
     // What is under way goes by the clock, however few the frames (scene/personBody.ts); after a rest nothing jumps ahead.
-    const e = emote.current;
     const dt = e.action ? rawDelta : Math.min(rawDelta, FIRST_STEP);
 
     // Emote: start once standing still, stop after its repeats.
@@ -364,10 +445,10 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
         e.left = Math.max(action.getClip().duration * emoteRepeats(asked), jumps ? CHEER_SECONDS : 0);
       } else runtime.setMoving('emote:' + id, false);
     }
-    const c = cheer.current;
-    if (c.seconds < CHEER_SECONDS) {
-      c.seconds = runtime.reducedMotion ? CHEER_SECONDS : c.seconds + dt;
-      g.position.y = floor + (seatFixed ? 0 : hopHeight(c.seconds, c.pose, aid));
+    const ch = cheer.current;
+    if (ch.seconds < CHEER_SECONDS) {
+      ch.seconds = runtime.reducedMotion ? CHEER_SECONDS : ch.seconds + dt;
+      g.position.y = floor + (seatFixed ? 0 : hopHeight(ch.seconds, ch.pose, aid));
     }
     if (e.action) {
       e.left -= dt;
@@ -375,7 +456,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
         e.action.stop();
         e.action = null;
         // On the floor before the frames may stop.
-        c.seconds = CHEER_SECONDS;
+        ch.seconds = CHEER_SECONDS;
         g.position.y = floor;
         runtime.setMoving('emote:' + id, false);
       }
@@ -396,7 +477,7 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     const running = body.running && !s.walk;
     rig.mixer.update(runtime.animate || s.walk || e.action ? (running ? dt * RUN_SPEED : dt) : 0);
     // The typing dip goes on top of the clip's arms (and is undone before the next mixer update).
-    if (c.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(c.seconds));
+    if (ch.seconds < CHEER_SECONDS) rig.arms.apply(cheerSwing(ch.seconds));
     else if (typing) rig.arms.apply(typingSwing(seconds, seed));
     const hands = body.frame(rig, g, camera, s, target, { dt: rawDelta, seconds, typing, emoting: !!e.action || e.pending !== null, handFull: !!held.current && !(target.kind === 'desk' && target.pose === 'sit') });
     if (rig.eyes(body.asleep)) noteGesture(id, body.asleep ? 'eyes-shut' : 'eyes-open');
@@ -414,13 +495,28 @@ export function Person({ id, model, spot: given, working, carrying = false, swea
     }
     runtime.setMoving('grip:' + id, !!item && !e.action && !hands && grip.current < 1);
     // Body, head, hat and cup are drawn as one mesh, as they are now.
-    rig.one?.update(g);
+    if (oneDirty.current) {
+      oneDirty.current = false;
+      rig.one?.update(g);
+    }
+    };
   });
+
+  useEffect(() => {
+    const tick = (camera: THREE.Camera, clock: THREE.Clock, rawDelta: number) => {
+      tickRef.current(camera, clock, rawDelta);
+    };
+    runtime.personTicks.set(id, tick);
+    return () => {
+      if (runtime.personTicks.get(id) === tick) runtime.personTicks.delete(id);
+    };
+  }, [id, runtime]);
 
   return (
     <group ref={group} name={'person:' + id}>
+      {!runtime.hasPeopleDriver && <StandalonePersonTick tickRef={tickRef} />}
       {rig && <primitive object={rig.holder} />}
-      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} onHold={hold} onAid={takeAid} hideHeadwear={act === 'nap'} />}
+      {rig && <Accessories id={id} model={model} root={rig.holder.children[0]} onHold={hold} onAid={takeAid} onDress={onDress} hideHeadwear={act === 'nap'} />}
       {selected && <SelectionRing y={wheeled ? 0.012 - WHEELED_Y * statureOf(model)[1] : spot.pose === 'sit' ? 0.012 - SEAT_Y : 0.012} />}
     </group>
   );
