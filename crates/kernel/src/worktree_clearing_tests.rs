@@ -753,12 +753,16 @@ async fn commands(how: &str) -> (Vec<usize>, Vec<String>) {
 /// By ACC-WP3B. A file comes in by the name of the folder while it is looked at: before the first question to git, before
 /// it is asked for new files, and twice after that, when it has nothing more to say of them. What the folder is held
 /// against in the end must be from the beginning of this look, not from later. It is the first `status` that counts: who
-/// looks again right before the deletion asks once more.
+/// looks again right before the deletion asks once more. How many commands follow it is up to the settings of git: with
+/// `core.autocrlf` the files are not byte for byte those of the commit, which takes one more.
 async fn a_file_during_the_look(how: &str) {
     let (look, log) = commands(how).await;
-    let first = |word: &str| log.iter().position(|one| one.contains(word)).unwrap();
-    let (asked, last) = (first(" status --porcelain"), first(" hash-object --stdin-paths"));
-    assert!(look[0] < asked && asked + 1 < last, "{how}: {log:#?}");
+    let after =
+        |at: usize, word: &str| (at..log.len()).find(|at| log[*at].contains(word)).unwrap_or_else(|| panic!("{how}: no {word}: {log:#?}"));
+    // The look ends with what it asks of the files. Whatever comes next asks first where the repository is.
+    let asked = after(0, " status --porcelain");
+    let last = after(asked, " rev-parse ") - 1;
+    assert!(look[0] < asked && asked + 1 < last && log[last].contains(" hash-object "), "{how}: {log:#?}");
     for at in [look[0], asked, asked + 1, last] {
         let (place, ctx) = idle("wc-any-file").await;
         let (dir, wrote) = (ctx.execution_path.clone(), std::sync::Arc::new(StdMutex::new(false)));
