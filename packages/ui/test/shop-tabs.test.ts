@@ -16,7 +16,7 @@ import { createFixtureWorld, FIXTURE_CATALOG } from '../src/world/fixture.ts';
 import { useWorldStore } from '../src/world/store.ts';
 import { CATALOG_COUNTS } from './fixtures/catalogCounts.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const COUNTS = JSON.parse(readFileSync(new URL('./fixtures/shop-counts.json', import.meta.url), 'utf8')) as typeof import('./fixtures/shop-counts.json');
 const own = (id: string, itemId: string, owner: OwnedItem['owner']): OwnedItem => ({ id, itemId, owner, acquiredAt: 1, ledgerId: 1 });
 const member = (agentId: string, over: Partial<WorldMemberProfile> = {}): WorldMemberProfile => (

@@ -59,7 +59,7 @@ Object.assign(apiClient, { getOffice3DDiyConfig: async () => settings, saveOffic
 const { CameraRig } = await import('../../src/office3d/scene/CameraRig.tsx');
 const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 for (const item of CATALOG.items) delete item.availability;
 const SHELF = CATALOG.items.filter(i => i.category === 'furniture');
 const PLANT = 'furniture.plant-small';

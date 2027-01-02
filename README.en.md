@@ -18,7 +18,7 @@ Click a supervisor to review a pending plan, a failed worker to inspect its term
 
 ![A generated project waiting for permission to check a returned change](./docs/media/desk-v2.png)
 
-**Release path:** 1.6.6 recovery evidence → 1.7 project tabs → 1.8 team templates → 1.9 project permissions → 2.0 actionable 3D desks and the end of public releases. [Offline self-test: scope and limits](./docs/selftest/v2.0.0.md#english) · [Results](./docs/selftest/v2.0.0.json)
+**Release path:** 1.6.6 recovery evidence → 1.7 project tabs → 1.8 team templates → 1.9 project permissions → 2.0 actionable 3D desks and the end of public releases. [Offline self-test: scope and limits](./docs/selftest/v2.0.0.md#english)
 
 **Check the files before accepting the handoff.** The kernel reads changes in the isolated worktree and checks the Git snapshot. Missing files and attributable errors return to the responsible worker with diagnostics. New tasks allow up to six attempts including the first. Missing dependencies, unapproved checks and ambiguous failures do not trigger blind rewrites. A crashed process still needs a confirmed handoff.
 

@@ -57,7 +57,7 @@ const { createFakeOrg } = await import('../../src/org/fakeServer.ts');
 const { useOrgStore } = await import('../../src/org/store.ts');
 const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const user = new User();
 
 /** The view as it opens in an office of this level that owns a corgi, `width` wide; `members`: what they have of their own. */

@@ -11,7 +11,7 @@ import * as assets from '../../../../scripts/assets-notices.mjs';
 import { FURNITURE_MODELS, isAllowedModelPath, isMadeModel } from '../../src/office3d/logic/furniture.ts';
 
 /** A copy of the kernel's built-in catalog (crates/kernel/assets/world-catalog.json). */
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
 /** The 6 room expansions: no model or picture file of their own (the office itself grows). */
 const ROOMS = [

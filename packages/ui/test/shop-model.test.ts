@@ -8,7 +8,7 @@ import {
   shopItemStatus, shopMembers, statusText, type ShopItemStatus,
 } from '../src/components/world/shopModel.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const item = (id: string) => CATALOG.items.find(i => i.id === id) as WorldCatalogItem;
 const own = (id: string, itemId: string, owner: OwnedItem['owner']): OwnedItem => ({ id, itemId, owner, acquiredAt: 1, ledgerId: 1 });
 

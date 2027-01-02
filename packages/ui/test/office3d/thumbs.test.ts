@@ -15,7 +15,7 @@ import { MODELS_BUDGET_BYTES, readAssetFacts } from '../../../../scripts/assets-
 import { THUMBS_DIR, TOLERANCE, checkThumbs, difference, openModels, thumbOf } from '../../../../scripts/make-thumbs.mjs';
 import { decodePng } from '../../../../scripts/thumbs/png.mjs';
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const files = readdirSync(THUMBS_DIR);
 const bytesOf = (file: string) => readFileSync(path.join(THUMBS_DIR, file));
 

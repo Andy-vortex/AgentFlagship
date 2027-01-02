@@ -18,7 +18,7 @@ import { FACILITY_IDS } from '../../src/office3d/logic/facilities.ts';
 import { planOffice } from '../../src/office3d/logic/officePlan.ts';
 import { thumbUrl } from '../../src/office3d/logic/thumbs.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const SHELF = CATALOG.items.filter(i => i.category === 'furniture');
 const { plan } = planOffice({ level: 3 }, [], { zoneOf: () => 'desks' });
 const blocked = blockedCells(plan);

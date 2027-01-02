@@ -198,7 +198,7 @@ test('a jump goes up from the floor and down to it, and the floor in between is 
 });
 
 test('the registry has the six pets of the catalog, and the test switch lets nothing else in', () => {
-  const catalog = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as { items: Array<{ category: string; assetKey: string; name: string }> };
+  const catalog = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as { items: Array<{ category: string; assetKey: string; name: string }> };
   const pets = catalog.items.filter(i => i.category === 'pet');
   assert.deepEqual(pets.map(i => petOf(i.assetKey)?.label).sort(), pets.map(i => i.name).sort());
   assert.equal(pets.length, Object.keys(PET_REGISTRY).length);

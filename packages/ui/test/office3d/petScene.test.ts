@@ -29,7 +29,7 @@ const { usePetRoster } = await import('../../src/office3d/hooks/usePetRoster.ts'
 const { usePetsOut } = await import('../../src/office3d/hooks/usePetsOut.ts');
 const { useWorldStore } = await import('../../src/world/store.ts');
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const T0 = 1_790_000_000_000 - (1_790_000_000_000 % IDLE_SLOT_MS);
 /** What a test set up is taken down again last thing first: the components before the page they ran in. */
 const undo = new WeakMap<TestContext, Array<() => unknown>>();

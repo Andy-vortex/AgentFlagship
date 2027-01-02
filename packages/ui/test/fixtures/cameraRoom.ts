@@ -60,7 +60,7 @@ const { CameraRig } = await import('../../src/office3d/scene/CameraRig.tsx');
 const { Pets } = await import('../../src/office3d/scene/Pets.tsx');
 const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sceneContext.ts');
 
-const CATALOG = JSON.parse(readFileSync(new URL('./world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 for (const item of CATALOG.items) delete item.availability;
 const user = new User();
 

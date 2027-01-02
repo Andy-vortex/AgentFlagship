@@ -18,7 +18,7 @@ const vite = await createServer({
 after(() => vite.close());
 const { ItemThumb } = await vite.ssrLoadModule('/src/components/world/ItemThumb.tsx');
 
-const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const item = (id: string) => CATALOG.items.find(i => i.id === id)!;
 const fallback = React.createElement('b', null, 'drawn');
 const props = (i: WorldCatalogItem) => ({ item: i, fallback });

@@ -16,7 +16,7 @@ import { NO_FILTER, PRICE_BANDS, filterShelf, filterWords, priceBandOf, priceBan
 import { itemsForTab, type ShopTab } from '../src/components/world/shopModel.ts';
 
 const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8');
-const CATALOG = JSON.parse(read('./fixtures/world-catalog.json')) as WorldCatalog;
+const CATALOG = JSON.parse(read('../../../crates/kernel/assets/world-catalog.json')) as WorldCatalog;
 const COUNTS = JSON.parse(read('./fixtures/shop-counts.json')) as typeof import('./fixtures/shop-counts.json');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);

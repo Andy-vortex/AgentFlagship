@@ -10,7 +10,7 @@ import { CELL } from '../../src/office3d/logic/officePlan.ts';
 import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
 import { madeGeometry } from '../../src/office3d/scene/madeFurniture.ts';
 
-const CATALOG = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const CATALOG = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const SOLD = CATALOG.items.filter(i => i.category === 'furniture' && /pillow/.test(i.id));
 
 test('every cushion of the shop lies on the floor: wide and long, low, its broad side up, inside its own cell', () => {

@@ -8,7 +8,7 @@ import { planOfficeRoom } from '../../src/office3d/logic/officePlan.ts';
 import { restingAt, startWalk } from '../../src/office3d/scene/personMotion.ts';
 import { cellLabel, choiceLabel, DRESSING_WALK_SECONDS, dressingSpot, dressingWork, gridStep, outfitLook, outfitResult, outfitSteps, toggleStep, wardrobeResults, wardrobeSets, wardrobeSlots, workCameText, type DressingWork } from '../../src/office3d/logic/wardrobe.ts';
 
-const builtIn = JSON.parse(readFileSync(new URL('../fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
+const builtIn = JSON.parse(readFileSync(new URL('../../../../crates/kernel/assets/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 
 const catalog: Pick<WorldCatalog, 'items'> = { items: [
   { id: 'character.male-a', category: 'character', name: '男生 A', price: 0, payer: 'free', stackable: false, assetKey: 'character.male-a.default' },
