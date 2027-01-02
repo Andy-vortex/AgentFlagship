@@ -6,6 +6,8 @@ export type DeliveryReason = 'ACTIVE' | 'RETURNED' | 'WORK_INCOMPLETE' | 'CHECK_
   | 'REWORK' | 'TARGET_CHANGED'
   /** Git gave no answer: the result may be in the project or not. Never to be shown as not merged. */
   | 'TARGET_UNKNOWN'
+  /** The review passed, and no plan stands behind the run (a member was sent straight away): nothing merges it or writes it back. */
+  | 'PASSED_NOT_MERGED'
   | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED'
   /** The user ended one of its tasks; the others went on, and nothing of the run is merged. */
   | 'TASK_ENDED';

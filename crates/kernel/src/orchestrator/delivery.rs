@@ -154,7 +154,9 @@ pub fn project(run: &Value) -> Value {
     let interrupted_merge = phase == "INTERRUPTED" && run["interruptedPhase"] == "PUBLISHING";
     let merged = passed && phase == "PUBLISHED" && run["publishIntent"] == run["candidateSha"] && !run["candidateSha"].is_null();
     let cancelled = run["cancelled"] == true;
-    let pending = !cancelled && passed && (phase == "REVIEWED" || interrupted_merge);
+    // Nobody is asked about it and nothing merges it, so what becomes of the target later takes nothing from it either.
+    let aside = done && super::recovery_state::passed_without_plan(run);
+    let pending = !cancelled && passed && !aside && (phase == "REVIEWED" || interrupted_merge);
     let active = ["RUNNING", "PREPARING", "PUBLISHING", "REVIEWING"].contains(&phase);
     let reason = if cancelled || phase == "ENDED" {
         "CANCELLED".to_string()
@@ -162,6 +164,8 @@ pub fn project(run: &Value) -> Value {
         (if phase == "REVIEWING" { "RETURNED" } else { "ACTIVE" }).to_string()
     } else if merged {
         "MERGED".into()
+    } else if aside {
+        "PASSED_NOT_MERGED".into()
     } else if pending {
         "AWAITING_MERGE".into()
     } else if phase == "INTERRUPTED" {
@@ -185,7 +189,7 @@ pub fn project(run: &Value) -> Value {
     };
     let review = if reason == "NO_CODE" {
         "none"
-    } else if merged || pending {
+    } else if merged || pending || aside {
         "passed"
     } else if reason == "REWORK" {
         "rework"
@@ -229,7 +233,7 @@ pub fn project(run: &Value) -> Value {
         out.insert("impact".into(), run["impact"].clone());
     }
     let quality = &run["quality"];
-    if same(quality) && !active && !cancelled && (quality["state"] != "passed" || merged || pending) {
+    if same(quality) && !active && !cancelled && (quality["state"] != "passed" || merged || pending || aside) {
         out.insert("quality".into(), quality.clone());
     }
     // `usage`: the tally of the run's calls, when it has any.

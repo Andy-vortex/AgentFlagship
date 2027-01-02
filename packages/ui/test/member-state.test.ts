@@ -121,7 +121,7 @@ for (const [what, scene, tone, name, words, who = 'codex'] of STATES) test(`${wh
 
 test('every receipt that the kernel wants looked at: 等你, whatever the task itself is at', () => {
   const reasons = ['WORK_INCOMPLETE', 'CHECK_PERMISSION', 'REVIEW_UNAVAILABLE', 'REVIEW_NOT_PERMITTED', 'REVIEW_RANK', 'MISSING_DEPENDENCY', 'INCOMPLETE_DIFF',
-    'INSUFFICIENT_EVIDENCE', 'REWORK', 'TARGET_CHANGED', 'AWAITING_MERGE', 'INTERRUPTED'] as const;
+    'INSUFFICIENT_EVIDENCE', 'REWORK', 'TARGET_CHANGED', 'AWAITING_MERGE', 'PASSED_NOT_MERGED', 'INTERRUPTED'] as const;
   for (const reason of reasons) for (const status of ['DONE', 'REVIEWING', 'PENDING'] as const) {
     const receipts = [receipt(reason)];
     const { rail, office } = look({ ...own(status), receipts, planStatus: 'COMPLETED' }).codex;

@@ -550,7 +550,9 @@ pub(super) async fn report(state: &Shared, run: &mut Run, threads: &[Value], sha
     };
     // The branch lives in the internal copy, where the user has no business.
     let local = run.evidence.get("targetKind") == Some(&json!(crate::local::work::LOCAL_FOLDER));
-    if !candidate_label.is_empty() && keep && !local && !placed {
+    // Without a plan a result that passed says already where it is.
+    let told = phase == "REVIEWED" && candidate.as_ref().is_some_and(|c| result.contains(&c.candidate_branch));
+    if !candidate_label.is_empty() && keep && !local && !placed && !told {
         result.push_str(&format!("\n\n{candidate_label}"));
     }
     let attempts = run.attempts();
