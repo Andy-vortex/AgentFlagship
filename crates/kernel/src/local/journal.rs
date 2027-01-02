@@ -11,6 +11,17 @@ use crate::{fsutil, util, workspace_files};
 
 pub(crate) const JOURNAL_VERSION: u32 = 1;
 pub(crate) const JOURNAL_FILE: &str = "journal.json";
+const RECOGNIZED_ANEW_FILE: &str = "recognized-anew";
+
+/// Marks this journal directory as settled in a newly recognized folder (`recognize::again`).
+pub(crate) fn mark_recognized_anew(dir: &Path) -> io::Result<()> {
+    fs::write(dir.join(RECOGNIZED_ANEW_FILE), b"1").map_err(own)
+}
+
+/// Whether this journal was settled in a newly recognized folder.
+pub(crate) fn is_recognized_anew(dir: &Path) -> bool {
+    dir.join(RECOGNIZED_ANEW_FILE).is_file()
+}
 
 /// Whether `name` is a journal temporary file created by [`write`] (current unique format
 /// `journal.json.<pid>-<seq>-<12-hex>.tmp` or legacy fixed `journal.json.tmp`).

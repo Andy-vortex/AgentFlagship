@@ -191,6 +191,20 @@ impl Check {
                 "你自己的文件夹还在原来的位置。上一次写回或撤销停在了半路：你确认删除以后，程序会先收拾它，写到一半的写回恢复成写回之前的内容，没做完的撤销接着做完；除此之外，这次删除不会动你的文件夹。".to_string()
             }
             Some(Whereabouts::There) => "你自己的文件夹还在原来的位置，这次删除不会动它。".to_string(),
+            Some(Whereabouts::Stranger(why, _)) if self.unread || self.found.iter().any(|one| one.kind == "halfway") => {
+                let backup = self
+                    .found
+                    .iter()
+                    .find(|one| one.kind == "halfway")
+                    .and_then(|one| one.detail.as_deref())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| self.path.display().to_string());
+                format!(
+                    "{}，确认删除以后程序不会去收拾，也不会动现在这个文件夹；原来那个文件夹里写到一半的文件会停在半路。写回之前旧内容的备份只在程序的数据里（{}），移除会把这份备份一起删掉，需要的请先拷出来。{last}",
+                    why.words(),
+                    backup
+                )
+            }
             Some(away) => format!("{}{last}", away.json()["message"].as_str().unwrap_or_default()),
             None => format!("程序已经不知道它当初是从哪个文件夹导入的，没法拿它和你的文件夹比。如果那个文件夹已经不在了，{last}"),
         });
@@ -271,7 +285,7 @@ async fn look_through(db: &Db, place: Place<'_>, project: Option<&LocalProject>,
                     Vec::new()
                 }
             };
-            (Some(away::look(&project.root_path).await), open_undos)
+            (Some(away::look_at(project).await), open_undos)
         }
         None => {
             let id = place.now.id.clone();
