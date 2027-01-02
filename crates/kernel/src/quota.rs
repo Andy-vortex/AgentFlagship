@@ -710,7 +710,7 @@ impl Tracker {
 
     /// Waits until every write planned so far is done; how many were planned.
     #[cfg(test)]
-    fn planned_writes_done(&self) -> usize {
+    pub(crate) fn planned_writes_done(&self) -> usize {
         let planned = std::mem::take(&mut *self.inner.seen.planned.lock().unwrap());
         planned.into_iter().map(|thread| thread.join().unwrap()).count()
     }

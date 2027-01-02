@@ -125,6 +125,10 @@ async fn acc_r9_happy_path_recording_matches_baseline() {
     let sid_chk = sid.clone();
     let (sess, msgs) =
         w.state.db.call(move |conn| Ok((repo::get_session(conn, &sid_chk)?.unwrap(), repo::list_messages(conn, &sid_chk)?))).await.unwrap();
+    // `record_prompt` writes 642 synchronously before spawning the CLI, while `record_stream_delta`
+    // updates memory to 652 and schedules a delayed disk write (`schedule_persist`, 300 ms).
+    // Wait deterministically for that planned write thread to finish instead of racing it.
+    assert_eq!(w.state.quotas.planned_writes_done(), 1, "streamed answer must schedule and finish exactly one delayed quota write");
     let quota_disk: Value = serde_json::from_slice(&fs::read(w.data.join("quota-usage.json")).unwrap()).unwrap();
     let claude_disk = &quota_disk["claude"];
 
@@ -154,9 +158,12 @@ async fn acc_r9_happy_path_recording_matches_baseline() {
     assert_eq!(msgs[0]["type"], json!("EXECUTION_FEEDBACK"));
     assert_eq!(msgs[0]["content"], json!("录像基线回答"));
     assert_eq!(claude_disk["modelId"], json!("claude-sonnet-4-20250514"));
-    assert_eq!(claude_disk["usedTokens"], json!(642));
+    // The `be7a1cfc` recording read disk before the 300 ms delayed write landed, capturing the
+    // intermediate prompt-only snapshot (642/0). After waiting for the planned write above, the
+    // persisted file holds the true final totals matching the event stream (`used=652:prompt=642`).
+    assert_eq!(claude_disk["usedTokens"], json!(652));
     assert_eq!(claude_disk["promptTokens"], json!(642));
-    assert_eq!(claude_disk["completionTokens"], json!(0));
+    assert_eq!(claude_disk["completionTokens"], json!(10));
     assert_eq!(claude_disk["source"], json!("cli-config"));
 }
 
