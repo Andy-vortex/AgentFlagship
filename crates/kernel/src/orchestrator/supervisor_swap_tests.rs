@@ -355,3 +355,7 @@ async fn a_task_without_a_plan_is_recorded_for_who_reviews_it() {
         case.e.f.shutdown_current().await;
     }
 }
+
+/// What the run asks again when it is registered, and what it cannot read then.
+#[path = "supervisor_swap_unread_tests.rs"]
+mod unread;
