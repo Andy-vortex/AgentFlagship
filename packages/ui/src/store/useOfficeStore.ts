@@ -1,4 +1,8 @@
 import { refreshBoardSoon, updateBoard } from './workbench';
+import {
+  shouldRefreshRecoveryForWsEvent,
+  shouldRefreshWorkbenchForWsEvent,
+} from './wsRefreshPolicy';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { applyThreadUpdated } from '../utils/exitConfirmation';
@@ -751,7 +755,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     if (routeScheduleEvent(event)) return;
     if (routeSettledInput(event)) return;
     const state = get();
-    if (['SESSION_RESUMED','SESSION_UPDATED','THREAD_UPDATED','MESSAGE_ADDED','MESSAGE_UPDATED','BATCH_REVIEW_UPDATED'].includes(event.type)) {
+    if (shouldRefreshWorkbenchForWsEvent(event)) {
       refreshBoardSoon();
     }
     switch (event.type) {
@@ -804,15 +808,20 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
           activeSession: isCurrent ? updated : state.activeSession,
           workspacePath: isCurrent ? updated.workspacePath : state.workspacePath,
         });
-        if (isCurrent) state.scheduleRecoveryRefresh();
+        if (shouldRefreshRecoveryForWsEvent(event, { activeSessionId: state.activeSession?.id })) {
+          state.scheduleRecoveryRefresh();
+        }
         break;
       }
 
       case 'MESSAGE_ADDED': {
         if (event.message.sessionId !== state.activeSession?.id) break;
-        if (state.messages.some((m) => m.id === event.message.id)) break;
+        const duplicateMessage = state.messages.some((m) => m.id === event.message.id);
+        if (duplicateMessage) break;
         set(liveWindow(state, event.message, true));
-        state.scheduleRecoveryRefresh();
+        if (shouldRefreshRecoveryForWsEvent(event, { activeSessionId: state.activeSession?.id, duplicateMessage })) {
+          state.scheduleRecoveryRefresh();
+        }
         break;
       }
 
@@ -833,6 +842,9 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
           ...windowPatch,
           ...(endedSupervisorStream ? { supervisorStreaming: false } : {}),
         });
+        if (shouldRefreshRecoveryForWsEvent(event, { activeSessionId: state.activeSession?.id })) {
+          state.scheduleRecoveryRefresh();
+        }
         break;
       }
 
@@ -850,7 +862,9 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
       case 'THREAD_HANDOFF':
       case 'BATCH_REVIEW_UPDATED':
-        if (event.sessionId === state.activeSession?.id) state.scheduleRecoveryRefresh();
+        if (shouldRefreshRecoveryForWsEvent(event, { activeSessionId: state.activeSession?.id })) {
+          state.scheduleRecoveryRefresh();
+        }
         set({ flowEvents: recordFlowEvent(state.flowEvents, event) });
         break;
 
@@ -858,7 +872,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         if (event.thread.sessionId !== state.activeSession?.id) break;
         const prevThread = state.threads.find((t) => t.id === event.thread.id);
         const incoming = withRun(event.thread, prevThread);
-        if (prevThread?.status !== incoming.status) {
+        if (shouldRefreshRecoveryForWsEvent(event, { activeSessionId: state.activeSession?.id, threadStatusChanged: prevThread?.status !== incoming.status })) {
           state.scheduleRecoveryRefresh();
           if (unplaced(incoming)) state.askForRuns();
         }

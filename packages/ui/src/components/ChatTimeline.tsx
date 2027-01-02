@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { FileText, Image as ImageIcon } from 'lucide-react';
-import type { ChatMessage, ThreadNode } from '@agent-office/shared';
+import type { AgentInfo, ChatMessage, ThreadNode } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatBytes, formatDuration } from '../utils/format';
 import { shownStatus, type ShownStatus } from '../utils/shownStatus';
@@ -15,7 +15,9 @@ import { ToneSign } from './MemberToneMark';
 import { PlanApprovalCard, StreamingPlanCard } from './PlanCards';
 import { RecoveryPanel } from './RecoveryPanel';
 import { ScheduledMessage } from './schedule/ScheduledMark';
-import { useSignals } from './useSignals';
+import { useThreadSignals } from './useSignals';
+
+const MemoRecoveryPanel = React.memo(RecoveryPanel);
 
 export type TimelineItem = { kind: 'message'; msg: ChatMessage } | { kind: 'dispatch'; batch: ThreadRunBatch };
 
@@ -36,7 +38,7 @@ const STATE_TONE: Record<ShownStatus, string> = {
 };
 
 /** 你说的话：靠右，淡淡的主色底。 */
-const UserMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
+export const UserMessage: React.FC<{ msg: ChatMessage }> = React.memo(({ msg }) => {
   const setPreviewAttachment = useOfficeStore((s) => s.setPreviewAttachment);
   return (
     <div className="flex flex-col items-end gap-1 pl-12">
@@ -66,13 +68,22 @@ const UserMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
       )}
     </div>
   );
-};
+});
 
 /** 活分下去的那一刻：每位成员接手了哪件事，现在怎么样。点一行看它的过程。 */
-export const DispatchEvent: React.FC<{ batch: ThreadRunBatch; leaderName?: string }> = ({ batch, leaderName }) => {
-  const agents = useOfficeStore((s) => s.agents);
+export const DispatchEvent: React.FC<{
+  batch: ThreadRunBatch;
+  leaderName?: string;
+  agentById?: ReadonlyMap<string, AgentInfo>;
+}> = React.memo(({ batch, leaderName, agentById }) => {
+  const agents = useOfficeStore((s) => (agentById ? null : s.agents));
+  const fallbackAgentById = useMemo(
+    () => (agents ? new Map(agents.map((a) => [a.id, a])) : null),
+    [agents],
+  );
+  const lookup = agentById ?? fallbackAgentById;
   const selectThread = useOfficeStore((s) => s.selectThread);
-  const signals = useSignals();
+  const signals = useThreadSignals();
   const people = new Set(batch.threads.map((t) => t.agentId)).size;
   return (
     <div className="pl-10" style={{ ['--ao-dot-ring' as string]: 'var(--ao-bg-canvas)' }}>
@@ -93,7 +104,7 @@ export const DispatchEvent: React.FC<{ batch: ThreadRunBatch; leaderName?: strin
                 title="看这件事的过程"
                 className="w-full min-h-8 px-2 -mx-2 rounded-lg flex items-center gap-2 text-left text-ao-body hover:bg-ao-hover transition-colors duration-ao-fast cursor-pointer"
               >
-                <MemberAvatar agent={agents.find((a) => a.id === t.agentId)} fallbackName={t.agentName} size="sm" />
+                <MemberAvatar agent={lookup?.get(t.agentId)} fallbackName={t.agentName} size="sm" />
                 <span className="flex-1 min-w-0 truncate text-ao-secondary">{ev.text}</span>
                 <span className={`text-ao-caption shrink-0 inline-flex items-center gap-1 ${STATE_TONE[shownStatus(t)]}`}>
                   <ToneSign tone={threadNow(t, signals).tone} />
@@ -106,12 +117,12 @@ export const DispatchEvent: React.FC<{ batch: ThreadRunBatch; leaderName?: strin
       </ul>
     </div>
   );
-};
+});
 
 /** 旧记录里没有总结消息时，由带队的人补一段这一轮的结果。 */
-export const RunSummary: React.FC<{ batch: ThreadRunBatch; leaderId?: string; leaderName: string }> = ({ batch, leaderId, leaderName }) => {
+export const RunSummary: React.FC<{ batch: ThreadRunBatch; leaderId?: string; leaderName: string }> = React.memo(({ batch, leaderId, leaderName }) => {
   const selectThread = useOfficeStore((s) => s.selectThread);
-  const signals = useSignals();
+  const signals = useThreadSignals();
   const done = batch.threads.filter((t) => shownStatus(t) === 'DONE').length;
   const failed = batch.threads.some((t) => shownStatus(t) === 'FAILED');
   const ended = batch.threads.filter((t) => shownStatus(t) === 'ENDED').length;
@@ -148,10 +159,10 @@ export const RunSummary: React.FC<{ batch: ThreadRunBatch; leaderId?: string; le
       </div>
     </MemberMessage>
   );
-};
+});
 
 /** 一条消息 */
-export const TimelineMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
+export const TimelineMessage: React.FC<{ msg: ChatMessage }> = React.memo(({ msg }) => {
   if (msg.type === 'USER_TEXT') return msg.source?.kind === 'schedule' ? <ScheduledMessage msg={msg} /> : <UserMessage msg={msg} />;
   if (msg.type === 'SUPERVISOR_PLAN' && !msg.planPayload) return <StreamingPlanCard message={msg} />;
   if ((msg.type === 'PLAN_APPROVAL_CARD' || msg.type === 'SUPERVISOR_PLAN') && msg.planPayload) {
@@ -175,7 +186,7 @@ export const TimelineMessage: React.FC<{ msg: ChatMessage }> = ({ msg }) => {
       </time>
     </p>
   );
-};
+});
 
 /** 整段对话：消息和「谁接手了什么」按时间排好，最后是需要你处理的交付和恢复。 */
 export const ChatTimeline: React.FC<{
@@ -184,17 +195,21 @@ export const ChatTimeline: React.FC<{
   leaderName?: string;
   summary: ThreadRunBatch | null;
   endRef: React.RefObject<HTMLDivElement>;
-}> = ({ items, leaderId, leaderName, summary, endRef }) => (
-  <div className="py-6 space-y-6">
-    {items.map((item) =>
-      item.kind === 'message' ? (
-        <TimelineMessage key={item.msg.id} msg={item.msg} />
-      ) : (
-        <DispatchEvent key={item.batch.runId} batch={item.batch} leaderName={leaderName} />
-      ),
-    )}
-    {summary && <RunSummary batch={summary} leaderId={leaderId} leaderName={leaderName ?? '带队的成员'} />}
-    <RecoveryPanel />
-    <div ref={endRef} />
-  </div>
-);
+}> = React.memo(({ items, leaderId, leaderName, summary, endRef }) => {
+  const agents = useOfficeStore((s) => s.agents);
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  return (
+    <div className="py-6 space-y-6">
+      {items.map((item) =>
+        item.kind === 'message' ? (
+          <TimelineMessage key={item.msg.id} msg={item.msg} />
+        ) : (
+          <DispatchEvent key={item.batch.runId} batch={item.batch} leaderName={leaderName} agentById={agentById} />
+        ),
+      )}
+      {summary && <RunSummary batch={summary} leaderId={leaderId} leaderName={leaderName ?? '带队的成员'} />}
+      <MemoRecoveryPanel />
+      <div ref={endRef} />
+    </div>
+  );
+});

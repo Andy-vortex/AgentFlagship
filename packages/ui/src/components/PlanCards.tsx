@@ -28,7 +28,7 @@ import { ScheduledPlanMark } from './schedule/ScheduledMark';
 import { planLead } from '../utils/teamVoice';
 
 /** 方案流式编排中占位卡片（默认仅显示精简状态，按需展开中间思考文本） */
-export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message }) => {
+export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = React.memo(({ message }) => {
   const selectThread = useOfficeStore((s) => s.selectThread);
   const [showThinking, setShowThinking] = useState(false);
   const smoothPlan = useSmoothStreamText(message.content, Boolean(message.streaming));
@@ -60,13 +60,13 @@ export const StreamingPlanCard: React.FC<{ message: ChatMessage }> = ({ message 
       )}
     </MemberMessage>
   );
-};
+});
 
 /** 方案确认单精密卡片子组件（默认突出展示当前任务拆解，思考与方案详情按需展开） */
 export const PlanApprovalCard: React.FC<{
   message: ChatMessage;
   plan: PlanPayload;
-}> = (props) => (props.plan.heldTurn ? <HeldTurnCard {...props} /> : <PlanCard {...props} />);
+}> = React.memo((props) => (props.plan.heldTurn ? <HeldTurnCard {...props} /> : <PlanCard {...props} />));
 
 const PlanCard: React.FC<{
   message: ChatMessage;

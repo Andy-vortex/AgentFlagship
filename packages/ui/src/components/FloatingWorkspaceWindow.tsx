@@ -35,8 +35,7 @@ import {
   type Rect,
 } from '../utils/layoutBounds.ts';
 
-import { OfficeDirectoryView } from './OfficeDirectoryView';
-
+const OfficeDirectoryView = deferredPanel(VIEW_NAMES['list'], () => import('./OfficeDirectoryView').then(m=>m.OfficeDirectoryView));
 const Flow2DView = deferredPanel(VIEW_NAMES['2d'], () => import('./Flow2DView').then(m=>m.Flow2DView));
 const Office3DView = deferredPanel(VIEW_NAMES['3d'], () => import('../office3d/Office3DView').then(m=>m.Office3DView));
 

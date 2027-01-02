@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Upload, WifiOff } from 'lucide-react';
 import type { ChatMessage } from '@agent-office/shared';
@@ -206,19 +206,22 @@ export const GroupChat: React.FC = () => {
     useOfficeStore.setState({ planFocus: null });
   }, [planFocus, messages]);
 
-  const onSent = () => {
+  const onSent = useCallback(() => {
     if (history && browsing) void turnPage('latest');
     setHistoryEnd(undefined);
     tail.current.following = true;
     endRef.current?.scrollIntoView({ block: 'end' });
-  };
+  }, [history, browsing, turnPage]);
 
-  const scrollTo = (selector: string) => {
+  const scrollTo = useCallback((selector: string) => {
     const el = scrollRef.current?.querySelector(selector);
     if (!el) return;
     tail.current.following = false;
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  };
+  }, []);
+
+  const onShowPendingPlan = useCallback(() => scrollTo('[data-pending-plan]'), [scrollTo]);
+  const onShowDelivery = useCallback(() => scrollTo('[data-reason]'), [scrollTo]);
 
   const empty = visibleMessages.length === 0 && !showRunSummary && !recoveryCount;
 
@@ -310,7 +313,7 @@ export const GroupChat: React.FC = () => {
 
       <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2">
         <div className="w-full max-w-[760px] mx-auto">
-          <RunningWorkLine onShowPendingPlan={() => scrollTo('[data-pending-plan]')} onShowDelivery={() => scrollTo('[data-reason]')} />
+          <RunningWorkLine onShowPendingPlan={onShowPendingPlan} onShowDelivery={onShowDelivery} />
           <Composer onSent={onSent} />
         </div>
       </div>

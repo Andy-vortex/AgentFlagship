@@ -21,7 +21,7 @@ export const MemberMessage: React.FC<{
   /** Handlers for the whole message (oneClick.ts). */
   mouse?: Pick<React.DOMAttributes<HTMLDivElement>, 'onMouseDownCapture' | 'onClickCapture'>;
   children?: React.ReactNode;
-}> = ({ senderId, name, timestamp, status, actions, testId, pendingPlan, mouse, children }) => {
+}> = React.memo(({ senderId, name, timestamp, status, actions, testId, pendingPlan, mouse, children }) => {
   const agent = useOfficeStore((s) => s.agents.find((a) => a.id === senderId || a.name === senderId || a.displayName === name));
   // Ruling 28: the sender's current name, looked up by id, so older messages follow a rename too. A sender
   // that is not (or no longer) a member, or a member without a world name, keeps the name it was stored with.
@@ -45,7 +45,7 @@ export const MemberMessage: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 /** 消息右上角的小按钮 */
 export const messageAction =

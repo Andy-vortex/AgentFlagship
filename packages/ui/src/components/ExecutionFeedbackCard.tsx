@@ -62,11 +62,11 @@ function splitFeedbackSummaryAndBody(report: string): {
 /** 工作任务汇报与模型原生回答卡片（极简模式：正文直出，核验与工程入口折叠按需展开） */
 export const ExecutionFeedbackCard: React.FC<{
   message: ChatMessage;
-}> = ({ message }) => {
+}> = React.memo(({ message }) => {
   const openStageFloat = useOfficeStore((s) => s.openStageFloat);
   const selectThread = useOfficeStore((s) => s.selectThread);
-  const ptyBuffers = useOfficeStore((s) => s.ptyBuffers);
-  const activeSession = useOfficeStore((s) => s.activeSession);
+  const hasSupervisorPty = useOfficeStore((s) => Boolean(s.ptyBuffers[SUPERVISOR_STREAM_THREAD_ID]));
+  const activeSessionId = useOfficeStore((s) => s.activeSession?.id);
   const threads = useOfficeStore((s) => s.threads);
   const [expanded, setExpanded] = useState(false);
   const [showProcess, setShowProcess] = useState(false);
@@ -124,10 +124,10 @@ export const ExecutionFeedbackCard: React.FC<{
   const markdownComponents = useMemo(
     () =>
       createFeedbackMarkdownComponents({
-        sessionId: activeSession?.id,
+        sessionId: activeSessionId,
         threadId: message.linkedThreadId,
       }),
-    [activeSession?.id, message.linkedThreadId],
+    [activeSessionId, message.linkedThreadId],
   );
 
   const hasWarning =
@@ -155,7 +155,7 @@ export const ExecutionFeedbackCard: React.FC<{
   const isLongReport = !isStreaming && answerBody.length > 700;
   const terminalThreadId =
     message.linkedThreadId ||
-    (ptyBuffers[SUPERVISOR_STREAM_THREAD_ID] || isStreaming
+    (hasSupervisorPty || isStreaming
       ? SUPERVISOR_STREAM_THREAD_ID
       : undefined);
 
@@ -347,7 +347,7 @@ export const ExecutionFeedbackCard: React.FC<{
           {previewableAssets.map((asset) => {
             const assetUrl = buildWorkspaceAssetUrl(
               asset.path,
-              activeSession?.id,
+              activeSessionId,
               message.linkedThreadId,
             );
             if (!assetUrl) return null;
@@ -376,4 +376,4 @@ export const ExecutionFeedbackCard: React.FC<{
     </div>
     </MemberMessage>
   );
-};
+});

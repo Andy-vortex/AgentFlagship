@@ -1,14 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { AttachmentPreviewModal } from './components/AttachmentPreviewModal';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
-import {
-  DockedWorkspacePanel,
-  FloatingWorkspaceWindow,
-} from './components/FloatingWorkspaceWindow';
 import { useAppShortcuts } from './components/appShortcuts.ts';
 import { GroupChat } from './components/GroupChat';
-import { HistoryDrawer } from './components/HistoryDrawer';
 import { Dialog } from './components/Dialog';
 import { ErrorBanner } from './components/ErrorBanner';
 import { UndoDeleteToast } from './components/UndoDeleteToast';
@@ -18,7 +11,7 @@ import { LeftRail } from './components/LeftRail';
 import { hasOpenDialog } from './components/dialogLogic.ts';
 import { isNewPress } from './components/heldKeys.ts';
 import { separatorWidthForKey, type SeparatorRange } from './components/separatorKeys.ts';
-import { MemberProfileHost } from './components/world/MemberProfilePanel';
+import { useProfilePanel } from './components/world/memberProfileEntry.ts';
 import { PayrollToasts } from './components/world/PayrollToasts';
 
 import { TopBar } from './components/TopBar';
@@ -34,17 +27,77 @@ import {
 } from './utils/layoutBounds.ts';
 import { useWorldSync } from './world/hooks';
 import { useLocalFolders } from './localFolder';
-import { LocalFolderDialog } from './components/LocalFolderDialog';
 
 const InspectorPane = deferredPanel('过程', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
 const SettingsModal = deferredPanel('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
+const CommandPaletteModal = deferredPanel('指令面板', () => import('./components/CommandPaletteModal').then(m=>m.CommandPaletteModal));
+const HistoryDrawer = deferredPanel('历史记录', () => import('./components/HistoryDrawer').then(m=>m.HistoryDrawer));
+const LocalFolderDialog = deferredPanel('本地文件夹', () => import('./components/LocalFolderDialog').then(m=>m.LocalFolderDialog));
+const AttachmentPreviewModal = deferredPanel('附件预览', () => import('./components/AttachmentPreviewModal').then(m=>m.AttachmentPreviewModal));
+const MemberProfileHost = deferredPanel('成员资料', () => import('./components/world/MemberProfilePanel').then(m=>m.MemberProfileHost));
+const DockedWorkspacePanel = deferredPanel('工作台', () => import('./components/FloatingWorkspaceWindow').then(m=>m.DockedWorkspacePanel));
+const FloatingWorkspaceWindow = deferredPanel('工作台', () => import('./components/FloatingWorkspaceWindow').then(m=>m.FloatingWorkspaceWindow));
 
-// Keep the settings shell mounted after first use so its exit animation and state survive.
+// Keep deferred dialog shells mounted after first use so exit animations and focus restoration survive.
 function OnDemandSettings() {
   const open = useOfficeStore(s=>s.settingsModalOpen);
   const [requested,setRequested] = useState(false);
-  useEffect(()=>{ if (open) setRequested(true); },[open]);
+  if (open && !requested) setRequested(true);
   return open || requested ? <SettingsModal /> : null;
+}
+
+function OnDemandCommandPalette() {
+  const open = useOfficeStore(s => s.commandPaletteOpen);
+  const [requested, setRequested] = useState(false);
+  if (open && !requested) setRequested(true);
+  return open || requested ? <CommandPaletteModal /> : null;
+}
+
+function OnDemandHistoryDrawer() {
+  const open = useOfficeStore(s => s.historyDrawerOpen);
+  const [requested, setRequested] = useState(false);
+  if (open && !requested) setRequested(true);
+  return open || requested ? <HistoryDrawer /> : null;
+}
+
+function OnDemandLocalFolderDialog() {
+  const flow = useLocalFolders(s => s.flow);
+  const connected = useOfficeStore(s => s.wsStatus === 'connected');
+  const [requested, setRequested] = useState(false);
+  useEffect(() => {
+    // Keep the project list fresh across reconnects even before the folder dialog is opened.
+    if (connected) void useLocalFolders.getState().load().catch(() => {});
+  }, [connected]);
+  if (flow && !requested) setRequested(true);
+  return flow || requested ? <LocalFolderDialog /> : null;
+}
+
+function OnDemandAttachmentPreview() {
+  const open = useOfficeStore(s => Boolean(s.previewAttachment));
+  const [requested, setRequested] = useState(false);
+  if (open && !requested) setRequested(true);
+  return open || requested ? <AttachmentPreviewModal /> : null;
+}
+
+function OnDemandMemberProfile() {
+  const open = useProfilePanel(s => Boolean(s.agentId));
+  const [requested, setRequested] = useState(false);
+  if (open && !requested) setRequested(true);
+  return open || requested ? <MemberProfileHost /> : null;
+}
+
+function OnDemandDockedWorkspace() {
+  const open = useOfficeStore(s => s.stageFloatOpen && s.stageDisplayMode === 'docked');
+  const [requested, setRequested] = useState(false);
+  if (open && !requested) setRequested(true);
+  return open || requested ? <DockedWorkspacePanel /> : null;
+}
+
+function OnDemandFloatingWorkspace() {
+  const open = useOfficeStore(s => s.stageFloatOpen && s.stageDisplayMode === 'floating');
+  const [requested, setRequested] = useState(false);
+  if (open && !requested) setRequested(true);
+  return open || requested ? <FloatingWorkspaceWindow /> : null;
 }
 
 /**
@@ -257,7 +310,7 @@ export const App: React.FC = () => {
           </div>
 
           {/* 2.5. 按需侧边铺满工作台（首次点击顶栏视图时在此自适应铺满，二次点击可拉出为独立浮窗） */}
-          <DockedWorkspacePanel />
+          <OnDemandDockedWorkspace />
 
           {/* 3. 右侧停靠式遥测与代码监视栏（超宽屏且空间充足时停靠；中小屏或空间不足时自动降级为滑出抽屉） */}
           {canDockInspector ? (
@@ -322,15 +375,15 @@ export const App: React.FC = () => {
       )}
 
       {/* 按需弹出浮窗：2D 拓扑路由 / 3D 办公室 / 完整办公列表 / 分屏协同 */}
-      <FloatingWorkspaceWindow />
+      <OnDemandFloatingWorkspace />
 
       {/* 全局指令面板、抽屉与精密模态框 */}
-      <CommandPaletteModal />
-      <HistoryDrawer />
-      <LocalFolderDialog />
-      <MemberProfileHost />
+      <OnDemandCommandPalette />
+      <OnDemandHistoryDrawer />
+      <OnDemandLocalFolderDialog />
+      <OnDemandMemberProfile />
       <OnDemandSettings />
-      <AttachmentPreviewModal />
+      <OnDemandAttachmentPreview />
       <UndoDeleteToast />
       <DeleteConversationDialog />
       <PayrollToasts />
