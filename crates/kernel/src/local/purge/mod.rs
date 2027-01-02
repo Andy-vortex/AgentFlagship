@@ -9,6 +9,8 @@
 mod git_dir;
 pub mod keep;
 pub mod plan;
+pub mod recover;
+pub mod run;
 mod scan_places;
 pub mod verify;
 
@@ -16,5 +18,9 @@ pub mod verify;
 mod acc_tests;
 #[cfg(test)]
 mod r2_tests;
+#[cfg(test)]
+mod recover_tests;
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod tests;

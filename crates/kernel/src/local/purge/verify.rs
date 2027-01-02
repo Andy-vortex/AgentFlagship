@@ -83,6 +83,15 @@ pub struct BeforeSwapReport {
     pub shared_exceptions: Vec<SharedException>,
 }
 
+/// How `.git/config` is verified against the mirror writer's expected bytes (12-30 ruling #1).
+#[derive(Debug, Clone, Copy)]
+pub enum ExpectedConfig<'a> {
+    /// Exact bytes produced by `mirror::configure` during this build.
+    Exact(&'a [u8]),
+    /// Verify byte-for-byte against `mirror::expected_config` for `final_place` (used on recovery).
+    ForMirror(&'a Path),
+}
+
 /// Input for [`verify_before_swap`].
 #[derive(Debug, Clone)]
 pub struct BeforeSwapInput<'a> {
@@ -90,6 +99,8 @@ pub struct BeforeSwapInput<'a> {
     pub purged_oids: &'a [String],
     pub allowed_shared_oids: &'a BTreeMap<String, Vec<String>>,
     pub expected_files: &'a [String],
+    pub expected_exclude: &'a [u8],
+    pub expected_config: ExpectedConfig<'a>,
 }
 
 /// Input for [`verify_after_swap`].
@@ -154,7 +165,7 @@ pub async fn verify_before_swap(input: &BeforeSwapInput<'_>) -> BeforeSwapReport
     checks.push(check_main_manifest(&git_dir, &mirror_str, input.expected_files).await);
 
     // 9. Invariant 1: full `.git/` directory whitelist walk
-    checks.push(check_git_dir_whitelist(&git_dir, &mirror_str, &main_objs_res).await);
+    checks.push(check_git_dir_whitelist(&git_dir, &mirror_str, &main_objs_res, input.expected_exclude, input.expected_config).await);
 
     // 10. Index entries must match `refs/heads/main` tree entry-for-entry (stage 0 only)
     checks.push(check_index_matches_main(&git_dir, &mirror_str).await);
@@ -341,7 +352,13 @@ async fn check_object_set_matches_main(git_dir: &Path, where_at: &str) -> (Check
     }
 }
 
-async fn check_git_dir_whitelist(git_dir: &Path, where_at: &str, main_objs_res: &Result<BTreeSet<String>, String>) -> CheckItem {
+async fn check_git_dir_whitelist(
+    git_dir: &Path,
+    where_at: &str,
+    main_objs_res: &Result<BTreeSet<String>, String>,
+    expected_exclude: &[u8],
+    expected_config: ExpectedConfig<'_>,
+) -> CheckItem {
     let main_objs = match main_objs_res {
         Ok(objs) => objs,
         Err(why) => return CheckItem::unclear("git_dir_whitelist", where_at, why),
@@ -360,7 +377,7 @@ async fn check_git_dir_whitelist(git_dir: &Path, where_at: &str, main_objs_res: 
         Ok(out) => out,
         Err(e) => return CheckItem::unclear("git_dir_whitelist", where_at, e.detail()),
     };
-    verify_git_dir_whitelist(git_dir, where_at, &main_commit, &main_commit_msg, main_objs)
+    verify_git_dir_whitelist(git_dir, where_at, &main_commit, &main_commit_msg, main_objs, expected_exclude, expected_config)
 }
 
 async fn check_index_matches_main(git_dir: &Path, where_at: &str) -> CheckItem {

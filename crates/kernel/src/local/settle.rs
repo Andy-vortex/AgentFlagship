@@ -410,6 +410,10 @@ pub async fn recover_all(data_dir: &Path, db: &Db) -> Result<(), String> {
                 continue;
             }
         };
+        // Recover any unfinished `purge.json` first (before write-back journals and orchestrator recovery).
+        if let Err(error) = super::purge::recover::recover_if_unfinished(data_dir, db, &project).await {
+            logging::error("LOCAL", "重启后没能收拾没做完的清理", json!({ "project": project.id, "error": error }));
+        }
         // One project that cannot be looked at keeps none of the others from it.
         if let Err(error) = settle(&place, db, By::Start).await {
             logging::error("LOCAL", "重启后没能处理没做完的写回", json!({ "project": project.id, "error": error }));

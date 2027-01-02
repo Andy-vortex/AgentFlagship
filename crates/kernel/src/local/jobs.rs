@@ -456,6 +456,7 @@ pub async fn operate(
     if !registry::in_place(&project.root_path) {
         return Err(MirrorError::Scan(ScanError::NotADirectory));
     }
+    super::purge::recover::recover_if_unfinished(&state.data_dir, &state.db, project).await.map_err(MirrorError::HalfWritten)?;
     settle::before_sync(state, project).await.map_err(MirrorError::HalfWritten)?;
     let approval = match approval {
         Some(given) => Some(given),

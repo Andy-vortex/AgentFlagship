@@ -10,8 +10,9 @@ use super::plan::{
     PlanInput, Presence, PurgeTarget, ReflogHidingEntry, StashHidingEntry, UnclearReason, UndecidedRun, UnmergedItem, UnmergedItemKind,
     UserBackupEntry, UserBackupKind, WorktreeCheckoutEntry, WorktreeUnmerged, WritebackHistoryEntry, build_plan,
 };
-use super::verify::{AfterSwapInput, BeforeSwapInput, CheckStatus, verify_after_swap, verify_before_swap};
+use super::verify::{AfterSwapInput, BeforeSwapInput, CheckStatus, ExpectedConfig, verify_after_swap, verify_before_swap};
 use crate::local::journal::{Direction, Journal, JournalOp, JournalState, OpKind, OpStatus, Phase, Traits};
+use crate::local::mirror;
 use crate::local::rules::Rules;
 use crate::local::scan::{self, Native, ScanOptions, ScanReport};
 use crate::process::pretend::{End, in_dir, pretend};
@@ -34,6 +35,23 @@ async fn git_ok(cwd: &Path, args: &[&str]) -> String {
     .await;
     assert!(out.ok, "git {args:?} in {} failed: stderr={}", cwd.display(), out.stderr);
     out.stdout
+}
+
+async fn init_clean_mirror(dir: &Path) -> (Vec<u8>, Vec<u8>) {
+    fs::create_dir_all(dir).unwrap();
+    git_ok(dir, &["init", "--quiet", "--template=", "--object-format=sha1", "--initial-branch=main", "."]).await;
+    let cfg_path = dir.join(".git/config");
+    let from_init = fs::read_to_string(&cfg_path).unwrap();
+    let cfg_text = mirror::expected_config(&from_init, dir);
+    fs::write(&cfg_path, cfg_text.as_bytes()).unwrap();
+    fs::create_dir_all(dir.join(".git/info")).unwrap();
+    fs::create_dir_all(dir.join(".git").join(mirror::NO_HOOKS)).unwrap();
+    fs::write(dir.join(".git").join(mirror::NO_IGNORES), b"").unwrap();
+    fs::write(dir.join(".git").join(mirror::NO_ATTRIBUTES), b"").unwrap();
+    fs::write(dir.join(".git/info/attributes"), mirror::ATTRIBUTES.as_bytes()).unwrap();
+    let exclude = mirror::exclude_text(&ScanOptions::v1());
+    fs::write(dir.join(".git/info/exclude"), exclude.as_bytes()).unwrap();
+    (cfg_text.into_bytes(), exclude.into_bytes())
 }
 
 async fn init_repo(dir: &Path) {
@@ -182,6 +200,7 @@ fn purge_module_has_no_way_to_write_or_delete() {
         "super::super::drift",
         "super::super::files",
         "super::super::journal",
+        "super::super::mirror",
         "super::super::names::is_spelling",
         "super::super::publish",
         "super::super::registry",
@@ -197,6 +216,7 @@ fn purge_module_has_no_way_to_write_or_delete() {
         ("journal::", &["read", "is_absent"]),
         ("drift::", &["look", "behind_a_link", "Now"]),
         ("files::", &["is_link"]),
+        ("mirror::", &["ATTRIBUTES", "NO_ATTRIBUTES", "NO_HOOKS", "NO_IGNORES", "verify_config_bytes"]),
         ("registry::", &["in_place", "normalize"]),
         ("util::", &["hex"]),
         ("Watch::", &["alone"]),
@@ -383,6 +403,8 @@ async fn finds_old_content_hidden_only_in_reflog() {
         purged_oids: &[secret_blob],
         allowed_shared_oids: &BTreeMap::new(),
         expected_files: &["keep.txt".into()],
+        expected_exclude: b"",
+        expected_config: ExpectedConfig::ForMirror(&f.mirror),
     })
     .await;
     assert!(!before.report.all_compliant, "old mirror with reflog secret must fail verification: {before:?}");
@@ -434,6 +456,8 @@ async fn finds_old_content_hidden_only_in_stash() {
         purged_oids: &[],
         allowed_shared_oids: &BTreeMap::new(),
         expected_files: &["keep.txt".into()],
+        expected_exclude: b"",
+        expected_config: ExpectedConfig::ForMirror(&f.mirror),
     })
     .await;
     assert!(!before.report.all_compliant);
@@ -487,6 +511,8 @@ async fn finds_old_content_only_staged_never_committed() {
         purged_oids: &[blob_oid],
         allowed_shared_oids: &BTreeMap::new(),
         expected_files: &["keep.txt".into()],
+        expected_exclude: b"",
+        expected_config: ExpectedConfig::ForMirror(&f.mirror),
     })
     .await;
     assert!(!before.report.all_compliant);
@@ -596,6 +622,8 @@ async fn finds_old_content_in_pack_with_keep_file() {
         purged_oids: &[secret_blob],
         allowed_shared_oids: &BTreeMap::new(),
         expected_files: &["keep.txt".into()],
+        expected_exclude: b"",
+        expected_config: ExpectedConfig::ForMirror(&f.mirror),
     })
     .await;
     assert!(!before.report.all_compliant);
@@ -785,9 +813,9 @@ async fn clean_rebuilt_repo_passes_before_and_after_swap_with_unicode_and_shared
     assert_eq!(shared_target.shared_content[0].blob_oid, shared_blob);
     assert_eq!(shared_target.shared_content[0].still_included_at, vec![shared_keep.to_string()]);
 
-    // Build a clean new repository with only keep_cn and shared_keep (1 commit).
+    // Build a clean new repository with only keep_cn and shared_keep (1 commit, empty template).
     let new_mirror = f._root.join("new-mirror");
-    init_repo(&new_mirror).await;
+    let (cfg_bytes, exc_bytes) = init_clean_mirror(&new_mirror).await;
     write_file(&new_mirror, keep_cn, "normal-content\n");
     write_file(&new_mirror, shared_keep, "shared-bytes-123\n");
     git_ok(&new_mirror, &["add", "."]).await;
@@ -801,6 +829,8 @@ async fn clean_rebuilt_repo_passes_before_and_after_swap_with_unicode_and_shared
         purged_oids: &[purge_blob.clone(), shared_blob.clone(), old_commit.clone()],
         allowed_shared_oids: &allowed_shared,
         expected_files: &[keep_cn.to_string(), shared_keep.to_string()],
+        expected_exclude: &exc_bytes,
+        expected_config: ExpectedConfig::Exact(&cfg_bytes),
     })
     .await;
     assert!(before.report.all_compliant, "clean new repo must pass all before-swap checks: {before:?}");
@@ -824,16 +854,21 @@ async fn clean_rebuilt_repo_passes_before_and_after_swap_with_unicode_and_shared
 /// Empty project and project with nothing to purge.
 #[tokio::test]
 async fn empty_project_and_nothing_to_purge() {
-    // 1. Empty project (1 empty initial commit, 0 files).
-    let f_empty = fixture("lk31-empty").await;
-    git_ok(&f_empty.mirror, &["commit", "--allow-empty", "-m", "empty"]).await;
+    // 1. Empty project (1 empty initial commit, 0 files, empty template).
+    let root_empty = test_dir("lk31-empty");
+    let user_empty = root_empty.join("user");
+    let data_empty = root_empty.join("data");
+    let mirror_empty = data_empty.join("mirror");
+    fs::create_dir_all(&user_empty).unwrap();
+    let (cfg_empty, exc_empty) = init_clean_mirror(&mirror_empty).await;
+    git_ok(&mirror_empty, &["commit", "--allow-empty", "-m", "empty"]).await;
     let rules = Rules::default();
-    let scan = scan_folder(&f_empty.user_root, &rules);
+    let scan = scan_folder(&user_empty, &rules);
     let plan = build_plan(&PlanInput {
         project_id: "proj-empty",
-        user_root: &f_empty.user_root,
-        project_data_dir: &f_empty.data_dir,
-        mirror_path: &f_empty.mirror,
+        user_root: &user_empty,
+        project_data_dir: &data_empty,
+        mirror_path: &mirror_empty,
         rules: &rules,
         scan: &scan,
         undecided_runs: &[],
@@ -845,10 +880,12 @@ async fn empty_project_and_nothing_to_purge() {
     assert!(plan.hiding.main_history.is_clear_absent());
 
     let before = verify_before_swap(&BeforeSwapInput {
-        new_mirror: &f_empty.mirror,
+        new_mirror: &mirror_empty,
         purged_oids: &[],
         allowed_shared_oids: &BTreeMap::new(),
         expected_files: &[],
+        expected_exclude: &exc_empty,
+        expected_config: ExpectedConfig::Exact(&cfg_empty),
     })
     .await;
     assert!(before.report.all_compliant, "{before:?}");
@@ -913,6 +950,8 @@ async fn unclear_paths_never_report_absent_or_compliant() {
             purged_oids: std::slice::from_ref(&old_commit),
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: b"",
+            expected_config: ExpectedConfig::ForMirror(&f.mirror),
         })
         .await;
         assert!(!before.report.all_compliant);

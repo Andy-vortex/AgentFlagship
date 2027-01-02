@@ -478,6 +478,82 @@ pub fn size_consent(conn: &Connection, project: &LocalProject) -> rusqlite::Resu
     .optional()
 }
 
+/// Step 9 of purge (plan 5.2): in a single transaction, replace `last_sync_sha` and
+/// `local_sync_commits` with `new_sha`, clear code index / blueprints / context packs for this
+/// project, and mark managed runs whose write-back undo backup was scheduled for deletion.
+/// Idempotent: safe to re-run on recovery.
+pub(crate) fn commit_purge_tx(
+    conn: &mut Connection,
+    project: &LocalProject,
+    new_sha: &str,
+    delete_writebacks: &[String],
+    now_ms: i64,
+) -> Result<(), RegistryError> {
+    if !git_run::is_full_sha(new_sha) {
+        return Err(RegistryError::InvalidSha);
+    }
+    let tx = conn.transaction()?;
+    record_sync(&tx, &project.id, new_sha, now_ms)?;
+    set_status(&tx, &project.id, Status::Ready, "")?;
+    tx.execute("DELETE FROM local_sync_commits WHERE project_id = ?", params![project.id])?;
+    tx.execute(
+        "INSERT OR IGNORE INTO local_sync_commits (project_id, sha, made_at) VALUES (?, ?, ?)",
+        params![project.id, new_sha, now_ms],
+    )?;
+
+    // Clear code index (`repo_files` cascades to `repo_symbols`/`repo_edges` + FTS trigger),
+    // `project_blueprints`, `context_packs`, and `code_index_head:*` settings for both `mirror_path`
+    // and `root_path` (including versioned `\u{1f}` build keys).
+    let mirror_str = project.mirror_path.to_string_lossy().into_owned();
+    let root_str = project.root_path.to_string_lossy().into_owned();
+    let key_mark = '\u{1f}';
+    let key_next = char::from(key_mark as u8 + 1);
+    for ws in [&mirror_str, &root_str] {
+        let from = format!("{ws}{key_mark}");
+        let to = format!("{ws}{key_next}");
+        tx.execute(
+            "DELETE FROM repo_files WHERE workspace_path = ?1 OR (workspace_path >= ?2 AND workspace_path < ?3)",
+            params![ws, from, to],
+        )?;
+        tx.execute(
+            "DELETE FROM repo_symbols WHERE workspace_path = ?1 OR (workspace_path >= ?2 AND workspace_path < ?3)",
+            params![ws, from, to],
+        )?;
+        tx.execute(
+            "DELETE FROM repo_edges WHERE workspace_path = ?1 OR (workspace_path >= ?2 AND workspace_path < ?3)",
+            params![ws, from, to],
+        )?;
+        tx.execute("DELETE FROM project_blueprints WHERE workspace_path = ?", params![ws])?;
+        tx.execute("DELETE FROM context_packs WHERE workspace_path = ?", params![ws])?;
+        tx.execute("DELETE FROM app_settings WHERE key = ?", params![format!("code_index_head:{ws}")])?;
+    }
+
+    // Mark managed runs whose write-back undo backup is in `delete_writebacks`.
+    if !delete_writebacks.is_empty() {
+        let mirror_norm = normalize(&project.mirror_path);
+        let del_set: std::collections::BTreeSet<&str> = delete_writebacks.iter().map(String::as_str).collect();
+        let all_runs = crate::repo::list_managed_runs(&tx, None)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.message))))?;
+        for mut val in all_runs {
+            let is_this_project = val["targetKind"] == super::work::LOCAL_FOLDER
+                && val["workspace"].as_str().is_some_and(|w| normalize(Path::new(w)) == mirror_norm);
+            if !is_this_project {
+                continue;
+            }
+            let wb_id = val["writeBack"]["id"].as_str().unwrap_or_default();
+            let run_id = val["runId"].as_str().unwrap_or_default().to_string();
+            if !run_id.is_empty() && del_set.contains(wb_id) && val["writeBack"].get("undoPurgedAt").is_none() {
+                val["writeBack"]["undoPurgedAt"] = serde_json::json!(now_ms);
+                crate::orchestrator::runs::save_run(&tx, &run_id, &val)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.message))))?;
+            }
+        }
+    }
+
+    tx.commit()?;
+    Ok(())
+}
+
 /// Deletes the project's rows only; never touches a file or folder. `false` when the id is unknown.
 pub fn remove(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     let mirror_path = get(conn, id)?.map(|p| p.mirror_path);

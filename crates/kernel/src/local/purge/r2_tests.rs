@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::plan::{PlanInput, build_plan};
-use super::verify::{BeforeSwapInput, CheckStatus, verify_before_swap};
+use super::verify::{BeforeSwapInput, CheckStatus, ExpectedConfig, verify_before_swap};
+use crate::local::mirror;
 use crate::local::rules::Rules;
 use crate::local::scan::{self, Native, ScanOptions, ScanReport};
 use crate::process::pretend::{End, in_dir, pretend};
@@ -51,14 +52,26 @@ fn write_file(root: &Path, rel: &str, content: &str) {
     fs::write(full, content).unwrap();
 }
 
-async fn make_clean(label: &str) -> (TestDir, PathBuf) {
+async fn make_clean(label: &str) -> (TestDir, PathBuf, Vec<u8>, Vec<u8>) {
     let root = test_dir(label);
     let repo = root.join("new-mirror");
-    init_repo(&repo).await;
+    fs::create_dir_all(&repo).unwrap();
+    git_ok(&repo, &["init", "--quiet", "--template=", "--object-format=sha1", "--initial-branch=main", "."]).await;
+    let cfg_path = repo.join(".git/config");
+    let from_init = fs::read_to_string(&cfg_path).unwrap();
+    let cfg_text = mirror::expected_config(&from_init, &repo);
+    fs::write(&cfg_path, cfg_text.as_bytes()).unwrap();
+    fs::create_dir_all(repo.join(".git/info")).unwrap();
+    fs::create_dir_all(repo.join(".git").join(mirror::NO_HOOKS)).unwrap();
+    fs::write(repo.join(".git").join(mirror::NO_IGNORES), b"").unwrap();
+    fs::write(repo.join(".git").join(mirror::NO_ATTRIBUTES), b"").unwrap();
+    fs::write(repo.join(".git/info/attributes"), mirror::ATTRIBUTES.as_bytes()).unwrap();
+    let exclude = mirror::exclude_text(&ScanOptions::v1());
+    fs::write(repo.join(".git/info/exclude"), exclude.as_bytes()).unwrap();
     write_file(&repo, "keep.txt", "keep\n");
     git_ok(&repo, &["add", "."]).await;
     git_ok(&repo, &["commit", "-m", "clean"]).await;
-    (root, repo)
+    (root, repo, cfg_text.into_bytes(), exclude.into_bytes())
 }
 
 fn scan_folder(user_root: &Path, rules: &Rules) -> ScanReport {
@@ -79,31 +92,17 @@ fn scan_folder(user_root: &Path, rules: &Rules) -> ScanReport {
 /// freshly built 1-commit repository passes `verify_before_swap`.
 #[tokio::test]
 async fn r2_fresh_repo_passes_and_records_real_git_facts() {
-    let (_r, repo) = make_clean("lk31r2-fresh").await;
-    let config = fs::read_to_string(repo.join(".git/config")).unwrap();
-    let description = fs::read_to_string(repo.join(".git/description")).unwrap();
-    let exclude = fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
-    let commit_msg = fs::read_to_string(repo.join(".git/COMMIT_EDITMSG")).unwrap();
-
-    let mut samples: Vec<(String, u64)> = Vec::new();
-    for entry in fs::read_dir(repo.join(".git/hooks")).unwrap().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let len = entry.metadata().unwrap().len();
-        samples.push((name, len));
-    }
-    samples.sort();
-    let max_sample = samples.iter().map(|(_, n)| *n).max().unwrap_or(0);
-    eprintln!("R2_REAL_CONFIG:\n{config}---END_CONFIG---");
-    eprintln!("R2_REAL_DESCRIPTION: {description:?}");
-    eprintln!("R2_REAL_EXCLUDE_LINES: {}", exclude.lines().count());
-    eprintln!("R2_REAL_COMMIT_EDITMSG: {commit_msg:?}");
-    eprintln!("R2_REAL_HOOK_SAMPLES ({}, max={}B): {samples:?}", samples.len(), max_sample);
+    let (_r, repo, cfg, exc) = make_clean("lk31r2-fresh").await;
+    assert!(!repo.join(".git/description").exists(), "empty template must not create description");
+    assert!(!repo.join(".git/hooks").exists(), "empty template must not create hooks/");
 
     let res = verify_before_swap(&BeforeSwapInput {
         new_mirror: &repo,
         purged_oids: &[],
         allowed_shared_oids: &BTreeMap::new(),
         expected_files: &["keep.txt".into()],
+        expected_exclude: &exc,
+        expected_config: ExpectedConfig::Exact(&cfg),
     })
     .await;
     assert!(res.report.all_compliant, "fresh clean repo must pass verify_before_swap: {res:?}");
@@ -145,7 +144,7 @@ async fn r2_config_holes_rejected() {
         ("value-quoted", "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[user]\n\tname = \"Test\"\n"),
     ];
 
-    let (_r, repo) = make_clean("lk31r2-cfg-holes").await;
+    let (_r, repo, _cfg, exc) = make_clean("lk31r2-cfg-holes").await;
     let cfg_path = repo.join(".git/config");
     for (label, content) in bad_cases {
         fs::write(&cfg_path, content).unwrap();
@@ -154,6 +153,8 @@ async fn r2_config_holes_rejected() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::ForMirror(&repo),
         })
         .await;
         let item = res.report.get("git_dir_whitelist").unwrap();
@@ -162,13 +163,15 @@ async fn r2_config_holes_rejected() {
 
     // Key-value before any section: git itself rejects it (Unclear) and parser rejects it directly.
     let kv_before_section = "bare = false\n[core]\n\trepositoryformatversion = 0\n";
-    assert!(super::git_dir::check_clean_git_config(kv_before_section).is_some());
+    assert!(mirror::verify_config_bytes(kv_before_section.as_bytes(), &repo).is_err());
     fs::write(&cfg_path, kv_before_section).unwrap();
     let res_kv = verify_before_swap(&BeforeSwapInput {
         new_mirror: &repo,
         purged_oids: &[],
         allowed_shared_oids: &BTreeMap::new(),
         expected_files: &["keep.txt".into()],
+        expected_exclude: &exc,
+        expected_config: ExpectedConfig::ForMirror(&repo),
     })
     .await;
     assert!(!res_kv.report.all_compliant);
@@ -184,64 +187,41 @@ async fn r2_config_holes_rejected() {
         purged_oids: &[],
         allowed_shared_oids: &BTreeMap::new(),
         expected_files: &["keep.txt".into()],
+        expected_exclude: &exc,
+        expected_config: ExpectedConfig::ForMirror(&repo),
     })
     .await;
     let item = res.report.get("git_dir_whitelist").unwrap();
     assert!(matches!(item.status, CheckStatus::Unclear { .. }), "unreadable config must be Unclear, got: {item:?}");
 }
 
-/// Item 1: `.git/config` produced by `git init -b main` on Windows (measured on this host), Linux,
-/// and macOS (documented `git init` keys; not run on real Linux/macOS here, CI will run them) must
-/// all be accepted as `Compliant`.
+/// Item 1: `.git/config` produced by `git init --template=` + `mirror::expected_config` on Windows,
+/// Linux, and macOS must all be accepted as `Compliant`.
 #[tokio::test]
 async fn r2_config_three_platforms_compliant() {
-    let (_r, repo) = make_clean("lk31r2-cfg-platforms").await;
+    let (_r, repo, _cfg, exc) = make_clean("lk31r2-cfg-platforms").await;
     let cfg_path = repo.join(".git/config");
 
-    // 1. Real Windows config from `git init -b main` + module `git config` calls.
     let windows_real = fs::read_to_string(&cfg_path).unwrap();
+    let linux_cfg = mirror::expected_config(
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
+        &repo,
+    );
+    let macos_cfg = mirror::expected_config(
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n\tignorecase = true\n\tprecomposeunicode = true\n",
+        &repo,
+    );
 
-    // 2. Linux `git init` documented keys (not run on real Linux here; CI will run on Linux).
-    let linux_doc = "\
-[core]
-\trepositoryformatversion = 0
-\tfilemode = true
-\tbare = false
-\tlogallrefupdates = true
-\tautocrlf = false
-\tquotepath = false
-[user]
-\tname = Test
-\temail = test@example.invalid
-[commit]
-\tgpgsign = false
-";
-
-    // 3. macOS `git init` documented keys (not run on real macOS here; CI will run on macOS).
-    let macos_doc = "\
-[core]
-\trepositoryformatversion = 0
-\tfilemode = true
-\tbare = false
-\tlogallrefupdates = true
-\tignorecase = true
-\tprecomposeunicode = true
-\tautocrlf = false
-\tquotepath = false
-[user]
-\tname = Test
-\temail = test@example.invalid
-[commit]
-\tgpgsign = false
-";
-
-    for (label, content) in [("windows-real", windows_real.as_str()), ("linux-doc", linux_doc), ("macos-doc", macos_doc)] {
+    for (label, content) in [("windows-real", windows_real.as_str()), ("linux-doc", linux_cfg.as_str()), ("macos-doc", macos_cfg.as_str())]
+    {
         fs::write(&cfg_path, content).unwrap();
         let res = verify_before_swap(&BeforeSwapInput {
             new_mirror: &repo,
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::ForMirror(&repo),
         })
         .await;
         let item = res.report.get("git_dir_whitelist").unwrap();
@@ -249,13 +229,13 @@ async fn r2_config_three_platforms_compliant() {
     }
 }
 
-/// Item 2: content verification for `info/exclude`, `description`, `COMMIT_EDITMSG`, and
-/// `hooks/*.sample` (known names + size limit + readability).
+/// Item 2 (tightened 12-30): byte-for-byte `info/exclude`, `COMMIT_EDITMSG`, and strict absence of
+/// `description` and `hooks/*.sample`.
 #[tokio::test]
 async fn r2_git_dir_content_checks() {
-    // 1. info/exclude: non-comment line -> NonCompliant; comments/blanks only -> Compliant; invalid UTF-8 -> Unclear.
+    // 1. info/exclude: mismatch -> NonCompliant; exact match -> Compliant; invalid UTF-8 -> Unclear.
     {
-        let (_r, repo) = make_clean("lk31r2-exclude").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r2-exclude").await;
         let p = repo.join(".git/info/exclude");
         fs::write(&p, "# comment\n\nsecret.txt\n").unwrap();
         let res = verify_before_swap(&BeforeSwapInput {
@@ -263,20 +243,24 @@ async fn r2_git_dir_content_checks() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         let item = res.report.get("git_dir_whitelist").unwrap();
-        assert!(matches!(item.status, CheckStatus::NonCompliant { .. }), "info/exclude non-comment must be NonCompliant: {item:?}");
+        assert!(matches!(item.status, CheckStatus::NonCompliant { .. }), "mismatched info/exclude must be NonCompliant: {item:?}");
 
-        fs::write(&p, "# comment 1\n\n# comment 2\n").unwrap();
+        fs::write(&p, &exc).unwrap();
         let res_ok = verify_before_swap(&BeforeSwapInput {
             new_mirror: &repo,
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
-        assert!(res_ok.report.all_compliant, "comment-only info/exclude must be Compliant: {res_ok:?}");
+        assert!(res_ok.report.all_compliant, "matching info/exclude must be Compliant: {res_ok:?}");
 
         fs::write(&p, [0xffu8, 0xfe]).unwrap();
         let res_unclear = verify_before_swap(&BeforeSwapInput {
@@ -284,50 +268,36 @@ async fn r2_git_dir_content_checks() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(matches!(res_unclear.report.get("git_dir_whitelist").unwrap().status, CheckStatus::Unclear { .. }));
     }
 
-    // 2. description: modified -> NonCompliant; empty -> Compliant; invalid UTF-8 -> Unclear.
+    // 2. description: tightened to absent (even empty or default description is NonCompliant).
     {
-        let (_r, repo) = make_clean("lk31r2-desc").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r2-desc").await;
         let p = repo.join(".git/description");
-        fs::write(&p, "custom secret repo description\n").unwrap();
-        let res = verify_before_swap(&BeforeSwapInput {
-            new_mirror: &repo,
-            purged_oids: &[],
-            allowed_shared_oids: &BTreeMap::new(),
-            expected_files: &["keep.txt".into()],
-        })
-        .await;
-        let item = res.report.get("git_dir_whitelist").unwrap();
-        assert!(matches!(item.status, CheckStatus::NonCompliant { .. }), "custom description must be NonCompliant: {item:?}");
-
-        fs::write(&p, "").unwrap();
-        let res_empty = verify_before_swap(&BeforeSwapInput {
-            new_mirror: &repo,
-            purged_oids: &[],
-            allowed_shared_oids: &BTreeMap::new(),
-            expected_files: &["keep.txt".into()],
-        })
-        .await;
-        assert!(res_empty.report.all_compliant, "empty description must be Compliant: {res_empty:?}");
-
-        fs::write(&p, [0xffu8, 0xfe]).unwrap();
-        let res_unclear = verify_before_swap(&BeforeSwapInput {
-            new_mirror: &repo,
-            purged_oids: &[],
-            allowed_shared_oids: &BTreeMap::new(),
-            expected_files: &["keep.txt".into()],
-        })
-        .await;
-        assert!(matches!(res_unclear.report.get("git_dir_whitelist").unwrap().status, CheckStatus::Unclear { .. }));
+        for content in ["custom secret repo description\n", ""] {
+            fs::write(&p, content).unwrap();
+            let res = verify_before_swap(&BeforeSwapInput {
+                new_mirror: &repo,
+                purged_oids: &[],
+                allowed_shared_oids: &BTreeMap::new(),
+                expected_files: &["keep.txt".into()],
+                expected_exclude: &exc,
+                expected_config: ExpectedConfig::Exact(&cfg),
+            })
+            .await;
+            let item = res.report.get("git_dir_whitelist").unwrap();
+            assert!(matches!(item.status, CheckStatus::NonCompliant { .. }), "description must be NonCompliant: {item:?}");
+        }
     }
 
     // 3. COMMIT_EDITMSG: mismatch -> NonCompliant; trailing whitespace allowed -> Compliant; invalid UTF-8 -> Unclear.
     {
-        let (_r, repo) = make_clean("lk31r2-commitmsg").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r2-commitmsg").await;
         let p = repo.join(".git/COMMIT_EDITMSG");
         fs::write(&p, "old leaked commit message\n").unwrap();
         let res = verify_before_swap(&BeforeSwapInput {
@@ -335,6 +305,8 @@ async fn r2_git_dir_content_checks() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         let item = res.report.get("git_dir_whitelist").unwrap();
@@ -346,6 +318,8 @@ async fn r2_git_dir_content_checks() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(res_ok.report.all_compliant, "matching COMMIT_EDITMSG must be Compliant: {res_ok:?}");
@@ -356,38 +330,28 @@ async fn r2_git_dir_content_checks() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(matches!(res_unclear.report.get("git_dir_whitelist").unwrap().status, CheckStatus::Unclear { .. }));
     }
 
-    // 4. hooks/*.sample: unknown sample name -> NonCompliant; oversized known sample -> NonCompliant.
+    // 4. hooks/*.sample: tightened to absent (even known sample names are NonCompliant).
     {
-        let (_r, repo) = make_clean("lk31r2-hooks").await;
-        write_file(&repo, ".git/hooks/x.sample", "#!/bin/sh\necho secret\n");
-        let res_unknown = verify_before_swap(&BeforeSwapInput {
+        let (_r, repo, cfg, exc) = make_clean("lk31r2-hooks").await;
+        write_file(&repo, ".git/hooks/pre-commit.sample", "#!/bin/sh\n");
+        let res = verify_before_swap(&BeforeSwapInput {
             new_mirror: &repo,
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
-        let item = res_unknown.report.get("git_dir_whitelist").unwrap();
-        assert!(matches!(item.status, CheckStatus::NonCompliant { .. }), "unknown hooks/x.sample must be NonCompliant: {item:?}");
-        fs::remove_file(repo.join(".git/hooks/x.sample")).unwrap();
-
-        // Known sample name exceeding size limit (16 KiB) -> NonCompliant.
-        let big = "a".repeat(20 * 1024);
-        write_file(&repo, ".git/hooks/pre-commit.sample", &big);
-        let res_big = verify_before_swap(&BeforeSwapInput {
-            new_mirror: &repo,
-            purged_oids: &[],
-            allowed_shared_oids: &BTreeMap::new(),
-            expected_files: &["keep.txt".into()],
-        })
-        .await;
-        let item_big = res_big.report.get("git_dir_whitelist").unwrap();
-        assert!(matches!(item_big.status, CheckStatus::NonCompliant { .. }), "oversized hook sample must be NonCompliant: {item_big:?}");
+        let item = res.report.get("git_dir_whitelist").unwrap();
+        assert!(matches!(item.status, CheckStatus::NonCompliant { .. }), "hooks/pre-commit.sample must be NonCompliant: {item:?}");
     }
 }
 
@@ -396,7 +360,7 @@ async fn r2_git_dir_content_checks() {
 async fn r2_index_matches_main_tree() {
     // 1. Extra staged path sharing the SAME blob as `keep.txt` (so object set still matches main!) -> NonCompliant.
     {
-        let (_r, repo) = make_clean("lk31r2-idx-extra").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r2-idx-extra").await;
         write_file(&repo, "old-secret-name.txt", "keep\n");
         git_ok(&repo, &["add", "old-secret-name.txt"]).await;
         let res = verify_before_swap(&BeforeSwapInput {
@@ -404,6 +368,8 @@ async fn r2_index_matches_main_tree() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -413,13 +379,15 @@ async fn r2_index_matches_main_tree() {
 
     // 2. Missing entry in index (`git rm --cached keep.txt`) -> NonCompliant.
     {
-        let (_r, repo) = make_clean("lk31r2-idx-missing").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r2-idx-missing").await;
         git_ok(&repo, &["rm", "--cached", "keep.txt"]).await;
         let res = verify_before_swap(&BeforeSwapInput {
             new_mirror: &repo,
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -429,13 +397,15 @@ async fn r2_index_matches_main_tree() {
 
     // 3. Mode mismatch in index (100755 vs 100644) -> NonCompliant.
     {
-        let (_r, repo) = make_clean("lk31r2-idx-mode").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r2-idx-mode").await;
         git_ok(&repo, &["update-index", "--chmod=+x", "keep.txt"]).await;
         let res = verify_before_swap(&BeforeSwapInput {
             new_mirror: &repo,
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -445,7 +415,7 @@ async fn r2_index_matches_main_tree() {
 
     // 4. Non-zero conflict stage (stage 1) -> NonCompliant.
     {
-        let (_r, repo) = make_clean("lk31r2-idx-stage").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r2-idx-stage").await;
         let blob = git_ok(&repo, &["rev-parse", "HEAD:keep.txt"]).await.trim().to_string();
         let line = format!("100644 {blob} 1\tkeep.txt\n");
         let out = worktree::git_fed(
@@ -463,6 +433,8 @@ async fn r2_index_matches_main_tree() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -472,13 +444,15 @@ async fn r2_index_matches_main_tree() {
 
     // 5. Git unavailable -> Unclear.
     {
-        let (_r, repo) = make_clean("lk31r2-idx-unclear").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r2-idx-unclear").await;
         let _guard = pretend(End::NotFound, in_dir(&repo, &[]));
         let res = verify_before_swap(&BeforeSwapInput {
             new_mirror: &repo,
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);

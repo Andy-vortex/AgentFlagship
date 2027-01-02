@@ -38,11 +38,11 @@ fn is_copy_tmp_name(name: &str) -> bool {
     crate::fsutil::is_temp_file_name(name, COPY_TMP_PREFIX)
 }
 /// `core.hooksPath` points at this empty folder inside `.git`: no hook ever runs in a mirror.
-const NO_HOOKS: &str = "agentoffice-no-hooks";
+pub(crate) const NO_HOOKS: &str = "agentoffice-no-hooks";
 /// `IGNORES_KEY` points at this empty file inside `.git`: what a member writes is hidden by the rules
 /// of the project (`info/exclude`, its own `.gitignore` files), never by the ignore list the user keeps
 /// for all their repositories. That one took delivered files away without a word.
-const NO_IGNORES: &str = "agentoffice-no-ignores";
+pub(crate) const NO_IGNORES: &str = "agentoffice-no-ignores";
 /// Set, it also keeps git from its default place for that list (`$XDG_CONFIG_HOME/git/ignore`,
 /// `~/.config/git/ignore`).
 const IGNORES_KEY: &str = "core.excludesfile";
@@ -50,7 +50,7 @@ const IGNORES_KEY: &str = "core.excludesfile";
 /// default `$XDG_CONFIG_HOME/git/attributes`): `merge=ours` or `merge=union` there made one of two
 /// members' conflicting edits win, or kept both, without a word. `info/attributes` answers only for the
 /// attributes it names; the `.gitattributes` files of the project still count.
-const NO_ATTRIBUTES: &str = "agentoffice-no-attributes";
+pub(crate) const NO_ATTRIBUTES: &str = "agentoffice-no-attributes";
 const ATTRIBUTES_KEY: &str = "core.attributesfile";
 
 /// `git add` / `git commit` of an import may take long (design 4.3); they never use the 15 s limit
@@ -626,7 +626,7 @@ impl Area {
     }
 
     /// Removes a whole staging folder `<base>/mirror.partial-*`; nothing else.
-    fn drop_staging(&self, dir: &Path) -> Result<(), MirrorError> {
+    pub(crate) fn drop_staging(&self, dir: &Path) -> Result<(), MirrorError> {
         self.check(dir)?;
         let ours = dir.parent() == Some(self.base.as_path())
             && dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(STAGING_PREFIX));
@@ -647,7 +647,7 @@ impl Area {
         last
     }
 
-    fn move_into_place(&self, staging: &Path, mirror: &Path) -> Result<(), MirrorError> {
+    pub(crate) fn move_into_place(&self, staging: &Path, mirror: &Path) -> Result<(), MirrorError> {
         self.check(staging)?;
         self.check(mirror)?;
         let mut last = Ok(());
@@ -856,11 +856,13 @@ async fn status(mirror: &Path, limit: Duration) -> Result<String, MirrorError> {
 /// takes seconds on a busy machine. Git then reads the file back, and a setting it does not see as
 /// meant is an error. The import still builds in its staging folder, which any error removes, so a
 /// file written in part is never used.
-async fn record_settings(area: &Area, repo: &Path, settings: &[(&str, &str)]) -> Result<(), MirrorError> {
+async fn record_settings(area: &Area, repo: &Path, settings: &[(&str, &str)]) -> Result<Vec<u8>, MirrorError> {
     let file = repo.join(".git").join("config");
     let from_init = fs::read_to_string(&file).map_err(|e| io_error("读 git 设置", e))?;
-    area.put(&file, mirror_config::with_settings(&from_init, settings).as_bytes())?;
-    read_back(repo, settings).await?.map_err(MirrorError::Git)
+    let config_text = mirror_config::with_settings(&from_init, settings);
+    area.put(&file, config_text.as_bytes())?;
+    read_back(repo, settings).await?.map_err(MirrorError::Git)?;
+    Ok(config_text.into_bytes())
 }
 
 /// Whether git reads `settings` from the repository's own config as they are meant.
@@ -915,9 +917,9 @@ pub async fn only_own_lists(area: &Area) -> Result<(), MirrorError> {
     read_back(&mirror, &wanted).await?.map_err(MirrorError::Git)
 }
 
-/// Writes the settings, `info/attributes`, `info/exclude`, the empty hooks folder and the empty lists
-/// of a fresh repository at `repo`, which will live at `final_place`.
-async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanOptions<'_>) -> Result<(), MirrorError> {
+/// Computes the exact `.git/config` text for a mirror that will live at `final_place`, given the
+/// initial `.git/config` written by `git init --template=`.
+pub(crate) fn expected_config(from_init: &str, final_place: &Path) -> String {
     let hooks = final_place.join(".git").join(NO_HOOKS);
     let hooks_text = hooks.to_string_lossy();
     let mut settings: Vec<(&str, &str)> = FIXED_CONFIG.to_vec();
@@ -927,7 +929,86 @@ async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanO
     if cfg!(windows) {
         settings.push(("core.filemode", "false"));
     }
-    record_settings(area, repo, &settings).await?;
+    mirror_config::with_settings(from_init, &settings)
+}
+
+/// Verifies that `actual` is byte-for-byte identical to [`expected_config`] for `final_place` over
+/// a clean `git init --template=` `[core]` header (used on recovery when `from_init` is not in memory).
+pub(crate) fn verify_config_bytes(actual: &[u8], final_place: &Path) -> Result<(), String> {
+    if actual.contains(&0) {
+        return Err("config 包含空字节".to_string());
+    }
+    let text = std::str::from_utf8(actual).map_err(|e| format!("config 不是有效 UTF-8：{e}"))?;
+    if text.contains('\r') {
+        return Err("config 包含非法回车符".to_string());
+    }
+    // Extract the leading `[core]` header produced by `git init --template=` (everything before
+    // the second `[core]` section emitted by `mirror_config::with_settings`).
+    let mut lines = text.lines();
+    let Some(first) = lines.next() else {
+        return Err("config 为空".to_string());
+    };
+    if first.trim() != "[core]" {
+        return Err(format!("config 起始节名不是 [core]：{first}"));
+    }
+    let mut init_header = String::from("[core]\n");
+    let mut saw_second_core = false;
+    for line in lines {
+        if line.trim() == "[core]" {
+            saw_second_core = true;
+            break;
+        }
+        if line.trim_start().starts_with('[') {
+            return Err(format!("config 在初始 [core] 节中出现非法节名：{line}"));
+        }
+        let trimmed = line.trim_matches(|c| c == ' ' || c == '\t');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((k_raw, v_raw)) = trimmed.split_once('=') else {
+            return Err(format!("config 初始行缺少 =：{line}"));
+        };
+        let key = k_raw.trim().to_ascii_lowercase();
+        let val = v_raw.trim();
+        let ok = match key.as_str() {
+            "repositoryformatversion" => val == "0",
+            "bare" => val.eq_ignore_ascii_case("false"),
+            "filemode" | "logallrefupdates" | "symlinks" | "ignorecase" => {
+                val.eq_ignore_ascii_case("true") || val.eq_ignore_ascii_case("false")
+            }
+            _ => return Err(format!("config 初始 [core] 节包含白名单外的键：{key}")),
+        };
+        if !ok {
+            return Err(format!("config 初始键 core.{key} 的值不合规：{val}"));
+        }
+        init_header.push_str(line);
+        init_header.push('\n');
+    }
+    if !saw_second_core {
+        return Err("config 缺少程序写入的固定配置段".to_string());
+    }
+    let expected = expected_config(&init_header, final_place);
+    if actual == expected.as_bytes() {
+        Ok(())
+    } else {
+        Err("config 字节内容与 mirror::expected_config 生成的期望值不一致".to_string())
+    }
+}
+
+/// Writes the settings, `info/attributes`, `info/exclude`, the empty hooks folder and the empty lists
+/// of a fresh repository at `repo`, which will live at `final_place`. Returns the exact bytes written
+/// to `.git/config` and `.git/info/exclude`.
+async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanOptions<'_>) -> Result<(Vec<u8>, Vec<u8>), MirrorError> {
+    let hooks = final_place.join(".git").join(NO_HOOKS);
+    let hooks_text = hooks.to_string_lossy();
+    let mut settings: Vec<(&str, &str)> = FIXED_CONFIG.to_vec();
+    settings.push(("core.hookspath", &hooks_text));
+    let lists = own_lists(final_place).map(|(key, file)| (key, file.to_string_lossy().into_owned()));
+    settings.extend(lists.iter().map(|(key, place)| (*key, place.as_str())));
+    if cfg!(windows) {
+        settings.push(("core.filemode", "false"));
+    }
+    let config_bytes = record_settings(area, repo, &settings).await?;
     let info = repo.join(".git").join("info");
     area.make_dir(&info)?;
     area.make_dir(&repo.join(".git").join(NO_HOOKS))?;
@@ -935,7 +1016,9 @@ async fn configure(area: &Area, repo: &Path, final_place: &Path, options: &ScanO
         area.put(&file, b"")?;
     }
     area.put(&info.join("attributes"), ATTRIBUTES.as_bytes())?;
-    area.put(&info.join("exclude"), exclude_text(options).as_bytes())
+    let exclude = exclude_text(options);
+    area.put(&info.join("exclude"), exclude.as_bytes())?;
+    Ok((config_bytes, exclude.into_bytes()))
 }
 
 /// `.git/info/exclude`: the default list without the rules the user switched off, then the user's
@@ -1117,7 +1200,7 @@ async fn build(
     progress: &mut dyn FnMut(Phase, u64, u64),
 ) -> Result<Outcome, MirrorError> {
     run_git(staging, &["init", "--quiet", "--template=", "--object-format=sha1", "--initial-branch=main", "."], SMALL_GIT_LIMIT).await?;
-    configure(area, staging, &area.mirror(), options).await?;
+    let _ = configure(area, staging, &area.mirror(), options).await?;
     let (files, mut skipped) = screen(&report.files);
     let copying = copy_all(area, staging, options.single_file_bytes, &files, &|_, _| false, source, cancel, progress)?;
     skipped.extend(copying.skipped);
@@ -1323,6 +1406,8 @@ async fn update(
 
 pub mod aside;
 pub mod out;
+mod purge_build;
+pub(crate) use purge_build::{add_detached_worktree, build_for_purge, remove_worktree};
 
 #[cfg(test)]
 #[path = "mirror_config_tests.rs"]

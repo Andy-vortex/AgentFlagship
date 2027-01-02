@@ -632,6 +632,7 @@ async fn take(state: &Shared, project: &LocalProject, stopped: Option<&str>) -> 
         if let Some(file) = lock::project(&state.data_dir, &project.id).map_err(|e| no_lock(&e))? {
             let turn = Turn { no_readers: None, _file: file, _here: here };
             has_its_name(state, project).await?;
+            super::purge::recover::recover_if_unfinished(&state.data_dir, &state.db, project).await?;
             return Ok(turn);
         }
         if state.orchestrator.shutting_down() {
@@ -703,6 +704,11 @@ async fn idle(state: &Shared, project: &LocalProject, deleting: bool) -> ApiResu
         .map_err(ApiError::internal)?
         .map_err(|readers| jobs::reading_in_use(&readers, deleting))?;
     turn.no_readers = Some(guard);
+    if !deleting {
+        super::purge::recover::recover_if_unfinished(&state.data_dir, &state.db, project)
+            .await
+            .map_err(|why| ApiError::conflict(why, Some("LOCAL_PROJECT_IN_USE")))?;
+    }
     Ok((turn, busy_state))
 }
 

@@ -563,7 +563,7 @@ fn only_the_one_entry_says_which_folder_may_be_written_into() {
         }
     }
     // Asked for by those who hold the lock, right before what they do with it.
-    expect(&all, "recognize(&state.db, ", &[("local/publish.rs", 2), ("local/undo.rs", 2)]);
+    expect(&all, "recognize(&state.db, ", &[("local/publish.rs", 2), ("local/purge/run.rs", 1), ("local/undo.rs", 2)]);
     expect(&all, "recognize(db, ", &[("local/settle.rs", 1)]);
     // What changes the folder takes it: a write-back and an undo, what is left open, and the empty folders after both.
     expect(&all, ".apply_in(known, ", &[("local/publish.rs", 1), ("local/undo.rs", 1)]);
@@ -606,7 +606,7 @@ fn nothing_else_under_local_changes_files_of_the_user() {
     assert_eq!(found, KNOWN);
 }
 
-const KNOWN: [&str; 17] = [
+const KNOWN: [&str; 19] = [
     "local/cleanup.rs",
     // Only in its tests.
     "local/drift.rs",
@@ -620,6 +620,10 @@ const KNOWN: [&str; 17] = [
     "local/mirror.rs",
     "local/notes.rs",
     "local/publish.rs",
+    // Writes only under `<data>/` (`purge.json`, temporary verify worktree); never touches the user's folder.
+    "local/purge/recover.rs",
+    // Writes only under `<data>/` (`purge.json`, `<data>/local-saved/...` export); never touches the user's folder.
+    "local/purge/run.rs",
     "local/removal.rs",
     "local/writeback/exec.rs",
     "local/writeback/guard.rs",

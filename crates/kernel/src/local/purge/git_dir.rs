@@ -12,12 +12,13 @@ use std::path::{Component, Path};
 
 use super::super::files;
 use super::super::journal;
+use super::super::mirror;
 use super::super::publish::{HISTORY, REPLACED};
 use super::plan::{
     LostUndo, OtherGitEntry, Presence, PurgeTarget, UnclearReason, UserBackupEntry, UserBackupKind, WorktreeCheckoutEntry, WorktreeInfo,
     WritebackHistoryEntry,
 };
-use super::verify::CheckItem;
+use super::verify::{CheckItem, ExpectedConfig};
 
 /// Returns true iff `text` is a valid full-length Git object ID (40-hex SHA-1 or 64-hex SHA-256).
 pub(super) fn is_hex_oid(text: &str) -> bool {
@@ -141,42 +142,19 @@ pub(super) fn check_exact_file_in_dir(root: &Path, segments: &[&str]) -> ExactPa
     ExactPathState::Absent
 }
 
-/// Exact default `.git/description` content produced by `git init` (measured on real git).
-const DEFAULT_GIT_DESCRIPTION: &str = "Unnamed repository; edit this file 'description' to name the repository.\n";
-const DEFAULT_GIT_DESCRIPTION_CRLF: &str = "Unnamed repository; edit this file 'description' to name the repository.\r\n";
-
-/// Maximum allowed byte size for a known `hooks/*.sample` file (16 KiB; largest measured real git
-/// sample hook is `pre-rebase.sample` at 4898 bytes).
-const MAX_HOOK_SAMPLE_BYTES: u64 = 16 * 1024;
-
-/// Known default `.sample` hook filenames shipped by Git's template directory (measured 14 files
-/// on git 2.56.0.windows.3; older Git versions ship a subset of these).
-const ALLOWED_HOOK_SAMPLES: &[&str] = &[
-    "applypatch-msg.sample",
-    "commit-msg.sample",
-    "fsmonitor-watchman.sample",
-    "post-update.sample",
-    "pre-applypatch.sample",
-    "pre-commit.sample",
-    "pre-merge-commit.sample",
-    "pre-push.sample",
-    "pre-rebase.sample",
-    "pre-receive.sample",
-    "prepare-commit-msg.sample",
-    "push-to-checkout.sample",
-    "sendemail-validate.sample",
-    "update.sample",
-];
-
 /// Walks the entire `.git/` directory of a newly built mirror and enforces a strict whitelist
-/// (Invariant 1). Any unreadable path, symlink, or unknown file type yields `Unclear`; any file,
-/// directory, or content outside the whitelist yields `NonCompliant`.
+/// (Invariant 1, plus 12-30 tightening: empty template so `description` and `hooks/*.sample` must
+/// not exist, and `config` / `info/exclude` / `info/attributes` are compared byte-for-byte against
+/// the mirror writer's expected output). Any unreadable path, symlink, or unknown file type yields
+/// `Unclear`; any file, directory, or content outside the whitelist yields `NonCompliant`.
 pub(super) fn verify_git_dir_whitelist(
     git_dir: &Path,
     where_at: &str,
     main_commit_oid: &str,
     main_commit_msg: &str,
     main_objs: &BTreeSet<String>,
+    expected_exclude: &[u8],
+    expected_config: ExpectedConfig<'_>,
 ) -> CheckItem {
     const CHECK: &str = "git_dir_whitelist";
     match files::is_link(git_dir) {
@@ -236,7 +214,7 @@ pub(super) fn verify_git_dir_whitelist(
             if !meta.is_file() {
                 return CheckItem::unclear(CHECK, format!("{where_at}/.git/{rel}"), "文件类型无法识别");
             }
-            match check_allowed_new_git_file(&rel, &path, main_commit_oid, main_commit_msg, main_objs) {
+            match check_allowed_new_git_file(&rel, &path, main_commit_oid, main_commit_msg, main_objs, expected_exclude, expected_config) {
                 Ok(None) => {}
                 Ok(Some(msg)) => violations.push(msg),
                 Err(why) => return CheckItem::unclear(CHECK, format!("{where_at}/.git/{rel}"), why),
@@ -253,10 +231,12 @@ pub(super) fn verify_git_dir_whitelist(
 }
 
 fn is_allowed_new_git_dir(rel: &str) -> bool {
+    if rel == mirror::NO_HOOKS {
+        return true;
+    }
     if matches!(
         rel,
-        "hooks"
-            | "info"
+        "info"
             | "logs"
             | "logs/refs"
             | "logs/refs/heads"
@@ -283,23 +263,52 @@ fn check_allowed_new_git_file(
     main_commit_oid: &str,
     main_commit_msg: &str,
     main_objs: &BTreeSet<String>,
+    expected_exclude: &[u8],
+    expected_config: ExpectedConfig<'_>,
 ) -> Result<Option<String>, String> {
+    if rel == mirror::NO_IGNORES || rel == mirror::NO_ATTRIBUTES {
+        let bytes = fs::read(path).map_err(|e| format!("无法读取 {rel}：{e}"))?;
+        return if bytes.is_empty() { Ok(None) } else { Ok(Some(format!("{rel} 必须为空文件，实际 {} 字节", bytes.len()))) };
+    }
     match rel {
         "HEAD" => {
             let content = fs::read_to_string(path).map_err(|e| format!("无法读取 HEAD：{e}"))?;
             if content.trim() == "ref: refs/heads/main" { Ok(None) } else { Ok(Some(format!("HEAD 内容不符：{}", content.trim()))) }
         }
         "config" => {
-            let content = fs::read_to_string(path).map_err(|e| format!("无法读取 config：{e}"))?;
-            Ok(check_clean_git_config(&content))
-        }
-        "description" => {
-            let content = fs::read_to_string(path).map_err(|e| format!("无法读取 description：{e}"))?;
-            Ok(check_clean_description(&content))
+            let bytes = fs::read(path).map_err(|e| format!("无法读取 config：{e}"))?;
+            if std::str::from_utf8(&bytes).is_err() {
+                return Err("config 不是有效 UTF-8".to_string());
+            }
+            match expected_config {
+                ExpectedConfig::Exact(want) => {
+                    if bytes == want {
+                        Ok(None)
+                    } else {
+                        Ok(Some("config 字节内容与写入时的期望值不一致".to_string()))
+                    }
+                }
+                ExpectedConfig::ForMirror(final_place) => Ok(mirror::verify_config_bytes(&bytes, final_place).err()),
+            }
         }
         "info/exclude" => {
-            let content = fs::read_to_string(path).map_err(|e| format!("无法读取 info/exclude：{e}"))?;
-            Ok(check_clean_info_exclude(&content))
+            let bytes = fs::read(path).map_err(|e| format!("无法读取 info/exclude：{e}"))?;
+            if std::str::from_utf8(&bytes).is_err() {
+                return Err("info/exclude 不是有效 UTF-8".to_string());
+            }
+            if bytes == expected_exclude {
+                Ok(None)
+            } else {
+                Ok(Some("info/exclude 字节内容与写入时的期望值不一致".to_string()))
+            }
+        }
+        "info/attributes" => {
+            let bytes = fs::read(path).map_err(|e| format!("无法读取 info/attributes：{e}"))?;
+            if bytes == mirror::ATTRIBUTES.as_bytes() {
+                Ok(None)
+            } else {
+                Ok(Some("info/attributes 字节内容与期望值不一致".to_string()))
+            }
         }
         "COMMIT_EDITMSG" => {
             let content = fs::read_to_string(path).map_err(|e| format!("无法读取 COMMIT_EDITMSG：{e}"))?;
@@ -324,16 +333,6 @@ fn check_allowed_new_git_file(
             Ok(check_clean_reflog_file(rel, &content, main_commit_oid))
         }
         _ => {
-            if let Some(hook) = rel.strip_prefix("hooks/") {
-                if !hook.contains('/') && ALLOWED_HOOK_SAMPLES.contains(&hook) {
-                    let bytes = fs::read(path).map_err(|e| format!("无法读取 {rel}：{e}"))?;
-                    if (bytes.len() as u64) <= MAX_HOOK_SAMPLE_BYTES {
-                        return Ok(None);
-                    }
-                    return Ok(Some(format!("hooks 样例文件过大（{} 字节，上限 {MAX_HOOK_SAMPLE_BYTES}）：{rel}", bytes.len())));
-                }
-                return Ok(Some(format!("hooks 中存在白名单外文件：{rel}")));
-            }
             if let Some(pack_file) = rel.strip_prefix("objects/pack/") {
                 if !pack_file.contains('/') && is_clean_pack_or_idx_name(pack_file) {
                     return Ok(None);
@@ -358,102 +357,12 @@ fn check_allowed_new_git_file(
     }
 }
 
-fn check_clean_description(content: &str) -> Option<String> {
-    if content.is_empty() || content == DEFAULT_GIT_DESCRIPTION || content == DEFAULT_GIT_DESCRIPTION_CRLF {
-        None
-    } else {
-        Some("description 内容不是 git 默认原文或空文件".to_string())
-    }
-}
-
-fn check_clean_info_exclude(content: &str) -> Option<String> {
-    for line in content.lines() {
-        if line.trim().is_empty() || line.starts_with('#') {
-            continue;
-        }
-        return Some(format!("info/exclude 包含非注释行：{line}"));
-    }
-    None
-}
-
-fn is_git_bool(val: &str) -> bool {
-    val.eq_ignore_ascii_case("true") || val.eq_ignore_ascii_case("false")
-}
-
-fn is_valid_config_key_name(key: &str) -> bool {
-    let mut bytes = key.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_alphabetic() && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
 fn is_clean_pack_or_idx_name(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("pack-") else {
         return false;
     };
     let stem = rest.strip_suffix(".pack").or_else(|| rest.strip_suffix(".idx"));
     stem.is_some_and(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
-}
-
-pub(super) fn check_clean_git_config(content: &str) -> Option<String> {
-    if content.contains('\0') {
-        return Some("config 包含空字节".to_string());
-    }
-    let mut section: Option<&'static str> = None;
-    for raw_line in content.lines() {
-        if raw_line.contains('\r') {
-            return Some("config 包含非法回车符".to_string());
-        }
-        let line = raw_line.trim_matches(|c| c == ' ' || c == '\t');
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if line.starts_with('[') {
-            if line.eq_ignore_ascii_case("[core]") {
-                section = Some("core");
-            } else if line.eq_ignore_ascii_case("[user]") {
-                section = Some("user");
-            } else if line.eq_ignore_ascii_case("[commit]") {
-                section = Some("commit");
-            } else {
-                return Some(format!("config 包含非法或白名单外的节名行：{line}"));
-            }
-            continue;
-        }
-        let Some(sec) = section else {
-            return Some(format!("config 在节名之前出现配置行：{line}"));
-        };
-        let Some((key_raw, val_raw)) = line.split_once('=') else {
-            return Some(format!("config 配置行缺少 =：{line}"));
-        };
-        let key = key_raw.trim_matches(|c| c == ' ' || c == '\t');
-        if !is_valid_config_key_name(key) {
-            return Some(format!("config 键名非法：{key}"));
-        }
-        if val_raw.contains('\\') || val_raw.contains('"') || val_raw.contains('\n') || val_raw.contains('\r') {
-            return Some(format!("config 值包含禁止字符（续行/引号/换行）：{line}"));
-        }
-        if val_raw.contains(';') || val_raw.contains('#') {
-            return Some(format!("config 值包含行内注释符号：{line}"));
-        }
-        let val = val_raw.trim_matches(|c| c == ' ' || c == '\t');
-        let key_lower = key.to_ascii_lowercase();
-        let ok = match (sec, key_lower.as_str()) {
-            ("core", "repositoryformatversion") => val == "0",
-            ("core", "bare") => val.eq_ignore_ascii_case("false"),
-            ("core", "filemode" | "logallrefupdates" | "symlinks" | "ignorecase" | "precomposeunicode" | "longpaths") => is_git_bool(val),
-            ("core", "autocrlf" | "quotepath" | "safecrlf") => val.eq_ignore_ascii_case("false"),
-            ("core", "eol") => val.eq_ignore_ascii_case("lf"),
-            ("user", "name" | "email") => !val.is_empty() && !val.bytes().any(|b| b < 0x20 || b == 0x7f),
-            ("commit", "gpgsign") => val.eq_ignore_ascii_case("false"),
-            _ => return Some(format!("config 包含白名单外的键 {sec}.{key_lower}")),
-        };
-        if !ok {
-            return Some(format!("config 键 {sec}.{key_lower} 的值不合规：{val}"));
-        }
-    }
-    None
 }
 
 fn check_clean_reflog_file(rel: &str, content: &str, main_commit_oid: &str) -> Option<String> {

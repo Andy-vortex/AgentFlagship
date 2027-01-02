@@ -12,8 +12,9 @@ use std::time::{Instant, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use super::plan::{DanglingOrStagedEntry, PlanInput, Presence, UnclearReason, UndecidedRun, UnmergedItemKind, build_plan};
-use super::verify::{AfterSwapInput, BeforeSwapInput, CheckStatus, verify_after_swap, verify_before_swap};
+use super::verify::{AfterSwapInput, BeforeSwapInput, CheckStatus, ExpectedConfig, verify_after_swap, verify_before_swap};
 use crate::local::journal::{Direction, Journal, JournalOp, JournalState, OpKind, OpStatus, Phase, Traits};
+use crate::local::mirror;
 use crate::local::rules::Rules;
 use crate::local::scan::{self, Native, ScanOptions, ScanReport};
 use crate::local::unmerged;
@@ -263,6 +264,8 @@ async fn acc_01_zero_disk_mutation() {
         purged_oids: std::slice::from_ref(&secret_blob),
         allowed_shared_oids: &BTreeMap::new(),
         expected_files: &["keep.txt".into()],
+        expected_exclude: b"",
+        expected_config: ExpectedConfig::ForMirror(&f.mirror),
     })
     .await;
 
@@ -418,19 +421,31 @@ async fn acc_02_hiding_places_conflict_stages_and_other_git_entries() {
 /// `tmp_pack_*`, `[remote]`, non-sample hook, symlink in `.git/`), and catches `fsck_clean` output.
 #[tokio::test]
 async fn acc_03_verify_before_swap_whitelist_and_fsck() {
-    async fn make_clean(label: &str) -> (TestDir, PathBuf) {
+    async fn make_clean(label: &str) -> (TestDir, PathBuf, Vec<u8>, Vec<u8>) {
         let root = test_dir(label);
         let repo = root.join("new-mirror");
-        init_repo(&repo).await;
+        fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "--quiet", "--template=", "--object-format=sha1", "--initial-branch=main", "."]).await;
+        let cfg_path = repo.join(".git/config");
+        let from_init = fs::read_to_string(&cfg_path).unwrap();
+        let cfg_text = mirror::expected_config(&from_init, &repo);
+        fs::write(&cfg_path, cfg_text.as_bytes()).unwrap();
+        fs::create_dir_all(repo.join(".git/info")).unwrap();
+        fs::create_dir_all(repo.join(".git").join(mirror::NO_HOOKS)).unwrap();
+        fs::write(repo.join(".git").join(mirror::NO_IGNORES), b"").unwrap();
+        fs::write(repo.join(".git").join(mirror::NO_ATTRIBUTES), b"").unwrap();
+        fs::write(repo.join(".git/info/attributes"), mirror::ATTRIBUTES.as_bytes()).unwrap();
+        let exclude = mirror::exclude_text(&ScanOptions::v1());
+        fs::write(repo.join(".git/info/exclude"), exclude.as_bytes()).unwrap();
         write_file(&repo, "keep.txt", "keep\n");
         git_ok(&repo, &["add", "."]).await;
         git_ok(&repo, &["commit", "-m", "clean"]).await;
-        (root, repo)
+        (root, repo, cfg_text.into_bytes(), exclude.into_bytes())
     }
 
     // 0. Measure and print exact entries of a freshly initialized 1-commit git repo, and verify it passes.
     {
-        let (_r, repo) = make_clean("lk31r-acc-03-fresh").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r-acc-03-fresh").await;
         let snap = snapshot_tree(&repo.join(".git"));
         let keys: Vec<&String> = snap.keys().collect();
         eprintln!("FRESH_GIT_DIR_ENTRIES: {keys:?}");
@@ -439,6 +454,8 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(res.report.all_compliant, "fresh clean repo must pass verify_before_swap: {res:?}");
@@ -446,7 +463,7 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
 
     // 1. .git/lost-found/other/<oid>
     {
-        let (_r, repo) = make_clean("lk31r-acc-03-lf").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r-acc-03-lf").await;
         let fake_oid = "a".repeat(40);
         write_file(&repo, &format!(".git/lost-found/other/{fake_oid}"), "plaintext secret\n");
         let res = verify_before_swap(&BeforeSwapInput {
@@ -454,6 +471,8 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
             purged_oids: &[fake_oid],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -462,13 +481,15 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
 
     // 2. .git/backup/secret.txt
     {
-        let (_r, repo) = make_clean("lk31r-acc-03-stray").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r-acc-03-stray").await;
         write_file(&repo, ".git/backup/secret.txt", "plaintext secret\n");
         let res = verify_before_swap(&BeforeSwapInput {
             new_mirror: &repo,
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -477,7 +498,7 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
 
     // 3. .git/shallow
     {
-        let (_r, repo) = make_clean("lk31r-acc-03-shallow").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r-acc-03-shallow").await;
         let head = git_ok(&repo, &["rev-parse", "HEAD"]).await.trim().to_string();
         write_file(&repo, ".git/shallow", &format!("{head}\n"));
         let res = verify_before_swap(&BeforeSwapInput {
@@ -485,6 +506,8 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -493,7 +516,7 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
 
     // 4. Existing .git/worktrees/
     {
-        let (r, repo) = make_clean("lk31r-acc-03-wt").await;
+        let (r, repo, cfg, exc) = make_clean("lk31r-acc-03-wt").await;
         let wt = r.join("wt-existing");
         git_ok(&repo, &["worktree", "add", "--detach", &wt.to_string_lossy(), "main"]).await;
         let res = verify_before_swap(&BeforeSwapInput {
@@ -501,6 +524,8 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -514,13 +539,15 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
         ("tmppack", ".git/objects/pack/tmp_pack_abc", "x\n"),
         ("hook", ".git/hooks/post-commit", "#!/bin/sh\n"),
     ] {
-        let (_r, repo) = make_clean(&format!("lk31r-acc-03-{label}")).await;
+        let (_r, repo, cfg, exc) = make_clean(&format!("lk31r-acc-03-{label}")).await;
         write_file(&repo, rel, content);
         let res = verify_before_swap(&BeforeSwapInput {
             new_mirror: &repo,
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant, "{label} must fail verify_before_swap");
@@ -529,13 +556,15 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
 
     // 6. .git/config with remote section -> NonCompliant
     {
-        let (_r, repo) = make_clean("lk31r-acc-03-remote").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r-acc-03-remote").await;
         git_ok(&repo, &["remote", "add", "origin", "https://example.invalid/repo.git"]).await;
         let res = verify_before_swap(&BeforeSwapInput {
             new_mirror: &repo,
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -544,7 +573,7 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
 
     // 7. Symlink inside .git/ -> Unclear
     {
-        let (r, repo) = make_clean("lk31r-acc-03-link").await;
+        let (r, repo, cfg, exc) = make_clean("lk31r-acc-03-link").await;
         let outside = r.join("outside-dir");
         fs::create_dir_all(&outside).unwrap();
         dir_link(&repo.join(".git/extra-link"), &outside);
@@ -553,6 +582,8 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -561,7 +592,7 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
 
     // 8. M5: loose extra dangling object must make `fsck_clean` NonCompliant
     {
-        let (_r, repo) = make_clean("lk31r-acc-03-fsck").await;
+        let (_r, repo, cfg, exc) = make_clean("lk31r-acc-03-fsck").await;
         write_file(&repo, "extra.txt", "dangling\n");
         let _ = git_ok(&repo, &["hash-object", "-w", "extra.txt"]).await;
         fs::remove_file(repo.join("extra.txt")).unwrap();
@@ -570,6 +601,8 @@ async fn acc_03_verify_before_swap_whitelist_and_fsck() {
             purged_oids: &[],
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: &exc,
+            expected_config: ExpectedConfig::Exact(&cfg),
         })
         .await;
         assert!(!res.report.all_compliant);
@@ -652,6 +685,8 @@ async fn acc_05_failure_distinction_and_oid_validation() {
             purged_oids: std::slice::from_ref(&bad),
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: b"",
+            expected_config: ExpectedConfig::ForMirror(&f.mirror),
         })
         .await;
         assert!(!before.report.all_compliant);
@@ -770,6 +805,8 @@ async fn acc_06_every_category_unclear_when_git_unavailable() {
             purged_oids: std::slice::from_ref(&b1),
             allowed_shared_oids: &BTreeMap::new(),
             expected_files: &["keep.txt".into()],
+            expected_exclude: b"",
+            expected_config: ExpectedConfig::ForMirror(&f.mirror),
         })
         .await;
         assert!(!before.report.all_compliant);
