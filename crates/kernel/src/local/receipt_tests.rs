@@ -248,7 +248,7 @@ impl Scene {
         let mut tries = Tries { plan: plan.clone(), done, record: waiting("writing", String::new()), before, count: 0 };
         loop {
             let id = tries.begin(&self.place);
-            let came = carry_out(&id, &self.place, &plan);
+            let came = carry_out(&crate::local::recognize::Recognized::unasked(), &id, &self.place, &plan);
             self.user.lock().unwrap().look();
             let Some(end) = tries.end(&self.place, Ok(came)) else { continue };
             return match end {

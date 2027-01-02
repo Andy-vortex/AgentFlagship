@@ -79,6 +79,7 @@ impl Fixture {
             version: 1,
             id: id.into(),
             root: self.user.clone(),
+            root_identity: None,
             algo: "sha1".into(),
             state: JournalState::Applied,
             created_at_ms: 1_700_000_000_000,

@@ -15,7 +15,7 @@ import type { LocalCopyCheck, LocalProject } from '@agent-office/shared';
 import { apiClient } from '../api/client.ts';
 import { explainAny } from '../api/errors.ts';
 import { useLocalFolders } from '../localFolder';
-import type { LocalFolderApi } from '../localFolder/api.ts';
+import type { LocalFolderApi, RecognizeApi } from '../localFolder/api.ts';
 import { REMOVE_LINES, STOPPED_TEXT, checkOf, folderName, shownPath, wasStopped } from '../localFolder/model.ts';
 import { useCopyProgress } from '../localFolder/progress.ts';
 import { formatSyncTime, localFolderStatus, type LocalFolderStatusKind } from '../localFolder/writeBackView.ts';
@@ -23,6 +23,7 @@ import { useOfficeStore } from '../store/useOfficeStore';
 import { CheckBody, CopyAnswers, CopyFailure, CopyProgress, WAY_OUT, isHeavy, useCopyStep } from './CopyCheck.tsx';
 import { Dialog } from './Dialog.tsx';
 import { FormFailure } from './FormFailure.tsx';
+import { RecognizeFolder } from './RecognizeFolder.tsx';
 import { usePressGate } from './world/usePressGate.ts';
 
 const PLAIN = 'h-7 px-2.5 rounded-md text-ao-body text-ao-primary ao-btn cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
@@ -101,6 +102,7 @@ function RemovalQuestion({
 
 function FolderRow({
   project,
+  recognizeApi,
   busyId,
   said,
   onRefresh,
@@ -109,6 +111,7 @@ function FolderRow({
   onRemove,
 }: {
   project: LocalProject;
+  recognizeApi: RecognizeApi;
   busyId: string | null;
   said: string;
   onRefresh: () => void;
@@ -165,6 +168,8 @@ function FolderRow({
           {said}
         </p>
       )}
+
+      <RecognizeFolder project={project} api={recognizeApi} />
 
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         {isRunning && !isDeleting ? (
@@ -232,9 +237,11 @@ function FolderRow({
  */
 export function LocalFoldersTab({
   api = apiClient.localProjects,
+  recognizeApi = apiClient.recognizeFolder,
   initialProjects,
 }: {
   api?: LocalFolderApi;
+  recognizeApi?: RecognizeApi;
   initialProjects?: LocalProject[];
 }) {
   const storeProjects = useLocalFolders(s => s.projects);
@@ -406,6 +413,7 @@ export function LocalFoldersTab({
             <FolderRow
               key={project.id}
               project={project}
+              recognizeApi={recognizeApi}
               busyId={busyId}
               said={said.id === project.id ? said.text : ''}
               onRefresh={() => void handleRefresh(project)}

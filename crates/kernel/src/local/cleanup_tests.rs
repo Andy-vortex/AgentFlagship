@@ -351,6 +351,7 @@ async fn what_is_next_to_the_repository_is_told() {
         version: journal::JOURNAL_VERSION,
         id: "w1".into(),
         root: "/nowhere".into(),
+        root_identity: None,
         algo: "sha1".into(),
         state,
         created_at_ms: 1,

@@ -20,6 +20,7 @@ use super::publish::{
     store, text, writer,
 };
 use super::receipt::{NOT_KEPT, put_back_words};
+use super::recognize::{Meant, Recognized, Stranger, recognize};
 use super::registry::{self, LocalProject};
 use super::said;
 use super::settle::{self, By};
@@ -150,8 +151,33 @@ fn refused(request: &Request, found: &[Refusal]) -> String {
     out
 }
 
-/// Blocking: puts the old contents back. `lost`: the undos before this one that nobody can read.
-fn put_back(place: &Place, record_id: &str, id: &str, lost: &[String]) -> Took {
+/// Why the folder is not touched: an undo belongs to the folder that was written into, and to no other.
+fn not_known(place: &Place, record_id: &str, why: Stranger) -> String {
+    if why == Stranger::Away {
+        return format!("{AWAY}。{AS_IT_IS}");
+    }
+    let dir = place.dir_of(record_id);
+    let pre = dir.join("pre");
+    let backups = if pre.is_dir() {
+        format!("写回之前的文件内容还在“{}”里（名字是编号），需要的话可以自己拷回来。", pre.display())
+    } else {
+        String::new()
+    };
+    if super::journal::read(&dir).is_ok_and(|journal| journal.root_identity.is_some()) {
+        let what = match why {
+            Stranger::Different => "这个位置上现在不是那次写回时的那个文件夹",
+            _ => "认不出这个位置上还是不是那次写回时的那个文件夹",
+        };
+        return format!(
+            "{what}，里面的文件一个都没有动。{AS_IT_IS}撤销只在当时写回的那个文件夹里做，重新认文件夹也不会改变这一点：请把那个文件夹放回来，再撤销一次。{backups}"
+        );
+    }
+    format!("{}，里面的文件一个都没有动。{AS_IT_IS}{}。做完以后，可以再撤销一次。{backups}", why.words(), why.way_out())
+}
+
+/// Blocking: puts the old contents back into the folder that is `known`. `lost`: the undos before this one that nobody
+/// can read.
+fn put_back(known: &Recognized, place: &Place, record_id: &str, id: &str, lost: &[String]) -> Took {
     let traces = Traces::of(place, record_id, lost);
     if let Some(traces) = traces.as_ref().filter(|_| !lost.is_empty()) {
         traces.mend();
@@ -195,7 +221,7 @@ fn put_back(place: &Place, record_id: &str, id: &str, lost: &[String]) -> Took {
         // Not counted: what the user did to one of them in the meantime.
         let put_back = |theirs: &Theirs| request.changes.iter().filter(|c| !theirs.kept.contains(&c.path)).count();
         let writer = writer(root);
-        let changed: Vec<Conflict> = match writer.apply(&place.journal(), &request) {
+        let changed: Vec<Conflict> = match writer.apply_in(known, &place.journal(), &request) {
             Ok(Outcome::Applied(_)) => {
                 place.put_away(id);
                 let now = place.theirs(id);
@@ -229,7 +255,7 @@ fn put_back(place: &Place, record_id: &str, id: &str, lost: &[String]) -> Took {
                 // The error says where it stopped, and the disk what it came to.
                 match (place.after_error(id), error) {
                     (Disk::Over(Fate::Forward(now)), _) => {
-                        prune(&request);
+                        prune(known, &request);
                         let count = put_back(&now);
                         theirs.add(now);
                         return Took::Back(found.into(), count, theirs);
@@ -559,7 +585,7 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     let mut record = place.refiled(run["writeBack"].clone());
     let stuck = settle::stuck(&fates);
     if record["undo"]["state"] == "writing"
-        && let Some(fate @ (Fate::Stuck(_) | Fate::Broken(_) | Fate::Away(_) | Fate::Unsure { .. } | Fate::Unreadable)) =
+        && let Some(fate @ (Fate::Stuck(_) | Fate::Broken(_) | Fate::Away(_) | Fate::Stranger(..) | Fate::Unsure { .. } | Fate::Unreadable)) =
             fates.get(text(&record["undo"], "id"))
     {
         // In place of what the click before this one came to.
@@ -652,10 +678,9 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
         let told = [before.words("撤销"), put_back_words(&before.back, "上次撤销")].concat();
         format!("上次撤销停在半路，已经收拾好了。{told}{why}")
     };
-    let p = place.clone();
-    if !blocking(move || p.folder_there()).await? {
-        return Err(said(format!("{AWAY}。{AS_IT_IS}")));
-    }
+    // Before the files are looked at: those of another folder say nothing about this write-back.
+    let meant = Meant::WrittenBy(record_id.clone());
+    recognize(&state.db, &place, meant.clone()).await.map_err(|why| said(not_known(&place, &record_id, why)))?;
     if let Some(why) = not_its_own(state, &place, run).await.map_err(&said)? {
         if last_lost {
             return Err(lost::not_yet(state, &place, &run_id, &mut record, undo_then, &said(why)).await);
@@ -680,7 +705,12 @@ pub async fn undo(state: &Shared, run: &Value) -> Result<Value, String> {
     }
     store(&state.db, &run_id, &record).await.map_err(|why| said(format!("没法先记下这次撤销：{why}。{AS_IT_IS}")))?;
     let (p, of, at, all) = (place.clone(), record_id.clone(), id.clone(), lost_ids.clone());
-    let (found, restored, mut theirs) = match blocking(move || put_back(&p, &of, &at, &all)).await? {
+    // Again, right before the first file.
+    let took = match recognize(&state.db, &place, meant).await {
+        Ok(known) => blocking(move || put_back(&known, &p, &of, &at, &all)).await?,
+        Err(why) => Took::Not(not_known(&place, &record_id, why)),
+    };
+    let (found, restored, mut theirs) = match took {
         Took::Back(found, restored, theirs) => (*found, restored, theirs),
         Took::Nowhere(files) => {
             let why = format!("这些文件现在没法恢复，所以这次没有动你的文件夹：{}。", every(&files));
@@ -817,6 +847,12 @@ pub(super) fn after(place: &Place, record_id: &str, undo: &Value, fate: Option<&
         Some(Fate::Away(left)) => open(format!(
             "上次撤销停在了半路。{AWAY}，程序没有动任何文件。{}文件夹回到原来的位置以后，程序会先接着做完。",
             half_undone(left)
+        )),
+        Some(Fate::Stranger(why, left)) => open(format!(
+            "上次撤销停在了半路。{}，程序没有动这里的任何文件。{}{}。做完以后，程序会先接着做完。",
+            why.words(),
+            half_undone(left),
+            why.way_out()
         )),
         Some(Fate::Unsure { forward, theirs }) => open(unsure_undo(*forward, theirs)),
         // What was said of it names every file: there is nothing to add.

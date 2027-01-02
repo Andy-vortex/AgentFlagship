@@ -25,10 +25,12 @@ use super::names::twins;
 use super::over::{Disk, ENDED, SET_ASIDE, unknown_write, unsure_write};
 use super::receipt::{About, NOTES, Note, PUT_BACK, put_back_words};
 pub(super) use super::receipt::{EARLIER, Theirs, still};
+use super::recognize::{self, Meant, Recognized, Stranger, recognize};
 use super::registry::{self, LocalProject};
 use super::said;
 use super::scan::Native;
 use super::settle::{self, By};
+use super::stranger::{ASK_FOLDER, not_known, unfinished_away, unfinished_stranger};
 use super::undo::DOUBT;
 use super::work;
 use super::writeback::{
@@ -355,7 +357,7 @@ pub(super) fn writer(root: &Path) -> Writer {
 
 /// Without these folders the journal cannot be ended. A folder the write-back makes itself is none of them.
 fn gone(journal: &journal::Journal) -> Vec<String> {
-    if !registry::in_place(&journal.root) {
+    if !registry::in_place(&journal.root) || !recognize::is_the_one(&journal.root, journal.root_identity.as_deref()) {
         return vec![String::new()];
     }
     let there = |dir: &str| match fs::symlink_metadata(target(&journal.root, dir)) {
@@ -386,20 +388,25 @@ pub(super) enum Fate {
     /// Not ended yet, and nothing was touched: the folder is not where it was imported from. These files
     /// may be half written.
     Away(Vec<String>),
+    /// The same with another folder at its place, or one that nobody can tell to be the one it was.
+    Stranger(Stranger, Vec<String>),
     /// Nobody can tell now what became of it.
     Unreadable,
+}
+
+/// [`settle_journals_with`] for the tests of the journals alone.
+#[cfg(test)]
+pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result<HashMap<String, Fate>, String> {
+    settle_journals_with(Ok(&Recognized::unasked()), place, wanted, &HashSet::new())
 }
 
 /// Ends what an earlier write-back or undo of this project left open, and files what is over. A
 /// write-back goes on only when it is `wanted`; any other is taken back, and an undo is always carried
 /// through. Only for `settle.rs`, which knows what the runs say, under the project's lock.
-pub(super) fn settle_journals(place: &Place, wanted: &HashSet<String>) -> Result<HashMap<String, Fate>, String> {
-    settle_journals_with(place, wanted, &HashSet::new())
-}
-
-/// [`settle_journals`], leaving every open journal in `paused` untouched (neither carried forward
-/// nor rolled back).
+/// Every open journal in `paused` is left untouched (neither carried forward nor rolled back), and all of them are
+/// without a folder that is `known`.
 pub(super) fn settle_journals_with(
+    known: Result<&Recognized, Stranger>,
     place: &Place,
     wanted: &HashSet<String>,
     paused: &HashSet<String>,
@@ -412,7 +419,7 @@ pub(super) fn settle_journals_with(
         "没法查看上一次写回的记录，请重试。".to_string()
     };
     let each = writer(&place.project.root_path)
-        .recover_each_unless(&root, goes_on, |id| paused.contains(id))
+        .recover_each_unless(known, &root, goes_on, |id| paused.contains(id))
         .map_err(|e| unseen(format!("{e:?}")))?;
     for (id, result) in each {
         let fate = match result {
@@ -432,6 +439,7 @@ pub(super) fn settle_journals_with(
                 logging::warn("LOCAL", "用户的文件夹不在原来的位置，没做完的写回没有动", json!({ "project": place.project.id, "id": id }));
                 Fate::Away(half)
             }
+            Err(WritebackError::Stranger(why, half)) => Fate::Stranger(why, half),
             Err(error) => {
                 logging::error(
                     "LOCAL",
@@ -968,7 +976,7 @@ fn refusals(found: &[Refusal]) -> Value {
 pub(super) fn onto(mut record: Value, now: Value) -> Value {
     Theirs::default().list(&mut record);
     if let (Some(record), Value::Object(now)) = (record.as_object_mut(), now) {
-        for key in ["conflicts", "canOverwrite", "busy", "denied"] {
+        for key in ["conflicts", "canOverwrite", "busy", "denied", ASK_FOLDER] {
             record.remove(key);
         }
         record.extend(now);
@@ -998,7 +1006,7 @@ pub(super) fn half_undone(left: &[String]) -> String {
 /// `which` says what is known of the files, all of them in `left`. The run still waits for the user: until it
 /// is written or ended, a dispatch and a refresh are refused before they look at the journal (`work::busy`),
 /// so nothing here may promise that they go on with it.
-fn unfinished(id: &str, which: &str, left: &Held, why: &str) -> Value {
+pub(super) fn unfinished(id: &str, which: &str, left: &Held, why: &str) -> Value {
     let mut record = waiting(
         "unfinished",
         format!(
@@ -1029,19 +1037,6 @@ pub(super) fn unfinished_half(id: &str, left: &Held) -> Value {
 
 /// What the program does with a half-written run that nobody wants any more.
 pub(super) const TAKE_BACK: &str = "把写进去的恢复成写回之前的内容";
-
-/// Not ended because the folder is away. `given_up`: its run is over, and keeps no dispatch or refresh out.
-pub(super) fn unfinished_away(id: &str, left: &[String], given_up: bool) -> Value {
-    let mut record = unfinished(id, "", &Held { files: left.to_vec(), ..Held::default() }, "away");
-    let then = if given_up {
-        format!("下次派工、刷新文件夹、写回、撤销或重启程序时，会先{TAKE_BACK}")
-    } else {
-        "请在恢复区点“写回文件夹”，或者重启本软件，程序会先把没做完的接着理好".to_string()
-    };
-    record["message"] =
-        json!(format!("{AWAY}。上次写回停在了半路，现在没法收拾，程序没有动任何文件。{}文件夹回到原来的位置以后，{then}。", half(left)));
-    record
-}
 
 pub(crate) use super::over::{in_the_folder, paused_half};
 pub use super::over::{is_half, not_allowed, not_begun};
@@ -1102,14 +1097,14 @@ fn given_way(place: &Place, id: &str, mut record: Value) -> Stopped {
 
 /// One try to write `plan` into the folder. The journal's folder is gone again unless it was carried out
 /// or could not be ended.
-fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
+fn carry_out(known: &Recognized, id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
     let root = &place.project.root_path;
     let request = request(id, place, plan);
     if request.changes.is_empty() {
         return Ok(());
     }
     let writer = writer(root);
-    match writer.apply(&place.journal(), &request) {
+    match writer.apply_in(known, &place.journal(), &request) {
         Ok(Outcome::Applied(_)) => Ok(()),
         Ok(Outcome::Conflicts(found)) => {
             let all = full_conflicts(id, place, plan, &found)?;
@@ -1129,7 +1124,7 @@ fn carry_out(id: &str, place: &Place, plan: &Plan) -> Result<(), Stopped> {
             let disk = place.after_error(id);
             match (disk, error) {
                 (Disk::Over(Fate::Forward(_)), _) => {
-                    prune_folders(&request);
+                    prune_folders(known, &request);
                     Ok(())
                 }
                 (Disk::Over(Fate::Unsure { forward, theirs }), _) => Err(Stopped::at(unsure_write(id, forward, &theirs, false))),
@@ -1267,6 +1262,7 @@ async fn landed(
             Some(Fate::Stuck(left)) => Some(unfinished_stuck(id, &left)),
             Some(Fate::Broken(left)) => Some(unfinished_half(id, &left)),
             Some(Fate::Away(left)) => Some(unfinished_away(id, &left, false)),
+            Some(Fate::Stranger(why, left)) => Some(unfinished_stranger(why, id, &left, false)),
             Some(Fate::Unsure { forward, theirs }) => Some(unsure_write(id, forward, &theirs, false)),
             Some(Fate::Unreadable) => Some(place.unknown(&earlier, false)),
             Some(Fate::Forward(_) | Fate::Back(_)) | None => None,
@@ -1322,6 +1318,7 @@ async fn landed(
 pub(super) fn written(mut record: Value, later: bool) -> Value {
     record["state"] = json!("written");
     if let Some(record) = record.as_object_mut() {
+        record.remove(ASK_FOLDER);
         for key in ["notRestored", "conflicts", "canOverwrite", "busy", "denied", GONE, SEEN, REST, CAUSES, ERROR, WHY, ENDED, SET_ASIDE] {
             record.remove(key);
         }
@@ -1384,10 +1381,7 @@ async fn write(state: &Shared, place: &Place, run: &Value, mine: Mine, keep_mine
     let overwrite = !mine.is_empty() || !keep_mine.is_empty();
     let (from, to, run_id) = (text(run, "originalSha"), text(run, "candidateSha"), text(run, "runId"));
     // A look into another folder could even find the result there already.
-    let (p, away) = (place.clone(), || failed(format!("{AWAY}。放回去以后，{AGAIN}")));
-    if !blocking(move || p.folder_there()).await.map_err(failed)? {
-        return Err(away());
-    }
+    recognize(&state.db, place, Meant::Registered).await.map_err(not_known)?;
     let mirror = place.area().map_err(failed)?.mirror();
     let git = |e: MirrorError| failed(told(e));
     let changes = out::changes(&mirror, from, to).await.map_err(git)?;
@@ -1453,8 +1447,13 @@ async fn write(state: &Shared, place: &Place, run: &Value, mine: Mine, keep_mine
             let why = failed(format!("没法先记下这次写回：{why}。{AGAIN}"));
             break Err(still(&tries.before, EARLIER, why));
         }
+        // Again, right before the first file: what came before this took its time.
+        let known = match recognize(&state.db, place, Meant::Registered).await {
+            Ok(known) => known,
+            Err(why) => break Err(still(&tries.before, EARLIER, not_known(why))),
+        };
         let (at, p, now) = (id.clone(), place.clone(), plan.clone());
-        let came = blocking(move || carry_out(&at, &p, &now)).await;
+        let came = blocking(move || carry_out(&known, &at, &p, &now)).await;
         if let Some(end) = tries.end(place, came) {
             break end.map(|()| id);
         }

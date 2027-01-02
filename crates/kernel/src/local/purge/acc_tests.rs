@@ -93,6 +93,7 @@ fn make_journal(root: &Path, id: &str, path: &str, hash: &str) -> Journal {
         version: 1,
         id: id.into(),
         root: root.to_path_buf(),
+        root_identity: None,
         algo: "sha1".into(),
         state: JournalState::Applied,
         created_at_ms: 1_700_000_000_000,

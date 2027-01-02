@@ -84,6 +84,8 @@ export interface WriteBack {
   notRestored?: string[];
   /** With `unfinished`: not known to have stopped halfway; its end could not be confirmed or read, as the message says. */
   unconfirmed?: boolean;
+  /** The user has to say first whether the folder that is there is theirs (设置 → 本地文件夹). */
+  askFolder?: boolean;
   /** Full paths of copies of what had to make room meanwhile. */
   rescued?: string[];
   completedAfterRestart?: boolean;

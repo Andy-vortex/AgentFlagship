@@ -340,6 +340,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
   const { tasks, suggestion, actions } = preview;
   const called = taskNamer(tasks);
   const refresh = useOfficeStore(s => s.refreshRecoveries);
+  const openSettings = useOfficeStore(s => s.openSettings);
   const loading = useOfficeStore(s => s.recoveryLoading);
   const pending = useOfficeStore(s => s.recoveryPending);
   const connected = useOfficeStore(s => s.wsStatus === 'connected');
@@ -396,6 +397,11 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
       </header>
       {decision?.action !== 'resume' && <RelaySummary tasks={tasks} />}
       {preview.reason !== suggestion?.reason && <p className="whitespace-pre-line">{preview.reason}</p>}
+      {preview.writeBack?.askFolder && (
+        <button type="button" data-testid="recovery-ask-folder" className={`${button} inline-flex items-center gap-1`} onClick={() => openSettings('localFolders')}>
+          <TriangleAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />去“设置 → 本地文件夹”认文件夹
+        </button>
+      )}
       <details>
         <summary className="cursor-pointer w-fit text-ao-primary">核对详情与文件 · {preview.runId} · 修订 {preview.revision}</summary>
         <div>工作区 <code className="select-text">{preview.workspace}</code></div>

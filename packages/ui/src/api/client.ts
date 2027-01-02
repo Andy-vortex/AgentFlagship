@@ -1,6 +1,6 @@
 import { kernelFetch } from './session';
 import { kernelHttpError, kernelTransportError } from './errors';
-import type { LeftoversApi, LocalFolderApi } from '../localFolder/api.ts';
+import type { LeftoversApi, RecognizeApi, LocalFolderApi } from '../localFolder/api.ts';
 import type {
   AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
@@ -193,6 +193,10 @@ export const apiClient = {
     cancel: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
     refresh: id => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/refresh', { method: 'POST' }),
   } satisfies LocalFolderApi as LocalFolderApi,
+  recognizeFolder: {
+    detail: id => requestJson('/api/local-projects/' + encodeURIComponent(id)),
+    recognize: (id, request) => requestJson('/api/local-projects/' + encodeURIComponent(id) + '/recognize', { method: 'POST', body: JSON.stringify(request) }),
+  } satisfies RecognizeApi as RecognizeApi,
   leftovers: {
     list: () => requestJson('/api/local-projects/leftovers'),
     remove: (name, seen) => requestJson('/api/local-projects/leftovers/' + encodeURIComponent(name) + (seen ? '?seen=' + encodeURIComponent(seen) : ''), { method: 'DELETE' }),

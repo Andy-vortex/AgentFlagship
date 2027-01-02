@@ -265,6 +265,10 @@ pub(crate) struct Journal {
     pub version: u32,
     pub id: String,
     pub root: PathBuf,
+    /// Which folder was at `root` then (`registry::root_identity`), as far as the disk told. Not in journals from before
+    /// it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_identity: Option<String>,
     pub algo: String,
     pub state: JournalState,
     pub created_at_ms: i64,
@@ -539,6 +543,7 @@ mod tests {
             version: JOURNAL_VERSION,
             id: id.to_string(),
             root: PathBuf::from("root-placeholder"),
+            root_identity: None,
             algo: "sha1".to_string(),
             state,
             created_at_ms: 1766217600000,

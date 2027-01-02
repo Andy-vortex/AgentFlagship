@@ -17,9 +17,11 @@ use super::held::WHY;
 use super::over::{self, ENDED, SET_ASIDE, unknown_write, unsure_write};
 use super::publish::{
     AGAIN, AWAY, EARLIER, Fate, Held, Place, TAKE_BACK, Theirs, also, blocking, failed, files_of, half, names, onto, paused_half,
-    settle_journals_with, still, tell, text, unfinished_away, unfinished_half, unfinished_stuck, waiting, written,
+    settle_journals_with, still, tell, text, unfinished_half, unfinished_stuck, waiting, written,
 };
+use super::recognize::{Meant, Stranger, recognize};
 use super::registry::{self, LocalProject};
+use super::stranger::{unfinished_away, unfinished_stranger};
 use super::work::{self, Turn};
 use super::{lock, lost, undo};
 use crate::error::{ApiError, ApiResult};
@@ -84,7 +86,13 @@ pub(super) fn stuck(fates: &HashMap<String, Fate>) -> Option<String> {
     all.sort_unstable_by_key(|(id, _)| *id);
     let mut away: Vec<String> =
         all.iter().filter_map(|(_, fate)| if let Fate::Away(files) = fate { Some(files) } else { None }).flatten().cloned().collect();
-    let what = if all.iter().any(|(_, fate)| matches!(fate, Fate::Away(_))) {
+    let stranger = all.iter().find_map(|(_, fate)| if let Fate::Stranger(why, _) = fate { Some(*why) } else { None });
+    let what = if let Some(why) = stranger {
+        let files = all.iter().filter_map(|(_, fate)| if let Fate::Stranger(_, files) = fate { Some(files) } else { None });
+        let mut files: Vec<String> = files.flatten().cloned().collect();
+        files.sort_unstable();
+        format!("{}，程序没有动这里的任何文件。{}{}，然后再试一次。", why.words(), half(&files), why.way_out())
+    } else if all.iter().any(|(_, fate)| matches!(fate, Fate::Away(_))) {
         away.sort_unstable();
         format!("{AWAY}，程序没有动任何文件。{}请先把文件夹放回原来的位置。", half(&away))
     } else {
@@ -154,13 +162,19 @@ pub(super) async fn settle(place: &Place, db: &Db, by: By<'_>) -> Result<Settled
         .await
         .map_err(|e| e.message)?;
     let (p, mut wanted_now, asked): (Place, HashSet<String>, HashSet<String>) = (place.clone(), wanted, paused.keys().cloned().collect());
+    let (of, told_of, not_now) = (place.clone(), told.clone(), asked.clone());
+    let halfway = blocking(move || {
+        of.close_what_was_told(&told_of)?;
+        Ok::<_, String>(of.is_any_open(&not_now))
+    });
+    // With nothing to end in it the folder is not asked about: it may be on a disk that takes minutes to answer.
+    let known = if halfway.await?? { recognize(db, place, Meant::Registered).await } else { Err(Stranger::Away) };
     let settled = move || {
-        p.close_what_was_told(&told)?;
         // Only a journal that is open stops halfway. One that is over, or was never begun, is told as what it came to:
         // nothing is written for it any more. What cannot be read may be open.
         let (hold, over): (HashSet<String>, HashSet<String>) = asked.into_iter().partition(|id| p.is_open_or_unknown(id));
         wanted_now.extend(over);
-        let mut fates = settle_journals_with(&p, &wanted_now, &hold)?;
+        let mut fates = settle_journals_with(known.as_ref().map_err(|why| *why), &p, &wanted_now, &hold)?;
         for (id, fate) in &mut fates {
             // It was sure before that was stored.
             if told.contains(id)
@@ -317,6 +331,7 @@ fn came_to(record: Value, fate: Option<&Fate>, given_up: bool) -> Value {
         Some(Fate::Stuck(left)) => onto(record, unfinished_stuck(&id, left)),
         Some(Fate::Broken(left)) => onto(record, unfinished_half(&id, left)),
         Some(Fate::Away(left)) => onto(record, unfinished_away(&id, left, given_up)),
+        Some(Fate::Stranger(why, left)) => onto(record, unfinished_stranger(*why, &id, left, given_up)),
         Some(Fate::Unsure { forward, theirs }) => onto(record, unsure_write(&id, *forward, theirs, given_up)),
         Some(Fate::Unreadable) => {
             let aside: Vec<String> = serde_json::from_value(record[SET_ASIDE].clone()).unwrap_or_default();
@@ -361,9 +376,9 @@ pub fn cancelled(record: Value) -> Value {
                 return record;
             }
             let left = Held::of(&record);
-            if text(&record, WHY) == "away" {
+            if let Some(why) = Stranger::of_key(text(&record, WHY)) {
                 let id = text(&record, "id").to_string();
-                let mut away = onto(record.clone(), unfinished_away(&id, &left.files, true));
+                let mut away = onto(record.clone(), unfinished_stranger(why, &id, &left.files, true));
                 away["message"] = json!(format!("这一轮已经取消。{}", text(&away, "message")));
                 return still(&Theirs::of(&record), EARLIER, away);
             }
@@ -442,9 +457,14 @@ pub async fn before_end(state: &Shared, run: &Value) -> Result<Option<PutAway>, 
     let fates = settle(&place, &state.db, By::Ending(run_id)).await?.told(state);
     let fate = fates.get(id).cloned().or_else(|| if half { place.filed(id) } else { None });
     let record = &place.refiled(run["writeBack"].clone());
-    if let Some(Fate::Away(left)) = &fate {
+    let away = match &fate {
+        Some(Fate::Away(left)) => Some((Stranger::Away, left)),
+        Some(Fate::Stranger(why, left)) => Some((*why, left)),
+        _ => None,
+    };
+    if let Some((why, left)) = away {
         // Waiting for a folder that may never come back would keep the run for ever.
-        let away = onto(record.clone(), unfinished_away(id, left, true));
+        let away = onto(record.clone(), unfinished_stranger(why, id, left, true));
         return said(still(&Theirs::of(record), EARLIER, away), Some(turn));
     }
     if let Some(Fate::Unsure { .. }) = &fate {
