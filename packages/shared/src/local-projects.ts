@@ -4,7 +4,7 @@
 // (`/api/local-projects`), the event in ws.md. Times are Unix epoch milliseconds, sizes are bytes,
 // paths inside the folder are relative with `/` and a folder ends in `/`.
 
-/** The routes. Only `answerLocalProject` carries the user's yes to a large folder. */
+/** The routes. Only `answerLocalProject` carries the user's yes to a large folder, and only `recognizeLocalProject` their word that another folder is theirs. */
 export const LOCAL_PROJECT_ROUTES = {
   listLocalProjects: { method: 'GET', path: '/api/local-projects' },
   createLocalProject: { method: 'POST', path: '/api/local-projects' },
@@ -15,6 +15,7 @@ export const LOCAL_PROJECT_ROUTES = {
   updateLocalProject: { method: 'PATCH', path: '/api/local-projects/{id}' },
   deleteLocalProject: { method: 'DELETE', path: '/api/local-projects/{id}' },
   answerLocalProject: { method: 'POST', path: '/api/local-projects/{id}/answer' },
+  recognizeLocalProject: { method: 'POST', path: '/api/local-projects/{id}/recognize' },
   cancelLocalProject: { method: 'POST', path: '/api/local-projects/{id}/cancel' },
   refreshLocalProject: { method: 'POST', path: '/api/local-projects/{id}/refresh' },
 } as const;
@@ -34,6 +35,9 @@ export const LOCAL_PROJECT_ERROR_CODES = [
   'LOCAL_PROJECT_UNMERGED',
   /** The user stopped the look into the copy that a deletion begins with. Nothing was deleted. */
   'LOCAL_PROJECT_CANCELLED',
+  /** `recognizeLocalProject`: without what the user was shown, or the folder there is another one by now. Nothing was kept. */
+  'SHOWN_MISSING',
+  'SHOWN_CHANGED',
   'LOCAL_FOLDER_IS_GIT',
   'GIT_MISSING',
   /** Git did not answer in time or could not be run; nothing is known about it, and nothing was started. */
@@ -204,11 +208,14 @@ export interface LocalProjectFolder {
   /**
    * `there`: it can be read. `diskAway`: its drive, disk or network place is not connected. `notThere`: nothing
    * is at its place; moved, renamed or deleted cannot be told apart. `replaced`: a link or a file stands there.
-   * `unreadable`: no permission to look. `noAnswer`: the disk did not answer in time.
+   * `unreadable`: no permission to look. `noAnswer`: the disk did not answer in time. `otherFolder`: a folder that
+   * is not the registered one. `unsureFolder`: nobody can tell whether it is. Into neither anything is written.
    */
-  state: 'there' | 'diskAway' | 'notThere' | 'replaced' | 'unreadable' | 'noAnswer';
+  state: 'there' | 'diskAway' | 'notThere' | 'replaced' | 'unreadable' | 'noAnswer' | 'otherFolder' | 'unsureFolder';
   /** For the user; `null` when it is there. */
   message: string | null;
+  /** With the last two: what the user was shown, for `recognizeLocalProject`. */
+  shown?: string;
 }
 
 export interface LocalProjectDetail {
@@ -316,6 +323,11 @@ export interface AnswerLocalProjectRequest {
   askId: string;
   accepted: true;
   textHash: string;
+}
+
+/** The user's word that the folder that is there is theirs. `shown`: from `LocalProjectFolder`. */
+export interface RecognizeLocalProjectRequest {
+  shown: string;
 }
 
 /** Sent to every socket. `project` is `null` once the project was removed. */

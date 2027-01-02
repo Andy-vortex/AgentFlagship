@@ -386,6 +386,24 @@ pub fn set_status(conn: &Connection, id: &str, status: Status, detail: &str) -> 
     Ok(changed > 0)
 }
 
+/// Keeps what tells the folder of a project from others, for one that has nothing of that yet. `false` when it has, or the
+/// id is unknown. `untold` counts as nothing. Only for `recognize.rs`.
+pub(super) fn keep_identity(conn: &Connection, id: &str, identity: &str, untold: &str) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE local_projects SET root_identity = ?, updated_at = ? WHERE id = ? AND (root_identity IS NULL OR root_identity = ?)",
+        params![identity, util::now_ms(), id, untold],
+    )?;
+    Ok(changed > 0)
+}
+
+/// The user says that the folder at the place of this project is theirs: what tells it from others takes the place of
+/// what was kept. Only for `recognize.rs`.
+pub(super) fn replace_identity(conn: &Connection, id: &str, identity: &str) -> rusqlite::Result<bool> {
+    let changed =
+        conn.execute("UPDATE local_projects SET root_identity = ?, updated_at = ? WHERE id = ?", params![identity, util::now_ms(), id])?;
+    Ok(changed > 0)
+}
+
 /// Replaces the user's ignore rules and the `limits` object. `false` when the id is unknown.
 pub fn set_rules(conn: &Connection, id: &str, ignore_user: &[String], limits: &Value) -> rusqlite::Result<bool> {
     let changed = conn.execute(

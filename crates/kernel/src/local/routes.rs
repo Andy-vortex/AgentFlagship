@@ -27,7 +27,7 @@ use super::rules::Rules;
 use super::scan::UserApproval;
 use super::view::{Problem, Snapshot};
 use super::watch::{self, Watch};
-use super::{ProjectKind, away, check, files, settle, view, volume, work};
+use super::{ProjectKind, away, check, files, recognize, settle, view, volume, work};
 use crate::error::{ApiError, ApiResult};
 use crate::git_version::{self, Installed, LIMIT as GIT_CHECK_LIMIT, MIN_GIT};
 use crate::server::{JSON_BODY_LIMIT, Shared, json_response, parse_json, read_body, to_the_end};
@@ -42,6 +42,7 @@ pub fn routes(router: Router<Shared>) -> Router<Shared> {
         .route("/api/local-projects/{id}/refresh", post(refresh))
         .route("/api/local-projects/{id}/cancel", post(cancel))
         .route("/api/local-projects/{id}/answer", post(answer))
+        .route("/api/local-projects/{id}/recognize", post(recognize_again))
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -319,7 +320,7 @@ async fn read(State(state): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiR
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?;
     // Not in the same go: a disk that does not answer must not keep the report back.
-    let folder = away::look(&snapshot.row().root_path).await;
+    let folder = away::look_at(snapshot.row()).await;
     let content = report.as_ref().and_then(|r| r["totalBytes"].as_u64());
     let mut answer = body_of(&snapshot);
     answer["report"] = report.unwrap_or(Value::Null);
@@ -433,6 +434,17 @@ async fn answer(State(state): State<Shared>, UrlPath(id): UrlPath<String>, heade
     );
     let begun = jobs::start(&state, snapshot, turn, Some(Grant::new(ask, approval)));
     Ok(json_response(StatusCode::ACCEPTED, json!({ "project": begun })))
+}
+
+/// `POST /api/local-projects/{id}/recognize` → `{ project }`: the user's own click on "this is my project folder", for a
+/// folder that is not known to be the registered one any more (`folder` of the detail). `shown` is the digest that came
+/// with what they were shown; another one, or none, changes nothing. No file is touched.
+async fn recognize_again(State(state): State<Shared>, UrlPath(id): UrlPath<String>, headers: HeaderMap, body: Body) -> ApiResult<Response> {
+    let request = object(&headers, body).await?;
+    let row = load(&state, &id).await?;
+    recognize::again(&state, &row, request.get("shown").and_then(Value::as_str).unwrap_or_default()).await?;
+    let project = jobs::announce(&state, &load_snapshot(&state, &id).await?);
+    Ok(json_response(StatusCode::OK, json!({ "project": project })))
 }
 
 /// `DELETE /api/local-projects/{id}?seen=` → `{ ok }`: deletes the internal copy, then the record. The user's folder is

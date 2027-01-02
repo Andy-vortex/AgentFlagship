@@ -167,8 +167,8 @@ const Lines = ({ lines }: { lines: string[] }) => (
   <ul className="space-y-2">{lines.map(line => <li key={line} className="text-ao-body text-ao-secondary break-words whitespace-pre-wrap">{line}</li>)}</ul>
 );
 
-/** Guarded import/re-import button inside FolderPanel: pressOrigin + secondPress + non-color cooling cue. */
-function GuardedImportButton({
+/** Guarded import/re-import button inside FolderPanel, and the one of RecognizeFolder: pressOrigin + secondPress + non-color cooling cue. */
+export function GuardedImportButton({
   guardName,
   showing,
   label,

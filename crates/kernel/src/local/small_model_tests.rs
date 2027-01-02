@@ -403,6 +403,7 @@ impl Bench {
             version: journal::JOURNAL_VERSION,
             id: ID.into(),
             root,
+            root_identity: None,
             algo: "sha1".into(),
             state: c.stage.state,
             created_at_ms: 1,

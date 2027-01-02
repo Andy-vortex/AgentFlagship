@@ -3,6 +3,7 @@ use std::io;
 use std::path::Path;
 
 use crate::local::journal::{self, Away, Direction, Journal, JournalState, Mark, OpKind, OpStatus, Phase, blob_id_file};
+use crate::local::recognize::{Recognized, Stranger};
 use crate::orchestrator::git_run;
 
 #[cfg(test)]
@@ -120,20 +121,23 @@ impl Writer {
     /// Ends every unfinished write-back under `journal_root`, each on its own: one that cannot be read
     /// or ended says so under its id and keeps none of the others from being told. One that nobody
     /// `wanted` any more is never carried on, only taken back.
+    #[cfg(test)]
     #[allow(clippy::type_complexity)]
     pub(crate) fn recover_each(
         &self,
         journal_root: &Path,
         wanted: impl Fn(&str) -> bool,
     ) -> Result<Vec<(String, Result<Recovered, WritebackError>)>, WritebackError> {
-        self.recover_each_unless(journal_root, wanted, |_| false)
+        self.recover_each_unless(Ok(&Recognized::unasked()), journal_root, wanted, |_| false)
     }
 
     /// [`Self::recover_each`], skipping every journal whose id satisfies `skip`: its `journal.json`
     /// and the user's files are left completely untouched while all other journals are settled normally.
+    /// `known`: the folder they are ended in; without it every open one stays as it is.
     #[allow(clippy::type_complexity)]
     pub(crate) fn recover_each_unless(
         &self,
+        known: Result<&Recognized, Stranger>,
         journal_root: &Path,
         wanted: impl Fn(&str) -> bool,
         skip: impl Fn(&str) -> bool,
@@ -149,7 +153,7 @@ impl Writer {
             match loaded {
                 Ok(journal) if !validate_journal_names(&journal) => results.push((id, Err(WritebackError::Journal(UNREADABLE.into())))),
                 Ok(mut journal) => {
-                    let result = self.recover_one(&jdir, &mut journal, wanted(&id));
+                    let result = self.recover_one(known, &jdir, &mut journal, wanted(&id));
                     results.push((id, result));
                 }
                 Err(_) => {
@@ -164,7 +168,13 @@ impl Writer {
         Ok(results)
     }
 
-    fn recover_one(&self, jdir: &Path, journal: &mut Journal, wanted: bool) -> Result<Recovered, WritebackError> {
+    fn recover_one(
+        &self,
+        known: Result<&Recognized, Stranger>,
+        jdir: &Path,
+        journal: &mut Journal,
+        wanted: bool,
+    ) -> Result<Recovered, WritebackError> {
         let real_root = match git_run::realpath(&journal.root) {
             Ok(real) if self.is_home(&real) => real,
             Ok(_) => return Err(WritebackError::Elsewhere(half_written(journal))),
@@ -173,6 +183,21 @@ impl Writer {
             }
             Err(e) => return Err(WritebackError::Journal(format!("cannot resolve journal root: {e}"))),
         };
+        match known {
+            Err(Stranger::Away) => return Err(WritebackError::Elsewhere(half_written(journal))),
+            Err(why) => return Err(WritebackError::Stranger(why, half_written(journal))),
+            Ok(known) if !known.holds(&journal.root) => return Err(WritebackError::Elsewhere(half_written(journal))),
+            // The user may have said since that another folder is their project now: it is ended there, by the same
+            // comparison of every file, and every step from here on asks for that one.
+            Ok(known) if journal.root_identity.as_deref() != known.identity() => {
+                if journal.root_identity.is_some() {
+                    journal::mark_recognized_anew(jdir).map_err(|e| io_err("mark recognized anew", e))?;
+                }
+                journal.root_identity = known.identity().map(str::to_string);
+                journal::write(jdir, journal).map_err(|e| io_err("write the folder of the journal", e))?;
+            }
+            Ok(_) => {}
+        }
         self.refused.set(None);
         let mut ctx = JournalCtx { jdir, real_root: &real_root, journal };
         let mut run = Run { found: Some(ctx.journal.state), ..Run::default() };
@@ -185,7 +210,8 @@ impl Writer {
         // Step 0: Clean any registered pre-write hard-link probe files. There is nothing else before `Prepared`.
         let mut away = Vec::new();
         for probe in ctx.journal.probes.clone() {
-            let clear = check_parents_live(&ctx.journal.root, ctx.real_root, &probe_rel(&probe.dir, "x")).is_ok();
+            let clear =
+                Writer::still_there(&ctx) && check_parents_live(&ctx.journal.root, ctx.real_root, &probe_rel(&probe.dir, "x")).is_ok();
             if !clear || !join_rel(&ctx.journal.root, &probe.dir).is_dir() {
                 // They went with the folder, if they were made: that is told.
                 away.push(probe);

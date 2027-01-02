@@ -121,6 +121,12 @@ impl Place {
         }
     }
 
+    /// Whether a write-back or an undo is still open, but for those in `paused`.
+    pub fn is_any_open(&self, paused: &HashSet<String>) -> bool {
+        let all = journal::list_unfinished(&self.journal()).unwrap_or_default();
+        all.into_iter().filter_map(|(_, journal)| journal.ok()).any(|journal| journal.is_open() && !paused.contains(&journal.id))
+    }
+
     /// Closes the journals of `told`: what is stored of them says that they were carried out in full. One that is
     /// open all the same lost its end to a power cut, and the files are the user's since then: going on with it,
     /// or taking it back, would change what they have done meanwhile. No file is touched.

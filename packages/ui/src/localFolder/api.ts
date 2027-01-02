@@ -1,6 +1,6 @@
 import type {
   AnswerLocalProjectRequest, CancelLocalProjectResponse, CreateLocalProjectRequest, LocalFolderInspection, LocalLeftovers, LocalProjectDetail, LocalProjectResponse, LocalProjectsResponse,
-  UpdateLocalProjectRequest,
+  RecognizeLocalProjectRequest, UpdateLocalProjectRequest,
 } from '@agent-office/shared';
 
 /** The routes of `LOCAL_PROJECT_ROUTES`; the real one is `apiClient.localProjects`. */
@@ -16,6 +16,13 @@ export interface LocalFolderApi {
   answer(id: string, request: AnswerLocalProjectRequest): Promise<LocalProjectResponse>;
   cancel(id: string): Promise<CancelLocalProjectResponse>;
   refresh(id: string): Promise<LocalProjectResponse>;
+}
+
+/** A folder that is not known to be the registered one. */
+export interface RecognizeApi {
+  detail(id: string): Promise<LocalProjectDetail>;
+  /** The user's word that the folder there is theirs. Called only from the button of `RecognizeFolder`. */
+  recognize(id: string, request: RecognizeLocalProjectRequest): Promise<LocalProjectResponse>;
 }
 
 /** The copies no project uses any more: the two other routes. */

@@ -267,6 +267,7 @@ fn item4_c_adversarial_is_leftover_journal_dir_and_recover_each() {
             version: JOURNAL_VERSION,
             id: "case2a-real-journal-and-mark".into(),
             root: root.clone(),
+            root_identity: None,
             algo: "sha1".into(),
             state: JournalState::Prepared,
             created_at_ms: 1_766_217_600_000,

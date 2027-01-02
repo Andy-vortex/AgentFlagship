@@ -649,6 +649,7 @@ async fn finds_worktree_checkouts_branches_unmerged_files_and_writeback_backups(
         version: 1,
         id: id.into(),
         root: f.user_root.clone(),
+        root_identity: None,
         algo: "sha1".into(),
         state: JournalState::Applied,
         created_at_ms: 1_700_000_000_000,

@@ -11,6 +11,17 @@ use crate::{fsutil, util, workspace_files};
 
 pub(crate) const JOURNAL_VERSION: u32 = 1;
 pub(crate) const JOURNAL_FILE: &str = "journal.json";
+const RECOGNIZED_ANEW_FILE: &str = "recognized-anew";
+
+/// Marks this journal directory as settled in a newly recognized folder (`recognize::again`).
+pub(crate) fn mark_recognized_anew(dir: &Path) -> io::Result<()> {
+    fs::write(dir.join(RECOGNIZED_ANEW_FILE), b"1").map_err(own)
+}
+
+/// Whether this journal was settled in a newly recognized folder.
+pub(crate) fn is_recognized_anew(dir: &Path) -> bool {
+    dir.join(RECOGNIZED_ANEW_FILE).is_file()
+}
 
 /// Whether `name` is a journal temporary file created by [`write`] (current unique format
 /// `journal.json.<pid>-<seq>-<12-hex>.tmp` or legacy fixed `journal.json.tmp`).
@@ -265,6 +276,10 @@ pub(crate) struct Journal {
     pub version: u32,
     pub id: String,
     pub root: PathBuf,
+    /// Which folder was at `root` then (`registry::root_identity`), as far as the disk told. Not in journals from before
+    /// it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_identity: Option<String>,
     pub algo: String,
     pub state: JournalState,
     pub created_at_ms: i64,
@@ -539,6 +554,7 @@ mod tests {
             version: JOURNAL_VERSION,
             id: id.to_string(),
             root: PathBuf::from("root-placeholder"),
+            root_identity: None,
             algo: "sha1".to_string(),
             state,
             created_at_ms: 1766217600000,

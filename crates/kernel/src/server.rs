@@ -423,6 +423,7 @@ pub const CONTRACT_OPERATIONS: &[&str] = &[
     "DELETE /api/local-projects/{id}",
     "POST /api/local-projects/{id}/answer",
     "POST /api/local-projects/{id}/cancel",
+    "POST /api/local-projects/{id}/recognize",
     "POST /api/local-projects/{id}/refresh",
     "GET /api/local-relays",
     "PUT /api/local-relays/cli-override",

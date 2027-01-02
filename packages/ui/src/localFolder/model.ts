@@ -240,6 +240,15 @@ export function folderAwayText(folder: LocalProjectDetail['folder'] | null): str
   return (folder.message ?? '') + (folder.state === 'notThere' || folder.state === 'replaced' ? MOVED_TEXT : '');
 }
 
+/** The button, by the name the kernel gives it in its messages (`recognize.rs`). */
+export const RECOGNIZE_LABEL = '这就是我的项目文件夹，重新认它';
+export const recognizedText = '认下了：以后就写回这个文件夹。没写回的成果，可以在恢复区再点“写回文件夹”。';
+
+/** Whether the user has to say first whose folder that is. */
+export function asksWhoseFolder(folder: LocalProjectDetail['folder'] | null): folder is LocalProjectDetail['folder'] & { shown: string } {
+  return (folder?.state === 'otherFolder' || folder?.state === 'unsureFolder') && !!folder.shown;
+}
+
 export const FOLDER_BACK_TEXT = '上次读取时没有找到这个文件夹，现在它在了。重新读取一次就行。';
 
 export const REMOVE_TITLE = '移除这个项目？';

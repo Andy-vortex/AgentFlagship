@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::recognize::{self, Stranger};
+use super::registry::LocalProject;
 use super::{journal, registry};
 
 /// A network drive that is gone can take minutes to say so.
@@ -24,6 +26,8 @@ pub(super) enum Whereabouts {
     Replaced,
     Unreadable,
     NoAnswer,
+    /// A folder is there, and not known to be the one that was registered: why, and the digest of what is there.
+    Stranger(Stranger, String),
 }
 
 impl Whereabouts {
@@ -46,8 +50,19 @@ impl Whereabouts {
             }
             Whereabouts::Unreadable => ("unreadable", Some("原来的位置读不了，请检查权限。文件夹还在不在，现在看不出来。".into())),
             Whereabouts::NoAnswer => ("noAnswer", Some("等了几秒，文件夹所在的磁盘或网络位置没有回应，还不知道文件夹在不在。".into())),
+            Whereabouts::Stranger(why, _) => (
+                why.key(),
+                Some(format!(
+                    "{}，所以不会往里写，也不会在里面撤销。请把登记时的那个文件夹放回来。如果这里的就是你的项目文件夹（比如从备份恢复过、换过磁盘），可以重新认它：以后就写进这个文件夹，停在半路的写回和撤销也会在这里接着收拾；以前写回到原来那个文件夹的，不能在这里撤销。",
+                    why.words()
+                )),
+            ),
         };
-        json!({ "state": state, "message": message })
+        let mut told = json!({ "state": state, "message": message });
+        if let Whereabouts::Stranger(_, digest) = self {
+            told["shown"] = json!(digest);
+        }
+        told
     }
 }
 
@@ -55,6 +70,16 @@ impl Whereabouts {
 pub(super) async fn look(root: &Path) -> Whereabouts {
     let root = root.to_path_buf();
     within(PATIENCE, move || find(&root)).await
+}
+
+/// [`look`], and whether the folder that is there is the one that was registered.
+pub(super) async fn look_at(project: &LocalProject) -> Whereabouts {
+    let project = project.clone();
+    within(PATIENCE, move || match find(&project.root_path) {
+        Whereabouts::There => recognize::to_ask(&project).map_or(Whereabouts::There, |(why, digest)| Whereabouts::Stranger(why, digest)),
+        other => other,
+    })
+    .await
 }
 
 async fn within(patience: Duration, look: impl FnOnce() -> Whereabouts + Send + 'static) -> Whereabouts {

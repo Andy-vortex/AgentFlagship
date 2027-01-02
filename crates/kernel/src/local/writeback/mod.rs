@@ -27,6 +27,7 @@ use crate::local::journal::{
     copy_hashed, sync_dir,
 };
 use crate::local::names::{Names, is_spelling};
+use crate::local::recognize::{Recognized, Stranger, is_the_one};
 use crate::local::registry;
 use crate::orchestrator::git_run;
 use crate::{fsutil, util, workspace_files};
@@ -282,6 +283,8 @@ pub(crate) enum WritebackError {
     /// The folder of the journal is gone, or its place leads to another one now. Nothing in either was
     /// changed. These files may have content of the write-back in them.
     Elsewhere(Vec<String>),
+    /// The same with another folder at its place, or one that nobody can tell to be the one it was.
+    Stranger(Stranger, Vec<String>),
     Unfinished {
         conflicts: Vec<Conflict>,
         cause: Option<String>,
@@ -369,8 +372,10 @@ impl Writer {
     }
 
     /// The folder is still where it was when this write-back or recovery began.
+    /// The journal says which folder that is.
     fn still_there(ctx: &JournalCtx<'_>) -> bool {
         git_run::realpath(&ctx.journal.root).is_ok_and(|real| real == ctx.real_root)
+            && is_the_one(&ctx.journal.root, ctx.journal.root_identity.as_deref())
     }
 
     #[cfg(test)]
@@ -577,7 +582,13 @@ impl Writer {
     /// Probe names are registered in a `Probing` journal so crash recovery cleans them up.
     /// Says for each change whether its folder has no hard links and it is to be placed with a rename
     /// that replaces nothing; a folder where that does not work either is refused.
-    fn probe_hard_links(&self, jdir: &Path, real_root: &Path, req: &Request) -> Result<Result<Vec<bool>, Refusal>, WritebackError> {
+    fn probe_hard_links(
+        &self,
+        jdir: &Path,
+        real_root: &Path,
+        req: &Request,
+        identity: Option<&str>,
+    ) -> Result<Result<Vec<bool>, Refusal>, WritebackError> {
         if req.changes.is_empty() {
             return Ok(Ok(Vec::new()));
         }
@@ -597,6 +608,7 @@ impl Writer {
             version: JOURNAL_VERSION,
             id: req.id.clone(),
             root: req.root.clone(),
+            root_identity: identity.map(str::to_string),
             algo: "sha1".to_string(),
             state: JournalState::Probing,
             created_at_ms: util::now_ms(),
@@ -611,6 +623,10 @@ impl Writer {
         }
 
         for (idx, probe) in probes.iter().enumerate() {
+            if !is_the_one(&req.root, identity) {
+                let cleaned = self.cleanup_stage_dirs_checked(jdir, None);
+                return cleaned.map(|()| Err(elsewhere())).map_err(|e| io_err("remove the journal", journal::own(e)));
+            }
             let pdir = if probe.dir.is_empty() {
                 req.root.clone()
             } else {
@@ -731,18 +747,29 @@ impl Writer {
         Ok(Ok(dirs.iter().map(|dir| rename_dirs.contains(dir)).collect()))
     }
 
+    /// Carries out `req` in the folder that was recognized, and in no other.
+    pub(crate) fn apply_in(&self, known: &Recognized, journal_root: &Path, req: &Request) -> Result<Outcome, WritebackError> {
+        if !known.holds(&req.root) {
+            return Ok(Outcome::Refused(vec![elsewhere()]));
+        }
+        self.run(journal_root, req, Some(known))
+    }
+
+    #[cfg(test)]
     pub(crate) fn apply(&self, journal_root: &Path, req: &Request) -> Result<Outcome, WritebackError> {
-        self.run(journal_root, req, false)
+        self.apply_in(&Recognized::unasked(), journal_root, req)
     }
 
     /// Runs the exact same Step 0 + Step 1 check as [`Writer::apply`] without writing, creating, or
     /// removing anything in the user's folder; stages pre-images transiently under `journal_root`
     /// and removes the staging directory before returning.
     pub(crate) fn look_only(&self, journal_root: &Path, req: &Request) -> Result<Outcome, WritebackError> {
-        self.run(journal_root, req, true)
+        self.run(journal_root, req, None)
     }
 
-    fn run(&self, journal_root: &Path, req: &Request, only_look: bool) -> Result<Outcome, WritebackError> {
+    /// `known`: the folder to write into; without it this is a look only.
+    fn run(&self, journal_root: &Path, req: &Request, known: Option<&Recognized>) -> Result<Outcome, WritebackError> {
+        let (only_look, identity) = (known.is_none(), known.and_then(Recognized::identity));
         // Step 0: Pure validation (write nothing, create no journal directory).
         let (real_root, refusals) = self.validate_request(journal_root, req);
         if !refusals.is_empty() {
@@ -767,7 +794,7 @@ impl Writer {
             }
             vec![false; req.changes.len()]
         } else {
-            match self.probe_hard_links(&jdir, &real_root, req)? {
+            match self.probe_hard_links(&jdir, &real_root, req, identity)? {
                 Ok(by_rename) => by_rename,
                 Err(refusal) => return Ok(Outcome::Refused(vec![refusal])),
             }
@@ -1035,6 +1062,7 @@ impl Writer {
             version: JOURNAL_VERSION,
             id: req.id.clone(),
             root: req.root.clone(),
+            root_identity: identity.map(str::to_string),
             algo: "sha1".to_string(),
             state: JournalState::Prepared,
             created_at_ms: util::now_ms(),
@@ -1140,7 +1168,9 @@ impl Writer {
             });
         }
 
-        prune_empty_dirs(&ctx.journal.root, &req.prune_dirs);
+        if Writer::still_there(&ctx) {
+            prune_empty_dirs(&ctx.journal.root, &req.prune_dirs);
+        }
 
         let paths = ctx.journal.ops.iter().map(|o| o.path.clone()).collect();
         Ok(Outcome::Applied(UndoRecord { id: req.id.clone(), dir: jdir, paths }))
@@ -1412,8 +1442,14 @@ pub(crate) fn is_sound(journal: &Journal) -> bool {
 
 /// The last step of [`Writer::apply`], for a request whose journal turned out to be over after an error: takes away
 /// the folders it leaves empty.
-pub(crate) fn prune(request: &Request) {
-    prune_empty_dirs(&request.root, &request.prune_dirs);
+pub(crate) fn prune(known: &Recognized, request: &Request) {
+    if known.holds(&request.root) {
+        prune_empty_dirs(&request.root, &request.prune_dirs);
+    }
+}
+
+fn elsewhere() -> Refusal {
+    Refusal { path: String::new(), reason: RefusalReason::Elsewhere }
 }
 
 /// The files of an unfinished journal that may have content of the write-back in them.
