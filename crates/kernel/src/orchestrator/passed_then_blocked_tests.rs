@@ -385,3 +385,6 @@ async fn a_run_without_a_plan_leaves_no_folder_behind() {
 
 #[path = "accr6b2r_tests.rs"]
 mod accr6b2r;
+
+#[path = "kept_for_its_user_tests.rs"]
+mod kept_for_its_user;

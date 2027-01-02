@@ -8,6 +8,7 @@ use super::dispatch::{DispatchOptions, dispatch};
 use super::graph::{self, GraphOptions};
 use super::lineup;
 use super::managed::{approval_facts, emit, not_checked, not_startable};
+use super::planned_by;
 use super::runs;
 use super::shown::{self, Chosen, Yes};
 use super::stopping::{self, Asked};
@@ -138,6 +139,12 @@ async fn approve_card(
     let tasks = choice(state, session_id, &plan, req, same_card).await.ok().map(Choice::chosen);
     let yes = Yes { sent: sent.clone(), picked: shown::picked(req), disk, tasks };
     state.db.call(move |conn| shown::check_plan(&st, conn, &session_now, &card_now, &yes)).await?;
+    // Asked again where the record is written; here before anything is waited for.
+    if planned_by::is_of_another(&session, &card) {
+        let (st, author) = (state.clone(), card["senderId"].as_str().unwrap_or_default().to_string());
+        let why = state.db.call(move |conn| Ok(planned_by::another(&st, conn, &session, &author))).await?;
+        return Err(planned_by::refusal(&why.unwrap_or_default()).into());
+    }
     let (goal, attachments, _) = origin.map_err(|e| e.message)?;
     crate::git_version::need(&state.data_dir).await?;
     // A local folder project (never a Git one) is held from here until its run is dispatched.
@@ -402,6 +409,10 @@ pub async fn record_approval(
             }
             if current["planPayload"]["status"] != "PENDING" {
                 return Err(ApiError::conflict("此方案已取消或已被修订，不能执行。", None));
+            }
+            // The record is for who wrote the plan: they have to lead at this moment, however long this waited.
+            if let Some(why) = planned_by::another(&st, &tx, &session, &supervisor) {
+                return Err(ApiError::conflict(planned_by::refusal(&why), None));
             }
             let routes = shown::check_plan(&st, &tx, &session, &current, &yes)?;
             let message = super::store::update_message(

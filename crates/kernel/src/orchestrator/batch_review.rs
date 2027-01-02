@@ -757,6 +757,14 @@ pub(super) async fn review_candidate(state: &Shared, run: &mut Run, sha: &str) -
     );
     if verdict.verdict == "PASS" {
         let saved = super::late::keep_run(state, run, "REVIEWING", None).await.map_err(|e| e.message)?;
+        // Of an earlier version: recorded for one supervisor and led by another (`planned_by`).
+        let mut ended = saved.clone();
+        ended["phase"] = json!("BLOCKED");
+        if super::recovery_state::reviewed_by_another(&ended) {
+            let told = super::recovery_state::told_of_another(&ended, &agents);
+            let result = format!("{told}在恢复区可以查看这一轮，取用后点“保留现场并结束”收掉它。");
+            return Ok(Outcome::Done { phase: "BLOCKED", result, reviewed: false, keep: true });
+        }
         if !delivery::has_review(&saved) {
             verdict.verdict = "BLOCKED";
             return Err("逐项验收证据未闭合".into());

@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::Overlay;
 use super::graph::{self, GraphOptions};
+use super::planned_by;
 use super::plans::{agents_updated, display_name, emit, new_plan_id};
 use super::store::{self, MessagePatch};
 use crate::error::{ApiError, ApiResult};
@@ -100,22 +101,29 @@ pub async fn offer_next(state: &Shared, session_id: &str, run_id: &str, sha: &st
     }
 }
 
-/// What became of the next stage: its card with the session, or the message that says why there is none.
+/// Who wrote a plan, all its stages at once: the id and the name on its card.
+type Author = (String, String);
+
+/// What became of the next stage: its card with the session, and with the message that it has to be planned anew when it
+/// has; or the message that says why there is none.
 enum Offer {
-    Card(Value, Option<Value>),
+    Card(Value, Option<Value>, Option<Value>),
     Refused(Value),
 }
 
 /// The next stage's plan, unless there is none or its card is there already. Only reads.
-fn due(conn: &Connection, sid: &str, pid: &str, sha: &str) -> ApiResult<Option<Value>> {
+fn due(conn: &Connection, sid: &str, pid: &str, sha: &str) -> ApiResult<Option<(Value, Author)>> {
     let messages = repo::list_messages(conn, sid)?;
-    let Some(plan) = messages.iter().find(|m| m["planPayload"]["planId"] == pid).map(|m| &m["planPayload"]) else {
+    let Some(card) = messages.iter().find(|m| m["planPayload"]["planId"] == pid) else {
         return Ok(None);
     };
+    let text = |key: &str| card[key].as_str().unwrap_or_default().to_string();
+    let author = (text("senderId"), text("senderName"));
     if messages.iter().any(|m| m["planPayload"]["previousPlanId"] == pid) {
         return Ok(None);
     }
-    next_payload(plan, pid, sha).map_err(|e| ApiError::conflict(e, None))
+    let next = next_payload(&card["planPayload"], pid, sha).map_err(|e| ApiError::conflict(e, None))?;
+    Ok(next.map(|next| (next, author)))
 }
 
 async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Result<(), String> {
@@ -134,7 +142,7 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
     let supervisor = session["supervisorAgentId"].as_str().unwrap_or_default().to_string();
     let agents = state.agents(Some(supervisor.clone())).await.unwrap_or_default();
     let supervisor_name = display_name(&agents, &supervisor);
-    let sup = supervisor.clone();
+    let (st, sup) = (state.clone(), supervisor.clone());
     let target = crate::local::work::card_target(state, session["workspacePath"].as_str().unwrap_or_default()).await;
     let offered = state
         .db
@@ -145,7 +153,14 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
             }
             let tx = conn.transaction()?;
             // Read again: the card may have come while this waited for the write lock.
-            let Some(mut next) = due(&tx, &sid, &pid, &sha)? else { return Ok(None) };
+            let Some((mut next, author)) = due(&tx, &sid, &pid, &sha)? else { return Ok(None) };
+            // Somebody else may lead since the plan was written: its next stage is not theirs for that.
+            let another = match repo::get_session(&tx, &sid)? {
+                Some(now) => planned_by::another(&st, &tx, &now, &author.0),
+                None => None,
+            };
+            let (author, named) = author;
+            let author_name = if author == sup { supervisor_name } else { named };
             if let Some(next) = next.as_object_mut() {
                 next.extend(target);
             }
@@ -167,7 +182,7 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
                 rusqlite::params![sid, pid, next["planId"].as_str().unwrap_or_default()],
             )?;
             let content = next["planMarkdown"].as_str().unwrap_or_default().to_string();
-            let added = store::add_message(&tx, &sid, (&sup, &supervisor_name), "PLAN_APPROVAL_CARD", &content)?;
+            let added = store::add_message(&tx, &sid, (&author, &author_name), "PLAN_APPROVAL_CARD", &content)?;
             let patch = MessagePatch {
                 plan_payload: Some(next.clone()),
                 skill_used: next["skillName"].as_str().map(|s| Some(s.to_string())),
@@ -176,13 +191,14 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
             let message = store::update_message(&tx, added["id"].as_str().unwrap_or_default(), patch)?
                 .ok_or_else(|| ApiError::conflict("保存方案失败", None))?;
             let session = store::set_status(&tx, &sid, "AWAITING_PLAN_APPROVAL", None)?;
+            let told = another.map(|why| planned_by::tell(&tx, &sid, &why)).transpose()?;
             tx.commit()?;
-            Ok(Some(Offer::Card(message, session)))
+            Ok(Some(Offer::Card(message, session, told)))
         })
         .await
         .map_err(|e| e.message)?;
-    let (message, session) = match offered {
-        Some(Offer::Card(message, session)) => (message, session),
+    let (message, session, told) = match offered {
+        Some(Offer::Card(message, session, told)) => (message, session, told),
         Some(Offer::Refused(told)) => {
             emit(state, "MESSAGE_ADDED", "message", told);
             return Ok(());
@@ -190,6 +206,9 @@ async fn offer(state: &Shared, session_id: &str, plan_id: &str, sha: &str) -> Re
         None => return Ok(()),
     };
     emit(state, "MESSAGE_ADDED", "message", message);
+    if let Some(told) = told {
+        emit(state, "MESSAGE_ADDED", "message", told);
+    }
     state
         .orchestrator
         .set_overlay(&supervisor, Some(Overlay { status: "AWAITING_PLAN_APPROVAL", progress: 25, title: Some("等待方案确认".into()) }));

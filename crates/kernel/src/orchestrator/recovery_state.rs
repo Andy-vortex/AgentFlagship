@@ -9,6 +9,7 @@ use super::carry_on;
 use super::delivery::has_review;
 use super::git_run::{self, Answers, Base, RunIntegration};
 use super::lineup::Crew;
+use super::plans::display_name;
 use super::position_limits;
 use super::runs;
 use super::stopping::has_ended_task;
@@ -84,6 +85,37 @@ pub(super) fn blocked_after_review(run: &Value) -> bool {
         && matches!(s(run, "blockReason"), "CHECK_PERMISSION" | "INSUFFICIENT_EVIDENCE" | "REVIEW_NOT_PERMITTED" | "REVIEW_RANK")
 }
 
+/// The review that was given in the end passed, but by another one than the run is recorded for: a run of an earlier
+/// version, which began with the plan of the supervisor before. Nothing merges it, as the record does not agree with
+/// itself. What its members made was paid for: it is kept, and the recovery list says where it is.
+pub(super) fn reviewed_by_another(run: &Value) -> bool {
+    let (reviewer, recorded) = (s(&run["quality"], "reviewer"), s(run, "supervisorId"));
+    s(run, "phase") == "BLOCKED"
+        && run["cancelled"] != true
+        && run["dismissed"] != true
+        && run["review"]["passed"] == true
+        && run["quality"]["state"] == "passed"
+        && !reviewer.is_empty()
+        && !recorded.is_empty()
+        && reviewer != recorded
+        && !s(run, "candidateBranch").is_empty()
+}
+
+/// Why such a run was not merged, and where its result is.
+pub(super) fn told_of_another(run: &Value, agents: &[Value]) -> String {
+    let name = |id: &str| display_name(agents, id);
+    let (path, branch) = (s(run, "candidatePath"), s(run, "candidateBranch"));
+    let place = match Path::new(path).is_dir() {
+        true => format!("成果还在 `{path}`（分支 `{branch}`）"),
+        false => format!("工作目录已经不在了，成果在候选分支 `{branch}` 上"),
+    };
+    format!(
+        "这一轮的方案是 {} 写的，做完以后是 {} 复核的，复核通过了。但记录和复核不是同一位主控，没法核对，所以没有合入，也不能在这里合入。{place}。",
+        name(s(run, "supervisorId")),
+        name(s(&run["quality"], "reviewer")),
+    )
+}
+
 /// Task IDs whose latest attempt completed delivery (`PASSED`) but failed to stage into the candidate
 /// (non-position refusal): of a run that ended `BLOCKED`, or that was cut off after the refusal.
 pub(super) fn stage_refused_tasks(run: &Value) -> Vec<String> {
@@ -144,6 +176,7 @@ pub fn decision_of(run: &Value) -> RunDecision {
         "REVIEWED" | "INTERRUPTED" if has_ended_task(run) || has_stage_refused(run) || refused_unplanned() => RunDecision::ViewOrEndOnly,
         "REVIEWED" | "INTERRUPTED" => RunDecision::CanLand,
         "BLOCKED" | "NEEDS_REWORK" if has_stage_refused(run) => RunDecision::ViewOrEndOnly,
+        "BLOCKED" if reviewed_by_another(run) => RunDecision::ViewOrEndOnly,
         "BLOCKED" | "NEEDS_REWORK" if sent_back(run) => RunDecision::CanLand,
         // Its review passed, and only the merge was stopped: the user's click lands it.
         "BLOCKED" if blocked_after_review(run) => RunDecision::CanLand,

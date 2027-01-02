@@ -1344,3 +1344,6 @@ async fn a_run_whose_supervisor_may_not_review_it_any_more_stays_as_it_was() {
     assert_eq!(f.run(RUN).await.unwrap()["phase"], "RUNNING");
     f.end().await;
 }
+
+#[path = "ask_again_accepted_tests.rs"]
+mod accepted;

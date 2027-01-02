@@ -17,7 +17,7 @@ use super::lineup::{self, Crew, Positions};
 use super::managed::{Run, RunCtl, RunRef, TaskState, emit, end_unstarted, get_thread, persist_logged, role_matches, update_thread};
 use super::planner::find_agent;
 use super::scheduled_turn::may_go_unasked;
-use super::{position_limits, recovery, runs, stopping, take_back, worker};
+use super::{planned_by, position_limits, recovery, runs, stopping, take_back, worker};
 use crate::local::work;
 use crate::org::effective::{self, Way};
 use crate::org::supervise::{self, Needed};
@@ -318,7 +318,8 @@ pub async fn dispatch_direct(
     }
     // The thinking level has a say in the model: what was agreed to with one goes on with it.
     let asked = opts.level.or_else(|| lineup::asked_of(&snapshot));
-    let supervisor = session["supervisorAgentId"].as_str().unwrap_or("claude").to_string();
+    // Who reviews it is who it is recorded for: one that has a record keeps its own, whoever leads now (asked below).
+    let supervisor = snapshot["supervisorId"].as_str().or(session["supervisorAgentId"].as_str()).unwrap_or("claude").to_string();
     // Who may do what: as it was agreed to, or as it is now for a run nobody was asked about.
     let routes = if snapshot.is_null() {
         let ids = sorted.iter().map(|t| t["id"].as_str().unwrap_or_default().to_string());
@@ -392,6 +393,26 @@ pub async fn dispatch_direct(
     work::test_hooks::reach_dispatch(&opts.run_id, work::test_hooks::DispatchAt::Registered).await;
     let mut run = run_ref.lock().await;
     let recovering = opts.recovery.is_some();
+    // The record was written for who led then. Asked once more now that the run is registered, after all that was waited
+    // for and before anybody is started: whoever takes over from here on does so in the midst of a run.
+    if !snapshot.is_null() {
+        let (st, sid, author) = (state.clone(), session_id.to_string(), supervisor.clone());
+        let asked = state.db.call(move |conn| {
+            let session = repo::get_session(conn, &sid)?.ok_or_else(crate::error::ApiError::session_not_found)?;
+            Ok(planned_by::another(&st, conn, &session, &author))
+        });
+        let refused = match asked.await {
+            Ok(None) => None,
+            Ok(Some(why)) if recovering => Some(format!("没有派工：{why}。想接着做这一轮，请先把主控换回写方案的那一位。")),
+            Ok(Some(why)) => Some(why),
+            Err(unread) => Some(unread.told_of("核对现在的主控")),
+        };
+        if let Some(why) = refused {
+            ctl.reported();
+            registry.remove(&opts.run_id);
+            return Err(DispatchError::Other(why));
+        }
+    }
     let direct = opts.way.filter(|way| snapshot.is_null() && way.is_direct());
     // A run with a record was asked about when that was written. The organization may have changed since, and nobody was
     // started yet: it is asked again in the transaction that registers the run, for a resumed one too.
@@ -834,17 +855,24 @@ pub(super) async fn left_unstarted(state: &Shared, session_id: &str, run_id: &st
                 super::store::set_status(&tx, &sid, "IDLE", None)?;
             }
             let session = repo::get_session(&tx, &sid)?;
+            let record = runs::get_run(&tx, &rid)?;
             tx.commit()?;
-            Ok((phase.is_some(), session))
+            let author = record.as_ref().and_then(|run| run["supervisorId"].as_str());
+            let another = author.zip(session.as_ref()).is_some_and(|(author, now)| now["supervisorAgentId"] != author);
+            Ok((phase.is_some(), another, session))
         })
         .await;
     match stored {
-        Ok((kept, session)) => {
+        Ok((kept, another, session)) => {
             // The clients read the recovery list again.
             if let Some(session) = session {
                 emit(state, "SESSION_UPDATED", "session", session);
             }
-            if kept { format!("{told}。可以在恢复区点“继续剩余任务”接着做，或结束这一轮。") } else { told }
+            match (kept, another) {
+                (false, _) => told,
+                (true, false) => format!("{told}。可以在恢复区点“继续剩余任务”接着做，或结束这一轮。"),
+                (true, true) => format!("{told}。请把要求重新发一次，由现在的主控规划；没有开始的这一轮可以在恢复区结束。"),
+            }
         }
         Err(e) => {
             logging::error("RUN", "没有开始的运行未能记为中断", json!({"runId": run_id, "error": e.message}));
