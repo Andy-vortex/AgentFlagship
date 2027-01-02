@@ -116,13 +116,13 @@ export function PersonPicker({ onPick }: PersonPickerProps) {
     return `${sceneVersionRef.current}|m:${runtime.motionVersion}|v:${viewSize.width}x${viewSize.height}|${peopleSig}`;
   }, [runtime]);
 
-  const targets = useMemo(() => (ray: Ray) => {
+  const targets = useMemo(() => (ray: Ray, exact: boolean) => {
     const { camera: cam, size: viewSize } = viewRef.current;
     const screenPt = rayToScreen(ray, cam, viewSize);
     const list: PersonPickTarget[] = [];
     for (const [id, handle] of runtime.people) {
       const pos = handle.group.position;
-      const body = handle.bodyBounds ? handle.bodyBounds() : measurePersonLocalBounds(handle.group);
+      const body = handle.bodyBounds ? handle.bodyBounds(exact) : measurePersonLocalBounds(handle.group);
       list.push({
         id,
         x: pos.x,
@@ -142,14 +142,16 @@ export function PersonPicker({ onPick }: PersonPickerProps) {
     return list;
   }, [runtime]);
 
-  const computePick = useMemo(() => (ray: Ray) => pickPerson(ray, targets(ray)), [targets]);
+  const computeHoverPick = useMemo(() => (ray: Ray) => pickPerson(ray, targets(ray, false)), [targets]);
+  const computeExactPick = useMemo(() => (ray: Ray) => pickPerson(ray, targets(ray, true)), [targets]);
 
   useFrame(({ camera: cam }) => {
     frameRef.current += 1;
     if (runtime.busy) sceneVersionRef.current += 1;
+    if (!gateRef.current.hasPending) return;
     const { evaluated, ray, result } = gateRef.current.flush(
       { frame: frameRef.current, sceneKey: sceneKey(cam, viewRef.current.size) },
-      computePick,
+      computeHoverPick,
     );
     if (evaluated) {
       if (result) {
@@ -171,7 +173,7 @@ export function PersonPicker({ onPick }: PersonPickerProps) {
     const isHoverMove = get().internal.lastEvent.current?.type === 'pointermove';
     let picked;
     if (!isHoverMove) {
-      picked = gateRef.current.evaluate(caster.ray, state, computePick);
+      picked = gateRef.current.evaluate(caster.ray, state, computeExactPick);
     } else {
       const { queued, result } = gateRef.current.queue(caster.ray, state);
       if (queued) invalidate();
@@ -183,7 +185,7 @@ export function PersonPicker({ onPick }: PersonPickerProps) {
       point: caster.ray.origin.clone().addScaledVector(caster.ray.direction, picked.distance),
       object: this,
     });
-  }, [computePick, get, invalidate, sceneKey]);
+  }, [computeExactPick, get, invalidate, sceneKey]);
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     if (e.delta > CLICK_SLOP_PX) return;
@@ -191,7 +193,7 @@ export function PersonPicker({ onPick }: PersonPickerProps) {
     const picked = gateRef.current.evaluate(
       e.ray,
       { frame: frameRef.current, sceneKey: sceneKey(cam, viewSize) },
-      computePick,
+      computeExactPick,
     );
     if (!picked) return;
     e.stopPropagation();

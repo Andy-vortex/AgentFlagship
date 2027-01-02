@@ -136,6 +136,11 @@ export class PersonBody {
     return this.doing === 'run' && this.runtime.animate && !this.runtime.reducedMotion;
   }
 
+  /** True while this person has an active act, gesture, sweat drop, or unfinished gaze/carry transition. */
+  get needsFrame(): boolean {
+    return this.moving || this.sweat !== null || this.doing !== null || this.queue.busy || (!this.runtime.reducedMotion && this.wanted.act !== undefined);
+  }
+
   get handsOverLeft(): boolean {
     return this.wanted.carrying && this.folderHand === 'left';
   }

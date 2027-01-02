@@ -1,6 +1,6 @@
 // The React side of what a person wears, holds and keeps on the desk: reads the member's look and dresses
 // the cloned character (scene/dress.ts does the work and owns the shared resources).
-import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useMemberAid, useMemberLook } from '../hooks/useMemberProfile';
@@ -14,8 +14,8 @@ import { useSceneRuntime } from './sceneContext';
  * The look of member `id` on its cloned character `root` (rendered inside Person). `onHold` (keep it
  * stable) is told what the person has in the hand, and `onAid` what aid they use, for the frame loop to place.
  */
-export function Accessories({ id, model, root, onHold, onAid, hideHeadwear = false }: {
-  id: string; model: string; root: THREE.Object3D; onHold: (item: HeldItem | null) => void; onAid: (aid: WornAid | null) => void; hideHeadwear?: boolean;
+export function Accessories({ id, model, root, onHold, onAid, onDress, hideHeadwear = false }: {
+  id: string; model: string; root: THREE.Object3D; onHold: (item: HeldItem | null) => void; onAid: (aid: WornAid | null) => void; onDress?: () => void; hideHeadwear?: boolean;
 }) {
   const look = useMemberLook(id);
   const aid = useMemberAid(id);
@@ -36,7 +36,14 @@ export function Accessories({ id, model, root, onHold, onAid, hideHeadwear = fal
   }, [root, id, runtime, invalidate]);
   // Before the next frame: a character drawn once as it came would leave its full geometry on the graphics card.
   const shownHead = shownHeadwear(head, hideHeadwear);
-  useLayoutEffect(() => dressMounted(root, model, { top, bottom, head: shownHead, face }, detail, models, invalidate), [root, model, top, bottom, shownHead, face, detail, models, invalidate]);
+  const notifyDress = useCallback(() => {
+    onDress?.();
+    invalidate();
+  }, [onDress, invalidate]);
+  useLayoutEffect(() => {
+    onDress?.();
+    return dressMounted(root, model, { top, bottom, head: shownHead, face }, detail, models, notifyDress);
+  }, [root, model, top, bottom, shownHead, face, detail, models, onDress, notifyDress]);
   useLayoutEffect(() => {
     const holding = holdInHand(root, model, hand, detail);
     onHold(holding?.item ?? null);

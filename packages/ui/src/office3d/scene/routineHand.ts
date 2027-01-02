@@ -32,6 +32,11 @@ export function letGoOfArm(arm: THREE.Object3D | null): void {
   if (arm) turns.get(arm)?.release();
 }
 
+/** True while a routine HandProp owns an ArmTurn on this bone. */
+export function hasArmTurn(arm: THREE.Object3D | null): boolean {
+  return arm !== null && turns.has(arm);
+}
+
 /**
  * Turns an arm into the holding pose on top of whatever moved it this frame. The person's own code may or may not have
  * written the bone since the last frame (a clip that stands still writes nothing), so what this left there is taken

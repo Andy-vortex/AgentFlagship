@@ -28,7 +28,7 @@ import { DetailDriver } from './DetailDriver';
 import { Lights } from './Lights';
 import { hangingIn } from './hanging.ts';
 import { ModelCache, disposeObject } from './modelCache';
-import { Person } from './Person';
+import { PeopleDriver, Person } from './Person';
 import { pictureBox } from './personBounds.ts';
 import { PersonPicker } from './PersonPicker';
 import { Pets, type PetsProps } from './Pets';
@@ -492,7 +492,11 @@ export function SceneRoot(props: OfficeCanvasProps) {
   const gl = useThree(s => s.gl);
   const scene = useThree(s => s.scene);
   // One runtime per mounted canvas; reduced motion is updated in place so a change never rebuilds the scene.
-  const [runtime] = useState(() => new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion, benchOverride(window)));
+  const [runtime] = useState(() => {
+    const rt = new SceneRuntime(new ModelCache(window.location.origin), props.reducedMotion, benchOverride(window));
+    rt.hasPeopleDriver = true;
+    return rt;
+  });
   useEffect(() => runtime.setReducedMotion(props.reducedMotion), [runtime, props.reducedMotion]);
   const { onStirring } = props;
   useEffect(() => (onStirring ? runtime.listenStirring(onStirring) : undefined), [runtime, onStirring]);
@@ -555,6 +559,7 @@ export function SceneRoot(props: OfficeCanvasProps) {
         <Person key={p.id} id={p.id} model={p.model} spot={p.id === shown?.id ? shown.spot : p.spot} shown={p.id === shown?.id} working={p.working && p.id !== shown?.id} carrying={!!p.carrying} sweating={p.sweating} worried={p.worried} seatFixed={p.seatFixed} halted={p.halted}
           act={p.id === shown?.id ? undefined : p.act} gaze={p.id === shown?.id ? undefined : p.gaze} selected={p.id === props.selectedId} />
       ))}
+      <PeopleDriver />
       <PersonPicker onPick={props.onPick} />
       {props.pets && <Pets {...props.pets} />}
       <ChestBadges people={props.people} positions={props.positions} />
