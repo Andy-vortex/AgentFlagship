@@ -1,26 +1,14 @@
 // WP1-UI-1: read-only member work-tree leftovers panel and Settings tab reminder.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
 import type { WorktreeLeftover, WorktreeLeftovers } from '@agent-office/shared';
-import { openMiniPage, settle } from './fixtures/miniPage.ts';
+import { settle } from './fixtures/miniPage.ts';
+import { createDomHarness } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root,
-  configFile: false,
-  logLevel: 'error',
-  esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
+const { load, document } = await createDomHarness({
+  localStorage: false, parentElement: false, mountRoot: false,
 });
-after(() => vite.close());
-
-const { document } = openMiniPage();
-Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
 const { createRoot } = await import('react-dom/client');
 const {
   WorktreeLeftoversPanel,
@@ -29,7 +17,7 @@ const {
   BROKEN_LIST_HINT,
   worktreeLeftoversReminder,
   stateMeta,
-} = await vite.ssrLoadModule('/src/components/WorktreeLeftoversPanel.tsx');
+} = await load('/src/components/WorktreeLeftoversPanel.tsx');
 
 const LIST_PATH = 'D:\\data\\worktree-leftovers.json';
 

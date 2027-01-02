@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { MEMBER_AIDS } from '@agent-office/shared/world';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { AID_TEXT, WHEELED_Y, canHop, isHandAid, isWheeled, wheeledSpot } from '../../src/office3d/logic/aids.ts';
 import { SEAT_Y, type Spot } from '../../src/office3d/logic/layout.ts';
 import { DEFAULT_OFFICE_WORLD, planOfficeRoom, type OfficeLevel } from '../../src/office3d/logic/officePlan.ts';
@@ -20,9 +20,7 @@ const WHEELS = MEMBER_AIDS.filter(isWheeled);
 const HELD = MEMBER_AIDS.filter(isHandAid);
 const loaded = new Map<string, { scene: THREE.Object3D; animations: THREE.AnimationClip[]; middle: THREE.Vector3 }>();
 for (const model of CHARACTER_MODELS) {
-  const file = readFileSync(new URL('../../public' + model, import.meta.url));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  const gltf = await loader.parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, '');
+  const gltf = await loadPublicGlb(model);
   loaded.set(model, { scene: gltf.scene, animations: gltf.animations, middle: new THREE.Box3().setFromObject(gltf.scene).getCenter(new THREE.Vector3()) });
 }
 /** Somebody as scene/Person.tsx puts them together: in the middle of their place, in their own build. */

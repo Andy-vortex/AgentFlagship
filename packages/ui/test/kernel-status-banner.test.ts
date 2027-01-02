@@ -1,51 +1,13 @@
 // KernelStatusBanner: each state renders its own icon (not colour alone), the right ARIA role,
 // verbatim message text, and reduced-motion spin suppression on restarting.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
-import { openMiniPage, settle } from './fixtures/miniPage.ts';
+import { settle } from './fixtures/miniPage.ts';
+import { createDomHarness } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true,
-  writable: true,
-  value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root,
-  configFile: false,
-  logLevel: 'error',
-  esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-const { window, document } = openMiniPage();
+const { vite, window, container, app } = await createDomHarness({ resizeObserver: true });
 Object.assign(window, { innerWidth: 1200, setInterval, clearInterval });
-class Observer {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-}
-Object.assign(globalThis, { MutationObserver: Observer, ResizeObserver: Observer });
-Object.defineProperty(Element.prototype, 'parentElement', {
-  configurable: true,
-  get(this: Element) {
-    return this.parentNode instanceof Element ? this.parentNode : null;
-  },
-});
-
-const { createRoot } = await import('react-dom/client');
-const container = document.createElement('div');
-document.body.appendChild(container);
-const app = createRoot(container as unknown as Element);
-after(async () => {
-  app.unmount();
-  await settle();
-  await vite.close();
-});
 
 test('KernelStatusBanner renders distinct icons, roles, reduced-motion spin, and verbatim text for all 3 states', async () => {
   type NoticePayload = { state: 'restarting' | 'restarted' | 'gave-up'; message: string };

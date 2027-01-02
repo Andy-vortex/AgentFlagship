@@ -3,27 +3,21 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, beforeEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { beforeEach, test } from 'node:test';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import type { ChatMessage, PlanPayload, RecoveryPreview } from '@agent-office/shared';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.assign(globalThis, { localStorage: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} } });
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
-const { kernelVersion, setKernelSession } = await vite.ssrLoadModule('/src/api/session.ts');
-const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
-const { describeFailure } = await vite.ssrLoadModule('/src/api/errors.ts');
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
-const { RecoveryCard } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+stubLocalStorage();
+const { root, load } = await createUiVite();
+const { PROTOCOL_VERSION } = await load('@agent-office/shared');
+const { kernelVersion, setKernelSession } = await load('/src/api/session.ts');
+const { apiClient } = await load('/src/api/client.ts');
+const { describeFailure } = await load('/src/api/errors.ts');
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
+const { PlanApprovalCard } = await load('/src/components/PlanCards.tsx');
+const { RecoveryCard } = await load('/src/components/RecoveryPanel.tsx');
 setKernelSession('x'.repeat(43));
 
 let sent: string[] = [];

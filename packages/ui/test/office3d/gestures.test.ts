@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { ACT_ONCE, actPose, scalePose, type Act } from '../../src/office3d/scene/acts.ts';
 import {
   BEAT_NOD, GAZE_REACH, GAZE_YAW, GESTURES, GESTURE_SECONDS, LEAVE_SECONDS, GestureQueue, GestureRig, PASS_GAP_MS, PASS_PAIR_GAP_MS, PassingGreetings, QUEUE_MAX, STALE_SECONDS,
@@ -18,10 +17,7 @@ function size(p: GesturePose): number {
 }
 
 async function character(name: string) {
-  const buf = readFileSync(new URL(`../../public/models/characters/${name}.glb`, import.meta.url));
-  // No image decoder in Node: every texture loads as an empty one.
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  const gltf = await loader.parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
+  const gltf = await loadPublicGlb(`/models/characters/${name}.glb`);
   return { gltf, bone: (n: string) => gltf.scene.getObjectByName(n) ?? null };
 }
 

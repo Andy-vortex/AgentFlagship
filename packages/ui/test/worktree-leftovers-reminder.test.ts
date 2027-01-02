@@ -2,37 +2,26 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
 import type { WorktreeLeftover, WorktreeLeftovers } from '@agent-office/shared';
-import { openMiniPage, PageEvent, settle } from './fixtures/miniPage.ts';
+import { PageEvent, settle } from './fixtures/miniPage.ts';
+import { createDomHarness } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root,
-  configFile: false,
-  logLevel: 'error',
-  esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
+const { root, load, document } = await createDomHarness({
+  localStorage: false, parentElement: false, mountRoot: false,
 });
-after(() => vite.close());
-
-const { document } = openMiniPage();
 const docEl = (document as unknown as { documentElement?: Record<string, unknown> }).documentElement;
 if (docEl) {
   if (!docEl.dataset) docEl.dataset = {};
   if (!docEl.classList) docEl.classList = { toggle() {}, add() {}, remove() {} };
 }
-Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
 const { createRoot } = await import('react-dom/client');
 
-const { worktreeLeftoversReminder } = await vite.ssrLoadModule('/src/components/WorktreeLeftoversPanel.tsx');
-const { createWorktreeLeftoversStore, useWorktreeLeftovers } = await vite.ssrLoadModule('/src/store/worktreeLeftovers.ts');
-const { LeftRail } = await vite.ssrLoadModule('/src/components/LeftRail.tsx');
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+const { worktreeLeftoversReminder } = await load('/src/components/WorktreeLeftoversPanel.tsx');
+const { createWorktreeLeftoversStore, useWorktreeLeftovers } = await load('/src/store/worktreeLeftovers.ts');
+const { LeftRail } = await load('/src/components/LeftRail.tsx');
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 
 const LIST_PATH = 'D:\\data\\worktree-leftovers.json';
 

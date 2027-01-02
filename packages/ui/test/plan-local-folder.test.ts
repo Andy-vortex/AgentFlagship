@@ -2,34 +2,22 @@
 // HTML in this process, with the kernel's answer (GET /api/sessions/{id}/plan/{planId}/card) put in place of the request.
 // Keys on the card, mounted: plan-card-page.test.ts; in a real browser: scripts/verify-delivery-browser.py.
 import assert from 'node:assert/strict';
-import { after, beforeEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
+import { beforeEach, test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ChatMessage, LocalProject, LocalWriteBack, PlanPayload } from '@agent-office/shared';
 import { ASK_LIMIT_MS, createFolderLookup, folderName, type FolderFacts } from '../src/utils/localFolderProject.ts';
 import { installFakeClock } from './fixtures/fakeClock.ts';
+import { createMemoryStorage, createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const memory = new Map<string, string>();
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true,
-  value: { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, String(v)); }, removeItem: (k: string) => { memory.delete(k); }, clear: () => memory.clear() },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
-const { ApproveButton, FolderNotice } = await vite.ssrLoadModule('/src/components/PlanApproval.tsx');
-const { cardKey, folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
-const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const { useLocalFolders } = await vite.ssrLoadModule('/src/localFolder/index.ts');
+stubLocalStorage(createMemoryStorage());
+const { load } = await createUiVite();
+const { PlanApprovalCard } = await load('/src/components/PlanCards.tsx');
+const { ApproveButton, FolderNotice } = await load('/src/components/PlanApproval.tsx');
+const { cardKey, folderLookup } = await load('/src/store/folderLookup.ts');
+const { apiClient } = await load('/src/api/client.ts');
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
+const { useLocalFolders } = await load('/src/localFolder/index.ts');
 /** A server render reads the store's initial state, so that is the one to change. */
 const inStore = (state: object) => Object.assign(useOfficeStore.getInitialState(), state);
 

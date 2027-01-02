@@ -4,18 +4,16 @@
 // that only writes down what it is given. The sources are compiled by Vite in this process.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { after, afterEach, test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import { PassThrough } from 'node:stream';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
 import React from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { OfficeCanvasProps, ScenePerson } from '../../src/office3d/scene/OfficeCanvas.tsx';
 import type { DeskPlace, Spot } from '../../src/office3d/logic/layout.ts';
 import type { ModelCache } from '../../src/office3d/scene/modelCache.ts';
+import { createUiVite } from '../fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
 interface TestPage { __AO_CANVAS_PROPS__?: OfficeCanvasProps; __AO_CHAIRS_BACK__?: readonly string[]; __AO_ALL_REST__?: boolean; __AO_ACTIVITY__?: string; __AO_OFFICE3D_GESTURE_LOG__?: Array<{ id: string; what: string }> }
 const page = globalThis as unknown as TestPage;
 const events = new EventTarget();
@@ -25,7 +23,6 @@ Object.assign(globalThis, {
   // Only asked whether the page can draw in 3D.
   document: { createElement: () => ({ getContext: () => ({ getExtension: () => null }) }), documentElement: { dataset: {}, style: {}, classList: { add: () => {}, remove: () => {}, toggle: () => {} } }, visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} },
 });
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
 const STUBS: Record<string, string> = {
   // The view's own scene, for the last part of this file.
   '/src/office3d/scene/OfficeCanvas.tsx': 'export default props => { globalThis.__AO_CANVAS_PROPS__ = props; return null; };',
@@ -38,9 +35,8 @@ const SAID_HERE: ReadonlyArray<[string, string, string]> = [
   // The stand-in people, all at rest at once: more than there are seats in the lounge.
   ['/logic/demoTeam.ts', 'const activity = PATTERN[i];', "const activity = globalThis.__AO_ALL_REST__ ? 'resting' : globalThis.__AO_ACTIVITY__ ?? PATTERN[i];"],
 ];
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null, ws: false }, optimizeDeps: { noDiscovery: true, include: [] },
+const { load } = await createUiVite({
+  ws: false,
   plugins: [{
     name: 'stand-ins', enforce: 'pre',
     load: (id: string) => Object.entries(STUBS).find(([path]) => id.replaceAll('\\', '/').endsWith(path))?.[1],
@@ -52,8 +48,6 @@ const vite = await createServer({
     },
   }],
 });
-after(() => vite.close());
-const load = <T>(path: string) => vite.ssrLoadModule(path) as Promise<T>;
 const { createRoot, act, extend } = await import('@react-three/fiber');
 extend(THREE as unknown as Parameters<typeof extend>[0]);
 const { Person } = await load<typeof import('../../src/office3d/scene/Person.tsx')>('/src/office3d/scene/Person.tsx');

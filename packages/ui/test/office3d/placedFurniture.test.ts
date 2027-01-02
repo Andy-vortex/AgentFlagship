@@ -1,9 +1,8 @@
 import test from 'node:test';
 import { CATALOG_COUNTS } from '../fixtures/catalogCounts.ts';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
 import { blockedCells, placementAt } from '../../src/office3d/logic/furnitureGrid.ts';
 import { MADE_MODELS, isMadeModel } from '../../src/office3d/logic/furniture.ts';
@@ -22,10 +21,7 @@ const facing = (g: THREE.BufferGeometry, t: number) => {
   return b.sub(a).cross(c.sub(a)).normalize();
 };
 
-async function fileScene(model: string): Promise<THREE.Group> {
-  const file = readFileSync(new URL('../../public' + model, import.meta.url));
-  return (await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '')).scene;
-}
+const fileScene = async (model: string): Promise<THREE.Group> => (await loadPublicGlb(model)).scene;
 
 async function baked(model: string): Promise<THREE.BufferGeometry> {
   const scene = isMadeModel(model) ? madeScene(model) : await fileScene(model);

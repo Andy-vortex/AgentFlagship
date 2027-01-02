@@ -166,41 +166,36 @@ test('the stand-in team for screenshots is read only from a whole number on the 
 
 // ---- Phases: 验收中 / 返工中 / 出错了 (design stage4-5 §2.3, block B4) ----
 
-test('a thread under review: working, phase reviewing, 验收中 with the search icon, goes to the meeting table, blue screen', () => {
-  const t = thread('r', 'codex', 'REVIEWING', { title: '检查重复预约', latestLine: '正在抓取 Diff 并进行质量验收...' });
-  const [m] = deriveMembers(input({ agents: [agent('codex')], threads: [t] }));
-  assert.equal(m.activity, 'working');
-  assert.equal(m.phase, 'reviewing');
-  assert.deepEqual(memberStatus(m), { key: 'reviewing', icon: 'search', label: '验收中', wait: false });
-  assert.equal(zoneFor(m), 'meeting');
-  assert.equal(screenToneFor(m), 'blue');
-  assert.equal(m.line, '检查重复预约');
-  assert.equal(m.doing, '「检查重复预约」做完了，在验收');
-  assert.equal(m.threadId, 'r');
-});
+const PHASE_CASES: ReadonlyArray<readonly [
+  string, string, Parameters<typeof thread>, Activity, Phase, string | null,
+  ReturnType<typeof memberStatus>, string, string, string | null, string | null, string | null, boolean,
+]> = [
+  ['a thread under review: working, phase reviewing, 验收中 with the search icon, goes to the meeting table, blue screen',
+    'codex', ['r', 'codex', 'REVIEWING', { title: '检查重复预约', latestLine: '正在抓取 Diff 并进行质量验收...' }],
+    'working', 'reviewing', null, { key: 'reviewing', icon: 'search', label: '验收中', wait: false }, 'meeting', 'blue', '检查重复预约', '「检查重复预约」做完了，在验收', 'r', false],
+  ['a thread being reworked: working, phase reworking, 返工中 with the repeat icon, stays at the desk, amber screen',
+    'codex', ['w', 'codex', 'REWORKING', { title: '检查重复预约', attempt: 2 }],
+    'working', 'reworking', null, { key: 'reworking', icon: 'repeat', label: '返工中', wait: false }, 'desks', 'amber', null, '正在返工「检查重复预约」', null, true],
+  ['a failed thread: waits for the user, phase failed, 出错了 with the alert icon, at the board, red screen',
+    'gemini', ['f', 'gemini', 'FAILED'],
+    'waitingUser', 'failed', 'thread', { key: 'failed', icon: 'alert', label: '出错了', wait: true }, 'board', 'red', '执行异常，等你看看', null, null, false],
+];
 
-test('a thread being reworked: working, phase reworking, 返工中 with the repeat icon, stays at the desk, amber screen', () => {
-  const t = thread('w', 'codex', 'REWORKING', { title: '检查重复预约', attempt: 2 });
-  const [m] = deriveMembers(input({ agents: [agent('codex')], threads: [t] }));
-  assert.equal(m.activity, 'working');
-  assert.equal(m.phase, 'reworking');
-  assert.deepEqual(memberStatus(m), { key: 'reworking', icon: 'repeat', label: '返工中', wait: false });
-  assert.equal(zoneFor(m), 'desks');
-  assert.equal(screenToneFor(m), 'amber');
-  assert.equal(m.doing, '正在返工「检查重复预约」');
-  assert.ok(!/第\s*\d+\s*次/.test(`${m.line}${m.doing}${memberStatus(m).label}`), 'no rework count is shown (world rulings §26)');
-});
-
-test('a failed thread: waits for the user, phase failed, 出错了 with the alert icon, at the board, red screen', () => {
-  const [m] = deriveMembers(input({ agents: [agent('gemini')], threads: [thread('f', 'gemini', 'FAILED')] }));
-  assert.equal(m.activity, 'waitingUser');
-  assert.equal(m.phase, 'failed');
-  assert.equal(m.action?.type, 'thread');
-  assert.deepEqual(memberStatus(m), { key: 'failed', icon: 'alert', label: '出错了', wait: true });
-  assert.equal(zoneFor(m), 'board');
-  assert.equal(screenToneFor(m), 'red');
-  assert.equal(m.line, '执行异常，等你看看');
-});
+for (const [name, agentId, threadArgs, activity, phase, actionType, status, zone, screen, line, doing, threadId, noReworkCount] of PHASE_CASES) {
+  test(name, () => {
+    const [m] = deriveMembers(input({ agents: [agent(agentId)], threads: [thread(...threadArgs)] }));
+    assert.equal(m.activity, activity);
+    assert.equal(m.phase, phase);
+    if (actionType) assert.equal(m.action?.type, actionType);
+    assert.deepEqual(memberStatus(m), status);
+    assert.equal(zoneFor(m), zone);
+    assert.equal(screenToneFor(m), screen);
+    if (line !== null) assert.equal(m.line, line);
+    if (doing !== null) assert.equal(m.doing, doing);
+    if (threadId !== null) assert.equal(m.threadId, threadId);
+    if (noReworkCount) assert.ok(!/第\s*\d+\s*次/.test(`${m.line}${m.doing}${memberStatus(m).label}`), 'no rework count is shown (world rulings §26)');
+  });
+}
 
 test('a receipt that waits for the user wins over a thread in review or rework, without a phase', () => {
   const deliveries = [{ sessionId: S, runId: 'run-1', revision: 1, attention: true, reason: 'AWAITING_MERGE' }] as unknown as DeliveryReceipt[];
@@ -315,12 +310,15 @@ test('screen colour: six tones while connected, always dark while offline or abs
 // ---- P3a: the state word once, and the same state as the roster ----
 
 test('the line beside the state word never repeats it', () => {
-  assert.equal(lineBesideStatus({ activity: 'resting', line: '歇着' }), null);
-  assert.equal(lineBesideStatus({ activity: 'resting', line: '做完了，歇着' }), '做完了');
-  assert.equal(lineBesideStatus({ activity: 'resting', line: '歇着，喝口水' }), '喝口水');
-  assert.equal(lineBesideStatus({ activity: 'working', line: '实现预约接口' }), '实现预约接口');
-  assert.equal(lineBesideStatus({ activity: 'working', phase: 'reviewing', line: '验收中' }), null);
-  assert.equal(lineBesideStatus({ activity: 'resting', line: '  ' }), null);
+  const cases: ReadonlyArray<[Parameters<typeof lineBesideStatus>[0], string | null]> = [
+    [{ activity: 'resting', line: '歇着' }, null],
+    [{ activity: 'resting', line: '做完了，歇着' }, '做完了'],
+    [{ activity: 'resting', line: '歇着，喝口水' }, '喝口水'],
+    [{ activity: 'working', line: '实现预约接口' }, '实现预约接口'],
+    [{ activity: 'working', phase: 'reviewing', line: '验收中' }, null],
+    [{ activity: 'resting', line: '  ' }, null],
+  ];
+  for (const [m, expected] of cases) assert.equal(lineBesideStatus(m), expected);
   // Every line deriveMembers makes, beside its own state word: the word is not said twice.
   const threads = [thread('a', 'codex', 'DONE'), thread('b', 'gemini', 'PENDING'), thread('c', 'qwen', 'RUNNING')];
   const all = deriveMembers(input({ agents: [agent('claude'), agent('codex'), agent('gemini'), agent('qwen'), agent('kimi')], supervisorAgentId: 'claude', threads }));

@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import type { RecoveryPreview } from '@agent-office/shared';
 import {
@@ -21,31 +21,16 @@ import {
 import { whyNot } from '../src/components/pressOrigin.ts';
 import { contrastRatio, hexToRgb } from '../src/office3d/logic/contrast.ts';
 import { PageEvent, installGuardClock, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const uiRoot = fileURLToPath(new URL('../', import.meta.url));
-if (!('localStorage' in globalThis)) {
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    writable: true,
-    value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-  });
-}
-const { createServer } = await import(pathToFileURL(join(uiRoot, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root: uiRoot,
-  configFile: false,
-  logLevel: 'error',
-  esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+if (!('localStorage' in globalThis)) stubLocalStorage();
+const { load } = await createUiVite();
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { document } = openMiniPage();
 const guard = installGuardClock(document);
 const { createRoot } = await import('react-dom/client');
-const { RecoveryCard, RecoveryConfirmation } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
-const { PositionNotice } = await vite.ssrLoadModule('/src/components/PositionNotice.tsx');
+const { RecoveryCard, RecoveryConfirmation } = await load('/src/components/RecoveryPanel.tsx');
+const { PositionNotice } = await load('/src/components/PositionNotice.tsx');
 const { renderToStaticMarkup } = await import('react-dom/server');
 
 const NOTICE_1: PositionNoticeEntry = {

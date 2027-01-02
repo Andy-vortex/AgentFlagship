@@ -1,22 +1,15 @@
 // BAL1: the balance query sends the user's key to OpenRouter. Where a key is typed that is said, and one switch ends it.
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BalanceQuerySwitch, INITIAL_BALANCE_QUERY, asksBalance, keyNotice, type BalanceQueryState } from '../src/utils/balanceQuery.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { BalanceQuerySetting } = await vite.ssrLoadModule('/src/components/BalanceQuerySetting.tsx');
+const { root, load } = await createUiVite();
+const { BalanceQuerySetting } = await load('/src/components/BalanceQuerySetting.tsx');
 
 test('the providers told about are the ones the kernel asks', () => {
   // The same addresses as only_a_provider_on_openrouter_is_asked in crates/kernel/src/providers/balance.rs.

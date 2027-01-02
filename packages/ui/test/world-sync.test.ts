@@ -3,30 +3,17 @@
 // run and cleaned up like a mount and an unmount (StrictMode does both, back to back). The office
 // store and the world store are compiled by Vite in this process; no port is opened.
 import assert from 'node:assert/strict';
-import { after, beforeEach, mock, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
+import { beforeEach, mock, test } from 'node:test';
 import React from 'react';
+import { createMemoryStorage, createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const memory = new Map<string, string>();
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true,
-  value: { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, String(v)); }, removeItem: (k: string) => { memory.delete(k); }, clear: () => memory.clear() },
-});
-
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { useWorldSync } = await vite.ssrLoadModule('/src/world/hooks.ts');
-const { useWorldStore } = await vite.ssrLoadModule('/src/world/store.ts');
-const { createHttpWorldAdapter, setWorldAdapter } = await vite.ssrLoadModule('/src/world/api.ts');
-const { createFixtureWorld } = await vite.ssrLoadModule('/src/world/fixture.ts');
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+stubLocalStorage(createMemoryStorage());
+const { load } = await createUiVite();
+const { useWorldSync } = await load('/src/world/hooks.ts');
+const { useWorldStore } = await load('/src/world/store.ts');
+const { createHttpWorldAdapter, setWorldAdapter } = await load('/src/world/api.ts');
+const { createFixtureWorld } = await load('/src/world/fixture.ts');
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 
 type Fixture = { requests: Array<{ method: string; path: string }>; setUnavailable(s: 404 | 501 | null): void; paySalaries(run: string, s: unknown[]): unknown };
 

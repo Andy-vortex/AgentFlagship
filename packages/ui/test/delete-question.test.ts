@@ -1,38 +1,23 @@
 // WP2: the dialog before a conversation goes whose members left something, and what the toast says about 「撤销」. The real
 // components and store, mounted by React on the small page of fixtures/miniPage.ts; every request is answered here.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { after, beforeEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { SessionHasWork, SessionSummary } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage, type PageElement } from './fixtures/miniPage.ts';
+import { PageEvent, User, type PageElement } from './fixtures/miniPage.ts';
 import { installFakeClock } from './fixtures/fakeClock.ts';
+import { createDomHarness } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
+const { vite, load, document, app, useOfficeStore: store } = await createDomHarness({
+  withStore: true, mutationObserver: false, parentElement: false, cssEscape: true, autoCleanup: false,
 });
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-// Before there is a page: loading it puts the theme on one, which the small page has no place for.
-const { useOfficeStore: store } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const { document } = openMiniPage();
-Object.assign(globalThis, { CSS: { escape: (s: string) => s } });
-const { createRoot } = await import('react-dom/client');
-await vite.ssrLoadModule('/src/components/heldKeys.ts');
-const { DeleteConversationDialog, READ_FIRST_MS } = await vite.ssrLoadModule('/src/components/DeleteConversationDialog.tsx');
-const { UndoDeleteToast } = await vite.ssrLoadModule('/src/components/UndoDeleteToast.tsx');
+await load('/src/components/heldKeys.ts');
+const { DeleteConversationDialog, READ_FIRST_MS } = await load('/src/components/DeleteConversationDialog.tsx');
+const { UndoDeleteToast } = await load('/src/components/UndoDeleteToast.tsx');
 const clock = installFakeClock();
 const settle = () => clock.flush();
 
 const h = React.createElement;
-const container = document.createElement('div');
-document.body.appendChild(container);
-const app = createRoot(container as unknown as Element);
 app.render(h('div', null, h('button', { id: 'opener' }, '别处'), h(UndoDeleteToast), h(DeleteConversationDialog)));
 await settle();
 after(async () => { app.unmount(); await settle(); clock.restore(); await vite.close(); });

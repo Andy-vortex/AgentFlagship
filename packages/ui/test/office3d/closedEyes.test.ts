@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { EYE_SIDES, eyeCorners, eyelids } from '../../src/office3d/scene/closedEyes.ts';
 import { friendlyFace } from '../../src/office3d/scene/friendlyFaces.ts';
@@ -11,9 +10,7 @@ import { cutMesh, type Cuts } from '../../src/office3d/scene/meshCuts.ts';
 import { shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 
 async function sceneOf(model: string): Promise<THREE.Group> {
-  const buf = readFileSync(new URL(`../../public${model}`, import.meta.url));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  const { scene } = await loader.parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
+  const { scene } = await loadPublicGlb(model);
   // As scene/modelCache.ts hands it out.
   friendlyFace(model, scene);
   return scene;

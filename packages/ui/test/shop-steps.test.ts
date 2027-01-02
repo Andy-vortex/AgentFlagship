@@ -4,9 +4,7 @@
 // What only a page can show (a key held for two seconds, the focus) is in scripts/world_shop_checks.py.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
@@ -14,19 +12,14 @@ import { createPressGate, pressesButtons } from '../src/components/world/pressGa
 import { boughtText, enterAsksToBuy, mayConfirm, mayMove, neighbourOf, type PurchaseFlow } from '../src/components/world/shopFlow.ts';
 import { NO_FILTER, PRICE_BANDS, filterShelf, filterWords, priceBandOf, priceBandsOf, shelfPlan, type ShelfRow } from '../src/components/world/shopFilter.ts';
 import { itemsForTab, type ShopTab } from '../src/components/world/shopModel.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
 const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8');
 const CATALOG = JSON.parse(read('./fixtures/world-catalog.json')) as WorldCatalog;
 const COUNTS = JSON.parse(read('./fixtures/shop-counts.json')) as typeof import('./fixtures/shop-counts.json');
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { ShopItemRow, ShopArt } = await vite.ssrLoadModule('/src/components/world/ShopItemRow.tsx');
-const { ItemThumb } = await vite.ssrLoadModule('/src/components/world/ItemThumb.tsx');
+const { load } = await createUiVite();
+const { ShopItemRow, ShopArt } = await load('/src/components/world/ShopItemRow.tsx');
+const { ItemThumb } = await load('/src/components/world/ItemThumb.tsx');
 
 const TEXT = '用公司金库买';
 const failed = { itemId: 'a', stage: 'failed', failure: {} as never, retryable: true, text: TEXT } as PurchaseFlow;

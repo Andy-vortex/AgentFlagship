@@ -3,36 +3,23 @@
 // page of fixtures/miniPage.ts with the page's real keys (components/heldKeys.ts) and the real world store; the kernel is
 // the fake one. The same in a browser: scripts/ui-screenshots.py (member-habit-held).
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, afterEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, test } from 'node:test';
 import React from 'react';
-import { User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { User, settle, type PageElement } from './fixtures/miniPage.ts';
+import { createDomHarness } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
+const { load, window, document, app } = await createDomHarness({
+  localStorage: false, resizeObserver: true, parentElement: false,
 });
-const { window, document } = openMiniPage();
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {} } });
-class Observer { observe() {} unobserve() {} disconnect() {} }
-Object.assign(globalThis, { ResizeObserver: Observer, MutationObserver: Observer });
-const { createRoot } = await import('react-dom/client');
-const load = (path: string) => vite.ssrLoadModule(path);
 const { useWorldStore } = await load('/src/world/store.ts');
 const { createHttpWorldAdapter, setWorldAdapter } = await load('/src/world/api.ts');
 const { createFixtureWorld } = await load('/src/world/fixture.ts');
 const { HabitEditor } = await load('/src/office3d/ui/HabitEditor.tsx');
 const { MemberProfilePanel } = await load('/src/components/world/MemberProfilePanel.tsx');
 
-const container = document.createElement('div');
-document.body.appendChild(container);
-const app = createRoot(container as unknown as Element);
 const user = new User();
-after(async () => { app.unmount(); await settle(); await vite.close(); });
 afterEach(async () => {
   for (const key of ['Enter', ' ']) await user.up(key);
   app.render(null);

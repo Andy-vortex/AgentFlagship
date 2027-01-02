@@ -1,55 +1,19 @@
 // The panel for a local folder, drawn for real on the small page of fixtures/miniPage.ts; in a browser:
 // scripts/verify-local-folder-browser.py.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { LocalFolderInspection, LocalProject, LocalProjectReport } from '@agent-office/shared';
 import { GIT_MIN_VERSION, gitInstallGuide } from '../src/components/gitGuideText.ts';
 import { CONSENT_BELOW, CONSENT_UNREAD, OLD_CONTENT_HINT, OLD_CONTENT_LINES, consentLines } from '../src/localFolder/model.ts';
 import { PageElement, PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { createUiVite, installPressGuard, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+stubLocalStorage();
+const { vite, load } = await createUiVite({ autoClose: false });
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { document, window } = openMiniPage();
-let pressClock = 1000;
-const rafs: (() => void)[] = [];
-performance.now = () => pressClock;
-Object.assign(globalThis, { requestAnimationFrame: (run: () => void) => rafs.push(run), cancelAnimationFrame() {} });
-PageElement.prototype.getBoundingClientRect = function (this: PageElement) {
-  const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
-  const idx = agreed.indexOf(this);
-  const top = idx >= 0 ? idx * 30 : 0;
-  return { x: 0, y: top, top, left: 0, right: 100, bottom: top + 24, width: 100, height: 24 };
-};
-Object.assign(document, {
-  elementFromPoint: (x: number, y: number) => {
-    const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
-    for (const el of agreed) {
-      if (el.hasAttribute('disabled')) continue;
-      const b = el.getBoundingClientRect();
-      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return el;
-    }
-    return document.body;
-  },
-  hasFocus: () => true,
-  visibilityState: 'visible',
-});
-async function advanceGuard(ms = 600) {
-  pressClock += 16; for (const run of rafs.splice(0)) run();
-  pressClock += 16; for (const run of rafs.splice(0)) run();
-  pressClock += ms; for (const run of rafs.splice(0)) run();
-  await settle();
-}
+const { advanceGuard, getClock } = installPressGuard(document);
 Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
 Object.defineProperty(Element.prototype, 'parentElement', { configurable: true, get(this: Element) { return this.parentNode instanceof Element ? this.parentNode : null; } });
 const { createRoot } = await import('react-dom/client');
@@ -534,11 +498,11 @@ test('by the keyboard alone: the text takes the focus, its keys are left to the 
   await user.up('Enter');
   assert.deepEqual(c.agreed, [], 'held down, it agrees to nothing');
   c.body().focus();
-  c.body().dispatchEvent(new PageEvent('focusout', { timeStamp: pressClock }));
-  window.dispatchEvent(new PageEvent('keydown', { key: 'Tab', timeStamp: pressClock }));
+  c.body().dispatchEvent(new PageEvent('focusout', { timeStamp: getClock() }));
+  window.dispatchEvent(new PageEvent('keydown', { key: 'Tab', timeStamp: getClock() }));
   c.agree().focus();
-  c.agree().dispatchEvent(new PageEvent('focusin', { timeStamp: pressClock }));
-  window.dispatchEvent(new PageEvent('keyup', { key: 'Tab', timeStamp: pressClock }));
+  c.agree().dispatchEvent(new PageEvent('focusin', { timeStamp: getClock() }));
+  window.dispatchEvent(new PageEvent('keyup', { key: 'Tab', timeStamp: getClock() }));
   await advanceGuard(600);
   await user.tap('Enter');
   assert.deepEqual(c.agreed, ['agreed'], document.querySelector('[data-testid="local-folder-not-meant"]')?.textContent ?? 'no-not-meant');

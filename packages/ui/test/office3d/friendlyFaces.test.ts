@@ -3,15 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { friendlyFace } from '../../src/office3d/scene/friendlyFaces.ts';
 
-async function load(model: string): Promise<THREE.Object3D> {
-  const file = readFileSync(new URL('../../public' + model, import.meta.url));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  return (await loader.parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, '')).scene;
-}
+const load = async (model: string): Promise<THREE.Object3D> => (await loadPublicGlb(model)).scene;
 const head = (scene: THREE.Object3D) => (scene.getObjectByName('head-mesh') as THREE.Mesh).geometry;
 const flat = (g: THREE.BufferGeometry) => [...g.getAttribute('position').array, ...g.index!.array];
 /** The corners on the front of the face within a box. */

@@ -3,9 +3,7 @@
 // of clicks), run on a stand-in for the page. In a real page: scripts/world_shop_checks.py.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { after, afterEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, test } from 'node:test';
 import React from 'react';
 import type { WorldCatalogItem } from '@agent-office/shared';
 import { createClickBurst, type Click } from '../src/components/world/clickBurst.ts';
@@ -16,15 +14,10 @@ import { usePressGate } from '../src/components/world/usePressGate.ts';
 import { createHttpWorldAdapter, setWorldAdapter } from '../src/world/api.ts';
 import { createFixtureWorld, FIXTURE_CATALOG } from '../src/world/fixture.ts';
 import { useWorldStore } from '../src/world/store.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { ShopItemDetail } = await vite.ssrLoadModule('/src/components/world/ShopItemRow.tsx');
+const { load } = await createUiVite();
+const { ShopItemDetail } = await load('/src/components/world/ShopItemRow.tsx');
 
 const PLANT = FIXTURE_CATALOG.items.find(i => i.id === 'furniture.plant') as WorldCatalogItem;
 const TREASURY = { kind: 'treasury' as const };

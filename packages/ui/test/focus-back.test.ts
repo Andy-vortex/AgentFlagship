@@ -2,37 +2,19 @@
 // panel whose report arrives late keeps the very button that has the focus (CI run 51678418491). The real Dialog and the
 // panel for a local folder on the small page of fixtures/miniPage.ts; in a browser: scripts/verify-local-folder-browser.py.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
 import type { LocalProject, LocalProjectReport } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { PageEvent, User, settle, type PageElement } from './fixtures/miniPage.ts';
+import { createDomHarness } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const { document } = openMiniPage();
-Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
-Object.defineProperty(Element.prototype, 'parentElement', { configurable: true, get(this: Element) { return this.parentNode instanceof Element ? this.parentNode : null; } });
-const { createRoot } = await import('react-dom/client');
-const { Dialog } = await vite.ssrLoadModule('/src/components/Dialog.tsx');
-const { LocalFolderDialog } = await vite.ssrLoadModule('/src/components/LocalFolderDialog.tsx');
-const { useDialogFocus } = await vite.ssrLoadModule('/src/components/world/useDialogFocus.ts');
-const { useLocalFolders } = await vite.ssrLoadModule('/src/localFolder/index.ts');
+const { load, document, app, useOfficeStore } = await createDomHarness({ withStore: true });
+const { Dialog } = await load('/src/components/Dialog.tsx');
+const { LocalFolderDialog } = await load('/src/components/LocalFolderDialog.tsx');
+const { useDialogFocus } = await load('/src/components/world/useDialogFocus.ts');
+const { useLocalFolders } = await load('/src/localFolder/index.ts');
 
 const h = React.createElement;
-const container = document.createElement('div');
-document.body.appendChild(container);
-const app = createRoot(container as unknown as Element);
-after(async () => { app.unmount(); await settle(); await vite.close(); });
 const focused = () => document.activeElement.getAttribute('id') ?? document.activeElement.localName;
 const find = (selector: string): PageElement => {
   const el = document.querySelector(selector);

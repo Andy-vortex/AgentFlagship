@@ -1,11 +1,10 @@
 // Patterned tops and bottoms, and the hoodies (block U12b): the registry, the coordinates patterns are laid
 // along, the shader patch, and the shell of a hoodie on the real models.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import {
   APPEARANCE_REGISTRY, BOTTOM_PATTERNS, HOODIES, TOP_COLORS, TOP_PATTERNS, clothOf, defaultAppearance, paletteColor, type Cloth, type ClothPattern,
 } from '../../src/office3d/logic/appearance.ts';
@@ -18,10 +17,7 @@ import { REGION, clothCoordinates, createOutfitMaterial, dressBody, findBodyMesh
 
 const scenes = new Map<CharacterModel, THREE.Object3D>();
 for (const model of CHARACTER_MODELS) {
-  const file = readFileSync(new URL('../../public' + model, import.meta.url));
-  // Node has no image decoder: the colour texture loads as an empty one.
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  scenes.set(model, (await loader.parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, '')).scene);
+  scenes.set(model, (await loadPublicGlb(model)).scene);
 }
 const personOf = (model: CharacterModel) => {
   const root = cloneSkinned(scenes.get(model)!);

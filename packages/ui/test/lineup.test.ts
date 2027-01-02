@@ -1,23 +1,16 @@
 // AP1-R: what is on the screen is what a yes brings back. Settings, members and choices change in any order here, the
 // answers of the kernel come late or not at all; no yes may carry the digest of lists that are not on the screen.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import type { LineupEntry, PlanCardShown, RecoveryPreview } from '@agent-office/shared';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.assign(globalThis, { localStorage: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} } });
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { createFolderLookup } = await vite.ssrLoadModule('/src/utils/localFolderProject.ts');
-const { newsOf } = await vite.ssrLoadModule('/src/components/CardUpdated.tsx');
-const { sameLineup, entryText } = await vite.ssrLoadModule('/src/components/Lineup.tsx');
-const { shownFor } = await vite.ssrLoadModule('/src/store/recoverySlice.ts');
+stubLocalStorage();
+const { vite, load } = await createUiVite();
+const { createFolderLookup } = await load('/src/utils/localFolderProject.ts');
+const { newsOf } = await load('/src/components/CardUpdated.tsx');
+const { sameLineup, entryText } = await load('/src/components/Lineup.tsx');
+const { shownFor } = await load('/src/store/recoverySlice.ts');
 
 /** Always the same for the same seed. */
 function dice(seed: number) {

@@ -7,52 +7,16 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, afterEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import { PageElement, PageEvent, User, openMiniPage, scrolledTo, settle } from './fixtures/miniPage.ts';
+import { createUiVite, installPressGuard, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-const load = (path: string) => vite.ssrLoadModule(path);
-const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
+stubLocalStorage();
+const { vite, root, load } = await createUiVite({ autoClose: false });
+const { PROTOCOL_VERSION } = await load('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
-let pressClock = 1000;
-const rafs: (() => void)[] = [];
-performance.now = () => pressClock;
-Object.assign(globalThis, { requestAnimationFrame: (run: () => void) => rafs.push(run), cancelAnimationFrame() {} });
-PageElement.prototype.getBoundingClientRect = function (this: PageElement) {
-  const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
-  const idx = agreed.indexOf(this);
-  const top = idx >= 0 ? idx * 30 : 0;
-  return { x: 0, y: top, top, left: 0, right: 100, bottom: top + 24, width: 100, height: 24 };
-};
-Object.assign(document, {
-  elementFromPoint: (x: number, y: number) => {
-    const agreed = document.documentElement.querySelectorAll('button[data-agrees-to]');
-    for (const el of agreed) {
-      if (el.hasAttribute('disabled')) continue;
-      const b = el.getBoundingClientRect();
-      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return el;
-    }
-    return document.body;
-  },
-  hasFocus: () => true,
-  visibilityState: 'visible',
-});
-async function advanceGuard(ms = 600) {
-  pressClock += 16; for (const run of rafs.splice(0)) run();
-  pressClock += 16; for (const run of rafs.splice(0)) run();
-  pressClock += ms; for (const run of rafs.splice(0)) run();
-  await settle();
-}
+const { advanceGuard } = installPressGuard(document);
 Object.assign(window, { setInterval, clearInterval, setTimeout, clearTimeout });
 Object.assign(document.documentElement, { dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } });
 class Observer { observe() {} unobserve() {} disconnect() {} }

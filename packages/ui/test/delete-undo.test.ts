@@ -1,11 +1,8 @@
 // State-layer tests for 「删除对话 · 撤销」 (store/deleteUndo.ts) and for how failed actions reach the error bar.
 // The real store and API client are compiled by Vite in this process; every request is answered here, no port is opened.
 import assert from 'node:assert/strict';
-import { after, afterEach, beforeEach, mock, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
-
-const root = fileURLToPath(new URL('../', import.meta.url));
+import { afterEach, beforeEach, mock, test } from 'node:test';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
 // A page's localStorage, so a 「closed window」 can be simulated.
 class MemoryStorage {
@@ -18,19 +15,13 @@ class MemoryStorage {
   get length() { return this.data.size; }
 }
 const storage = new MemoryStorage();
-Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
+stubLocalStorage(storage);
 
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { useOfficeStore: store } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
-const { setKernelSession } = await vite.ssrLoadModule('/src/api/session.ts');
-const undo = await vite.ssrLoadModule('/src/store/deleteUndo.ts');
+const { load } = await createUiVite();
+const { useOfficeStore: store } = await load('/src/store/useOfficeStore.ts');
+const { PROTOCOL_VERSION } = await load('@agent-office/shared');
+const { setKernelSession } = await load('/src/api/session.ts');
+const undo = await load('/src/store/deleteUndo.ts');
 const { UNDO_DELETE_MS, DELETE_REQUEST_TIMEOUT_MS, RECHECK_DELETE_MS, UNDO_RESUME_MIN_MS, PENDING_DELETES_KEY } = undo;
 setKernelSession('x'.repeat(43));
 

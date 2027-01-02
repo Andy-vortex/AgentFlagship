@@ -1,23 +1,16 @@
 // UP1: the app never looks for updates. 「关于与更新」 shows the version and says where a new one comes
 // from; nothing in the desktop shell, the UI or the shared package asks a release page.
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const { root, load } = await createUiVite();
 const packages = path.join(root, '..');
-const { createServer } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { UpdateTab } = await vite.ssrLoadModule('/src/components/UpdateTab.tsx');
+const { UpdateTab } = await load('/src/components/UpdateTab.tsx');
 
 test('关于与更新: the version and the plain note, with no button, no link and no address', () => {
   const html = renderToStaticMarkup(React.createElement(UpdateTab));

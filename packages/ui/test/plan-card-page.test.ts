@@ -1,25 +1,16 @@
 // PA1: the real plan card mounted by React on the small page of fixtures/miniPage.ts, where effects run and keys are
 // pressed: which cards ask what their folder is, and that a held key does not approve (components/heldKeys.ts).
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
 import type { ChatMessage, LineupEntry, PlanCardShown, PlanPayload } from '@agent-office/shared';
 import { PageEvent, User, installGuardClock, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
+stubLocalStorage();
+const { vite, load } = await createUiVite();
 // Before there is a page: loading it puts the theme on one, which the small page has no place for.
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { document } = openMiniPage();
 const guard = installGuardClock(document);
 /** The page's changes of `disabled`, told as a browser tells them: right after the code that made them, before the next event. */
@@ -40,14 +31,14 @@ class DisabledObserver {
 Object.assign(globalThis, { MutationObserver: DisabledObserver });
 Object.defineProperty(Element.prototype, 'parentElement', { configurable: true, get(this: Element) { return this.parentNode instanceof Element ? this.parentNode : null; } });
 const { createRoot } = await import('react-dom/client');
-await vite.ssrLoadModule('/src/components/pressOrigin.ts');
-await vite.ssrLoadModule('/src/components/heldKeys.ts');
-(await vite.ssrLoadModule('/src/components/disabledFocus.ts')).followDisabledButtons();
-const { PlanApprovalCard } = await vite.ssrLoadModule('/src/components/PlanCards.tsx');
-const { ApproveButton } = await vite.ssrLoadModule('/src/components/PlanApproval.tsx');
-const { cardKey, folderLookup } = await vite.ssrLoadModule('/src/store/folderLookup.ts');
-const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
-const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
+await load('/src/components/pressOrigin.ts');
+await load('/src/components/heldKeys.ts');
+(await load('/src/components/disabledFocus.ts')).followDisabledButtons();
+const { PlanApprovalCard } = await load('/src/components/PlanCards.tsx');
+const { ApproveButton } = await load('/src/components/PlanApproval.tsx');
+const { cardKey, folderLookup } = await load('/src/store/folderLookup.ts');
+const { apiClient } = await load('/src/api/client.ts');
+const { kernelHttpError } = await load('/src/api/errors.ts');
 
 /** What the kernel answers for the card of a Git project, with `digest` to bring back. */
 const git = (digest = 'd', workerConcurrency = 3) =>

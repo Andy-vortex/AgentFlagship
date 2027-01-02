@@ -1,23 +1,15 @@
 // L12: what the user is told when Git is missing or too old. The guide only explains: official pages,
 // commands to copy, and a button that hands back to the caller. Rendered from the real component.
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { GIT_GUIDE_HOSTS, GIT_MIN_VERSION, gitGuideSystem, gitInstallGuide, type GitGuideSystem } from '../src/components/gitGuideText.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { GitInstallGuide } = await vite.ssrLoadModule('/src/components/GitInstallGuide.tsx');
+const { load } = await createUiVite();
+const { GitInstallGuide } = await load('/src/components/GitInstallGuide.tsx');
 
 const SYSTEMS: GitGuideSystem[] = ['windows', 'macos', 'linux'];
 const CASES = SYSTEMS.flatMap(system => [null, '2.25.1'].map(found => ({ system, found })));

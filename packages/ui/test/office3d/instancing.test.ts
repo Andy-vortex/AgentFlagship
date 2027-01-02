@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { FURNITURE_MODELS, OPTIONAL_PIECES, activePieces } from '../../src/office3d/logic/furniture.ts';
 import { PLAN, deskProps, layoutOffice, planRoom, type LayoutMember } from '../../src/office3d/logic/layout.ts';
 import {
@@ -18,8 +17,7 @@ const position = (m: THREE.Matrix4) => new THREE.Vector3().setFromMatrixPosition
 const close = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
 
 async function loadModel(path: string): Promise<{ scene: THREE.Group; offset: THREE.Vector3 }> {
-  const buf = readFileSync(new URL('../../public' + path, import.meta.url));
-  const gltf = await new GLTFLoader().parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
+  const gltf = await loadPublicGlb(path);
   // As the model cache does: every primitive casts and receives; batches decide what casts.
   gltf.scene.traverse(o => { if ((o as THREE.Mesh).isMesh) o.castShadow = o.receiveShadow = true; });
   const box = new THREE.Box3().setFromObject(gltf.scene);

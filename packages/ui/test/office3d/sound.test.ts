@@ -350,74 +350,43 @@ test('T3: when off, playing cues and typing for 1 minute creates 0 AudioContexts
   assert.equal(h.createCalls, 0);
 });
 
-test('T4: when on but viewVisible, pageVisible, or focused is false, play returns false and creates no context or nodes', () => {
-  const cases: Array<Partial<{ viewVisible: boolean; pageVisible: boolean; focused: boolean }>> = [
-    { viewVisible: false, pageVisible: true, focused: true },
-    { viewVisible: true, pageVisible: false, focused: true },
-    { viewVisible: true, pageVisible: true, focused: false },
-  ];
-  for (const cond of cases) {
+const BLOCKED_CONDITIONS: ReadonlyArray<[string, Partial<{ viewVisible: boolean; pageVisible: boolean; focused: boolean }>]> = [
+  ['viewVisible=false', { viewVisible: false, pageVisible: true, focused: true }],
+  ['pageVisible=false', { viewVisible: true, pageVisible: false, focused: true }],
+  ['focused=false', { viewVisible: true, pageVisible: true, focused: false }],
+];
+for (const [label, cond] of BLOCKED_CONDITIONS) {
+  test(`T4 (${label}): when on but blocked, play returns false and creates no context or nodes`, () => {
     const h = makeHarness();
     h.engine.setSettings({ on: true, volume: 50 });
     h.engine.setConditions(cond);
     assert.equal(h.engine.play('salary'), false);
     assert.equal(h.createCalls, 0);
     assert.equal(h.contexts.length, 0);
-  }
-});
+  });
+}
 
 test('T5: salary, purchase, and milestone reuse one AudioContext and schedule exact oscillator specs', () => {
   const h = makeHarness();
   h.engine.setSettings({ on: true, volume: 50 });
   h.engine.setConditions({ viewVisible: true, pageVisible: true, focused: true });
 
-  assert.equal(h.engine.play('salary'), true);
-  assert.equal(h.createCalls, 1);
-  const ctx = h.contexts[0];
-  assert.equal(ctx.oscillators.length, 3);
-  assert.equal(ctx.sources.length, 0);
-  assert.deepEqual(
-    ctx.oscillators.map((o) => [o.type, o.frequency.calls[0]?.value, o.startedAt]),
-    [
-      ['sine', 1046.5, 0],
-      ['sine', 1567.98, 0.07],
-      ['triangle', 3135.96, 0.07],
-    ],
-  );
-
-  const beforePurchase = ctx.oscillators.length;
-  assert.equal(h.engine.play('purchase'), true);
-  assert.equal(h.createCalls, 1);
-  const purchaseOscs = ctx.oscillators.slice(beforePurchase);
-  assert.equal(purchaseOscs.length, 2);
-  assert.deepEqual(
-    purchaseOscs.map((o) => [o.type, o.frequency.calls[0]?.value, o.startedAt]),
-    [
-      ['sine', 260, 0],
-      ['sine', 1318.51, 0.06],
-    ],
-  );
-  assert.deepEqual(purchaseOscs[0].frequency.calls[1], {
-    op: 'exponentialRampToValueAtTime',
-    value: 720,
-    time: 0.07,
-  });
-
-  const beforeMilestone = ctx.oscillators.length;
-  assert.equal(h.engine.play('milestone'), true);
-  assert.equal(h.createCalls, 1);
-  const milestoneOscs = ctx.oscillators.slice(beforeMilestone);
-  assert.equal(milestoneOscs.length, 4);
-  assert.deepEqual(
-    milestoneOscs.map((o) => [o.type, o.frequency.calls[0]?.value, o.startedAt]),
-    [
-      ['triangle', 523.25, 0],
-      ['triangle', 659.25, 0.12],
-      ['triangle', 783.99, 0.24],
-      ['triangle', 1046.5, 0.36],
-    ],
-  );
-  assert.equal(ctx.sources.length, 0);
+  const specs: ReadonlyArray<{ cue: CueName; oscs: Array<[string, number, number]>; ramp?: { op: string; value: number; time: number } }> = [
+    { cue: 'salary', oscs: [['sine', 1046.5, 0], ['sine', 1567.98, 0.07], ['triangle', 3135.96, 0.07]] },
+    { cue: 'purchase', oscs: [['sine', 260, 0], ['sine', 1318.51, 0.06]], ramp: { op: 'exponentialRampToValueAtTime', value: 720, time: 0.07 } },
+    { cue: 'milestone', oscs: [['triangle', 523.25, 0], ['triangle', 659.25, 0.12], ['triangle', 783.99, 0.24], ['triangle', 1046.5, 0.36]] },
+  ];
+  for (const s of specs) {
+    const before = h.contexts[0]?.oscillators.length ?? 0;
+    assert.equal(h.engine.play(s.cue), true);
+    assert.equal(h.createCalls, 1);
+    const ctx = h.contexts[0];
+    const added = ctx.oscillators.slice(before);
+    assert.equal(added.length, s.oscs.length);
+    assert.deepEqual(added.map((o) => [o.type, o.frequency.calls[0]?.value, o.startedAt]), s.oscs);
+    if (s.ramp) assert.deepEqual(added[0].frequency.calls[1], s.ramp);
+    assert.equal(ctx.sources.length, 0);
+  }
 });
 
 test('T6: per-cue minimum gap blocks repeats under minGapMs without blocking other cues', () => {
@@ -515,30 +484,22 @@ test('T11: typing cadence follows active worker count and stops under reducedMot
   h0.advance(10_000);
   assert.equal(h0.createCalls, 0);
 
-  const h1 = makeHarness({ seed: 42 });
-  h1.engine.setSettings({ on: true, volume: 50 });
-  h1.engine.setConditions({ viewVisible: true, pageVisible: true, focused: true, typing: 1 });
-  h1.advance(60_000);
-  const times1 = h1.contexts[0].sources.map((s) => Math.round((s.startedAt ?? 0) * 1000));
-  assert.ok(times1.length > 20, `expected > 20 clicks for n=1, got ${times1.length}`);
-  for (let i = 1; i < times1.length; i += 1) {
-    const gap = times1[i] - times1[i - 1];
-    const inClickRange = gap >= 160 && gap <= 560;
-    const inPauseRange = gap >= 800 && gap <= 2400;
-    assert.ok(inClickRange || inPauseRange, `unexpected n=1 gap ${gap} ms`);
-  }
-
-  const h4 = makeHarness({ seed: 99 });
-  h4.engine.setSettings({ on: true, volume: 50 });
-  h4.engine.setConditions({ viewVisible: true, pageVisible: true, focused: true, typing: 4 });
-  h4.advance(60_000);
-  const times4 = h4.contexts[0].sources.map((s) => Math.round((s.startedAt ?? 0) * 1000));
-  assert.ok(times4.length > 40, `expected > 40 clicks for n=4, got ${times4.length}`);
-  for (let i = 1; i < times4.length; i += 1) {
-    const gap = times4[i] - times4[i - 1];
-    const inClickRange = gap >= 80 && gap <= 300;
-    const inPauseRange = gap >= 800 && gap <= 2400;
-    assert.ok(inClickRange || inPauseRange, `unexpected n=4 gap ${gap} ms`);
+  for (const { seed, typing, minClicks, minGap, maxGap } of [
+    { seed: 42, typing: 1, minClicks: 20, minGap: 160, maxGap: 560 },
+    { seed: 99, typing: 4, minClicks: 40, minGap: 80, maxGap: 300 },
+  ]) {
+    const h = makeHarness({ seed });
+    h.engine.setSettings({ on: true, volume: 50 });
+    h.engine.setConditions({ viewVisible: true, pageVisible: true, focused: true, typing });
+    h.advance(60_000);
+    const times = h.contexts[0].sources.map((s) => Math.round((s.startedAt ?? 0) * 1000));
+    assert.ok(times.length > minClicks, `expected > ${minClicks} clicks for n=${typing}, got ${times.length}`);
+    for (let i = 1; i < times.length; i += 1) {
+      const gap = times[i] - times[i - 1];
+      const inClickRange = gap >= minGap && gap <= maxGap;
+      const inPauseRange = gap >= 800 && gap <= 2400;
+      assert.ok(inClickRange || inPauseRange, `unexpected n=${typing} gap ${gap} ms`);
+    }
   }
 
   const hr = makeHarness();

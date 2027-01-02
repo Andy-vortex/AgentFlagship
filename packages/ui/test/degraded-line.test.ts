@@ -1,17 +1,10 @@
 // What the kernel says in a terminal about a member started without full containment is no part of a report.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { sanitizeSupervisorReport } = await vite.ssrLoadModule('/src/components/ChatFormatting.tsx');
+const { load } = await createUiVite();
+const { sanitizeSupervisorReport } = await load('/src/components/ChatFormatting.tsx');
 
 test('the lines about a degraded start are not shown as the text of a report', () => {
   const log =

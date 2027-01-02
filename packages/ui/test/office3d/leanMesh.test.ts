@@ -1,9 +1,8 @@
 // scene/leanMesh.ts: furniture without the triangles nobody can see looks the same.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { FURNITURE_MODELS, MADE_MODELS, isMadeModel } from '../../src/office3d/logic/furniture.ts';
 import { bakeModel } from '../../src/office3d/scene/instancing.ts';
 import { leanGeometry } from '../../src/office3d/scene/leanMesh.ts';
@@ -13,8 +12,7 @@ const GLB = Object.values(FURNITURE_MODELS).filter(m => m.endsWith('.glb'));
 
 async function baked(model: string): Promise<THREE.BufferGeometry> {
   if (isMadeModel(model)) return bakeModel(madeScene(model), new THREE.Vector3());
-  const file = readFileSync(new URL('../../public' + model, import.meta.url));
-  const { scene } = await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '');
+  const { scene } = await loadPublicGlb(model);
   return bakeModel(scene, new THREE.Vector3());
 }
 

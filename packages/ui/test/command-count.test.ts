@@ -1,19 +1,12 @@
 // How many commands of a set have not been in sight (components/CommandCount.tsx), mounted by React on the small page of
 // fixtures/miniPage.ts with a layout: 200 commands of 20 px each, in a place 100 px high that scrolls. Frames are drawn by hand.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
 import { PageElement, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
+const { load } = await createUiVite();
 const { window, document } = openMiniPage();
 let frames: (() => void)[] = [];
 let scrolled = 0, height = 20, covered = false, focused = true;
@@ -35,8 +28,8 @@ Object.assign(globalThis, {
 const { createRoot } = await import('react-dom/client');
 let clock = 1000;
 performance.now = () => clock;
-const { SEEN } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
-const { CommandCount, oneCommand, withStretch } = await vite.ssrLoadModule('/src/components/CommandCount.tsx');
+const { SEEN } = await load('/src/components/pressOrigin.ts');
+const { CommandCount, oneCommand, withStretch } = await load('/src/components/CommandCount.tsx');
 
 const container = document.createElement('div');
 document.body.appendChild(container);

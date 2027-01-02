@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type React from 'react';
 import type { RecoveryPreview } from '@agent-office/shared';
@@ -237,23 +237,13 @@ test('接线守卫：RecoveryPanel.tsx 的合入/写回确认按钮具备冷却�
 });
 
 test('RecoveryConfirmation 渲染：无职位提示时 DOM 与基底 b3ac3d04 逐项相同；有职位提示时启用防误按与固定占位槽', async () => {
-  const root = fileURLToPath(new URL('../', import.meta.url));
+  const { createUiVite } = await import('./fixtures/domHarness.ts');
+  const { root, load } = await createUiVite();
   const uiReq = createRequire(`${root}package.json`);
   const { createElement } = uiReq('react') as typeof import('react');
   const { renderToStaticMarkup } = uiReq('react-dom/server') as typeof import('react-dom/server');
-  const { createServer } = (await import(
-    new URL('../node_modules/vite/dist/node/index.js', import.meta.url).href
-  )) as typeof import('vite');
-  const vite = await createServer({
-    root,
-    configFile: false,
-    esbuild: { jsx: 'automatic' },
-    server: { middlewareMode: true, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true, include: [] },
-  });
-  after(() => vite.close());
 
-  const { RecoveryConfirmation } = (await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx')) as {
+  const { RecoveryConfirmation } = (await load('/src/components/RecoveryPanel.tsx')) as {
     RecoveryConfirmation: (props: {
       preview: RecoveryPreview;
       action: 'publish';

@@ -4,19 +4,15 @@
 // that. The kernel goes by crates/kernel/src/orchestrator/say.rs: a number is for one run, and forgotten with it.
 // SEED and ROUNDS choose another lot.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} } });
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({ root, configFile: false, logLevel: 'error', server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] } });
-after(() => vite.close());
-const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
-const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const D = await vite.ssrLoadModule('/src/components/injectionDrafts.ts');
-const { forgetRuns } = await vite.ssrLoadModule('/src/store/memberRuns.ts');
+import { test } from 'node:test';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
+stubLocalStorage();
+const { load } = await createUiVite();
+const { apiClient } = await load('/src/api/client.ts');
+const { kernelHttpError } = await load('/src/api/errors.ts');
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
+const D = await load('/src/components/injectionDrafts.ts');
+const { forgetRuns } = await load('/src/store/memberRuns.ts');
 D.injectionClock.after = () => null; D.injectionClock.cancel = () => {};
 const ROUNDS = Number(process.env.ROUNDS ?? 40000); let seed = Number(process.env.SEED ?? 7) >>> 0;
 const rnd = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };

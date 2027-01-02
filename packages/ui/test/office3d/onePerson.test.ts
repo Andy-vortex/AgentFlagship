@@ -2,12 +2,11 @@
 // has it in every pose, in the part's own colours; and three.js draws it once, with one program for everybody.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import * as assets from '../../../../scripts/assets-notices.mjs';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { APPEARANCE_REGISTRY } from '../../src/office3d/logic/appearance.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { chestOf } from '../../src/office3d/scene/chestBadge.ts';
@@ -21,9 +20,7 @@ import { notingContext } from './notingContext.ts';
 
 const files = new Map<string, GLTF>();
 for (const model of CHARACTER_MODELS) {
-  const file = readFileSync(path.join(assets.MODELS_DIR, model.replace(/^\/models\//, '')));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  const gltf = await loader.parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, '');
+  const gltf = await loadPublicGlb(model);
   // As the scene's own cache hands them out (scene/modelCache.ts).
   gltf.scene.traverse(o => { if ((o as THREE.Mesh).isMesh) o.castShadow = o.receiveShadow = true; });
   files.set(model, gltf);

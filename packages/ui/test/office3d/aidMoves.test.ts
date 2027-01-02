@@ -3,13 +3,12 @@
 // wheels and the cane measured in every frame. Nobody whose aid is a chair or a stick leaves the floor, and everybody
 // shows something all the same.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test, { after } from 'node:test';
 import { createElement } from 'react';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MEMBER_AIDS } from '@agent-office/shared/world';
 import type { MemberAid, WorldMemberProfile } from '@agent-office/shared';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { mountScene } from '../fixtures/mountScene.ts';
 import { MOVES, footingOf, howTo, isHandAid, isWheeled, type Footing, type Move } from '../../src/office3d/logic/aids.ts';
 import { PLAN, type Spot } from '../../src/office3d/logic/layout.ts';
@@ -24,9 +23,7 @@ const { SceneContext, SceneRuntime } = await import('../../src/office3d/scene/sc
 const { setWorldLooks, clearWorldLooks } = await import('../../src/office3d/hooks/useMemberProfile.ts');
 
 const MODEL = CHARACTER_MODELS[0];
-const file = readFileSync(new URL('../../public' + MODEL, import.meta.url));
-const gltf = await new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }))
-  .parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, '');
+const gltf = await loadPublicGlb(MODEL);
 const models = { load: (path: string) => (path === MODEL ? Promise.resolve({ gltf, offset: new THREE.Vector3(), size: new THREE.Vector3(1, 1, 1) }) : new Promise(() => {})) };
 
 /** Nobody has an aid of the first one, everybody else one of their own. */

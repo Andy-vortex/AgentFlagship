@@ -9,7 +9,8 @@ import { act, createElement } from 'react';
 import * as THREE from 'three';
 import type { MemberAid, OwnedItem, WorldCatalog, WorldMemberProfile } from '@agent-office/shared';
 import { mountScene } from '../fixtures/mountScene.ts';
-import { PageElement, PageEvent, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
+import { PageElement, PageEvent, User, settle } from '../fixtures/miniPage.ts';
+import { installOffice3dPageEnv } from '../fixtures/domHarness.ts';
 import { demoTeam } from '../../src/office3d/logic/demoTeam.ts';
 import { facilitySpots } from '../../src/office3d/logic/facilities.ts';
 import type { DeskGear, GearShape } from '../../src/office3d/logic/gear.ts';
@@ -31,20 +32,8 @@ registerHooks({
   resolve: (specifier, context, next) => (specifier.endsWith('/OfficeCanvas') ? { url: 'data:text/javascript,export default (props) => { globalThis.__given(props); return null; }', shortCircuit: true }
     : specifier.endsWith('.css') ? { url: 'data:text/javascript,', shortCircuit: true } : next(specifier, context)),
 });
-const { window, document } = openMiniPage();
 let width = 1440;
-const dashed = (name: string | symbol) => 'data-' + String(name).replace(/[A-Z]/g, c => '-' + c.toLowerCase());
-Object.defineProperties(PageElement.prototype, {
-  clientWidth: { get: () => width },
-  options: { get(this: PageElement) { return this.querySelectorAll('option'); } },
-  classList: { value: { add() {}, remove() {}, toggle() {} } },
-  dataset: { get(this: PageElement) { return new Proxy({}, { get: (_, name) => this.getAttribute(dashed(name)) ?? undefined, set: (_, name, value) => { this.setAttribute(dashed(name), value); return true; } }); } },
-});
-Object.assign(document, { hasFocus: () => true, querySelectorAll: (s: string) => document.documentElement.querySelectorAll(s) });
-Object.assign(PageElement.prototype, { scrollIntoView() {}, scrollBy() {}, getContext: (kind: string) => (kind === '2d' ? null : { getExtension: () => null }) });
-const observers = { ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } };
-Object.assign(window, observers, { location: { origin: 'http://localhost', search: '' }, navigator, setTimeout, clearTimeout, setInterval, clearInterval, __AO_OFFICE3D_TEAM__: 8 });
-Object.assign(globalThis, observers);
+const { window, document } = installOffice3dPageEnv({ getWidth: () => width });
 const { createRoot } = await import('react-dom/client');
 const { Office3DView } = await import('../../src/office3d/Office3DView.tsx');
 const { SHOP_WIDE } = await import('../../src/components/world/shopFilter.ts');

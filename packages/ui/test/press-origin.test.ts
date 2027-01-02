@@ -3,19 +3,13 @@
 // sets one below the other, 100 px each. Time is `clock`; nothing waits for it. In a browser: scripts/verify-consent-browser.py.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { after, afterEach, beforeEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, test } from 'node:test';
 import React from 'react';
 import type { ExternalSourceInfo, WorkspaceCommandRequest } from '@agent-office/shared';
 import { PageElement, PageEvent, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
+const { vite, root } = await createUiVite();
 const { window, document } = openMiniPage();
 const proto = PageElement.prototype;
 

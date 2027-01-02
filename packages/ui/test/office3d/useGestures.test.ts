@@ -2,39 +2,32 @@
 // changes of the team (members derived from threads, as from the kernel) and what it asks the people of the scene to do
 // is written down. The clock and the timers are the test's own. The hook's source is compiled by Vite in this process.
 import assert from 'node:assert/strict';
-import { after, afterEach, beforeEach, mock, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
+import { afterEach, beforeEach, mock, test } from 'node:test';
 import React from 'react';
 import type { AgentInfo, LedgerEntry, ThreadNode } from '@agent-office/shared';
 import type { Gestures } from '../../src/office3d/hooks/useGestures.ts';
 import type { OfficeMember } from '../../src/office3d/logic/members.ts';
 import type { Spot } from '../../src/office3d/logic/layout.ts';
 import type { Cue } from '../../src/office3d/scene/gestures.ts';
+import { createUiVite } from '../fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
 // Enough of a window for React and the hook: events, timers (the mocked ones) and nothing to draw on.
 const events = new EventTarget();
 Object.assign(globalThis, {
   window: globalThis, IS_REACT_ACT_ENVIRONMENT: true, HTMLIFrameElement: class {},
   addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
 });
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
+const { load } = await createUiVite();
 const { createRoot } = await import('react-dom/client');
-const { useGestures } = await vite.ssrLoadModule('/src/office3d/hooks/useGestures.ts') as typeof import('../../src/office3d/hooks/useGestures.ts');
-const { onGesture } = await vite.ssrLoadModule('/src/office3d/scene/gestures.ts') as typeof import('../../src/office3d/scene/gestures.ts');
-const { deriveMembers } = await vite.ssrLoadModule('/src/office3d/logic/members.ts') as typeof import('../../src/office3d/logic/members.ts');
-const { deskSeat } = await vite.ssrLoadModule('/src/office3d/logic/layout.ts') as typeof import('../../src/office3d/logic/layout.ts');
-const cueLogic = await vite.ssrLoadModule('/src/office3d/logic/gestureCues.ts') as typeof import('../../src/office3d/logic/gestureCues.ts');
-const waitLogic = await vite.ssrLoadModule('/src/office3d/logic/waitingCues.ts') as typeof import('../../src/office3d/logic/waitingCues.ts');
-const { deskSignals } = await vite.ssrLoadModule('/src/utils/deskSignals.ts') as typeof import('../../src/utils/deskSignals.ts');
-const { useWorldStore } = await vite.ssrLoadModule('/src/world/store.ts') as typeof import('../../src/world/store.ts');
-const { routeWorldEvent } = await vite.ssrLoadModule('/src/world/events.ts') as { routeWorldEvent: (e: unknown) => boolean };
+const { useGestures } = await load<typeof import('../../src/office3d/hooks/useGestures.ts')>('/src/office3d/hooks/useGestures.ts');
+const { onGesture } = await load<typeof import('../../src/office3d/scene/gestures.ts')>('/src/office3d/scene/gestures.ts');
+const { deriveMembers } = await load<typeof import('../../src/office3d/logic/members.ts')>('/src/office3d/logic/members.ts');
+const { deskSeat } = await load<typeof import('../../src/office3d/logic/layout.ts')>('/src/office3d/logic/layout.ts');
+const cueLogic = await load<typeof import('../../src/office3d/logic/gestureCues.ts')>('/src/office3d/logic/gestureCues.ts');
+const waitLogic = await load<typeof import('../../src/office3d/logic/waitingCues.ts')>('/src/office3d/logic/waitingCues.ts');
+const { deskSignals } = await load<typeof import('../../src/utils/deskSignals.ts')>('/src/utils/deskSignals.ts');
+const { useWorldStore } = await load<typeof import('../../src/world/store.ts')>('/src/world/store.ts');
+const { routeWorldEvent } = await load<{ routeWorldEvent: (e: unknown) => boolean }>('/src/world/events.ts');
 
 const IDS = ['claude', 'codex', 'gemini', 'kimi', 'qwen', 'cursor', 'goose'];
 const agents = IDS.map(id => ({ id, name: id, displayName: id, installed: true, status: 'IDLE' }) as unknown as AgentInfo);

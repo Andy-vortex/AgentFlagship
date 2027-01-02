@@ -718,55 +718,44 @@ test('U-P4d: 7 members stay at least short and 3 members stay all full in half-c
 
 // ---- U-P5a: urgent never minimal, overflow order, no face overlap, 7-member room tightening, 1024-max consistency ----
 
-test('U-P5a: urgent members (waiting/error) stay at least short in tight 20-member split and shop-confirm views', () => {
-  // 1024-split: 560x330 with two-row toolbar, bottom inbox, and 20 densely packed members (3 waiting/error).
-  const split = { viewWidth: 560, viewHeight: 330 };
-  const splitObs: Rect[] = [
-    { left: 0, top: 0, right: 560, bottom: 88 },
-    { left: 12, top: 292, right: 548, bottom: 322 },
-  ];
-  const splitRoom: Rect = { left: 60, top: 110, right: 500, bottom: 285 };
-  const splitTags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
-    const col = i % 5;
-    const row = Math.floor(i / 5);
-    const x = 115 + col * 80 + (row % 2) * 14;
-    const y = 148 + row * 34;
-    const priority = i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
-    return memberTag('sp' + String(i).padStart(2, '0'), x, y, priority);
-  });
-  const splitOut = layoutTags(splitTags, { ...split, obstacles: splitObs, roomRect: splitRoom });
-  assert.equal(anyPlacedOverlap(splitOut, 2), false, 'no overlap in 1024-split');
-  for (const p of splitOut) {
-    const box = placedBox(p);
-    for (const o of splitObs) assert.ok(!hits(box, o), `${p.id} stays out of obstacles in split`);
-  }
-  for (let i = 0; i < 3; i++) {
-    const p = splitOut.find(x => x.id === 'sp' + String(i).padStart(2, '0'))!;
-    assert.ok(p.size === 'full' || p.size === 'short', `urgent ${p.id} must stay at least short in split, got ${p.size}`);
-  }
+const TIGHT_URGENT_VIEWS = [
+  {
+    name: '1024-split (560x330)',
+    view: { viewWidth: 560, viewHeight: 330 },
+    obstacles: [{ left: 0, top: 0, right: 560, bottom: 88 }, { left: 12, top: 292, right: 548, bottom: 322 }],
+    roomRect: { left: 60, top: 110, right: 500, bottom: 285 },
+    prefix: 'sp', x0: 115, dx: 80, oddDx: 14, y0: 148, dy: 34, checkObs: true,
+  },
+  {
+    name: 'shop-confirm narrow room (440x680)',
+    view: { viewWidth: 440, viewHeight: 680 },
+    obstacles: [{ left: 0, top: 0, right: 440, bottom: 92 }, { left: 12, top: 634, right: 428, bottom: 670 }],
+    roomRect: { left: 40, top: 210, right: 410, bottom: 510 },
+    prefix: 'sh', x0: 90, dx: 68, oddDx: 12, y0: 250, dy: 56, checkObs: false,
+  },
+] as const;
 
-  // Shop-confirm narrow visible room (1440 dock with right 360px shop panel).
-  const shop = { viewWidth: 440, viewHeight: 680 };
-  const shopObs: Rect[] = [
-    { left: 0, top: 0, right: 440, bottom: 92 },
-    { left: 12, top: 634, right: 428, bottom: 670 },
-  ];
-  const shopRoom: Rect = { left: 40, top: 210, right: 410, bottom: 510 };
-  const shopTags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
-    const col = i % 5;
-    const row = Math.floor(i / 5);
-    const x = 90 + col * 68 + (row % 2) * 12;
-    const y = 250 + row * 56;
-    const priority = i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal;
-    return memberTag('sh' + String(i).padStart(2, '0'), x, y, priority);
+for (const v of TIGHT_URGENT_VIEWS) {
+  test(`U-P5a: urgent members (waiting/error) stay at least short in tight 20-member ${v.name}`, () => {
+    const tags: TagInput[] = Array.from({ length: 20 }, (_, i) => {
+      const col = i % 5;
+      const row = Math.floor(i / 5);
+      return memberTag(v.prefix + String(i).padStart(2, '0'), v.x0 + col * v.dx + (row % 2) * v.oddDx, v.y0 + row * v.dy, i < 3 ? TAG_PRIORITY.waiting : TAG_PRIORITY.normal);
+    });
+    const out = layoutTags(tags, { ...v.view, obstacles: v.obstacles, roomRect: v.roomRect });
+    assert.equal(anyPlacedOverlap(out, 2), false, `no overlap in ${v.name}`);
+    if (v.checkObs) {
+      for (const p of out) {
+        const box = placedBox(p);
+        for (const o of v.obstacles) assert.ok(!hits(box, o), `${p.id} stays out of obstacles in ${v.name}`);
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      const p = out.find(x => x.id === v.prefix + String(i).padStart(2, '0'))!;
+      assert.ok(p.size === 'full' || p.size === 'short', `urgent ${p.id} must stay at least short in ${v.name}, got ${p.size}`);
+    }
   });
-  const shopOut = layoutTags(shopTags, { ...shop, obstacles: shopObs, roomRect: shopRoom });
-  assert.equal(anyPlacedOverlap(shopOut, 2), false, 'no overlap in shop-confirm');
-  for (let i = 0; i < 3; i++) {
-    const p = shopOut.find(x => x.id === 'sh' + String(i).padStart(2, '0'))!;
-    assert.ok(p.size === 'full' || p.size === 'short', `urgent ${p.id} must stay at least short in shop-confirm, got ${p.size}`);
-  }
-});
+}
 
 test('U-P5a: overflow rule when too many urgent members cannot all fit as short preserves priority order', () => {
   // Compact usable band (340x132 between toolbar and inbox): not all 10 urgent short tags (110x28) can fit,

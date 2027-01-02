@@ -1,22 +1,14 @@
 // components/world/ItemThumb.tsx: the picture of an item, what stands in for it, and that a long list loads only what shows.
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorldCatalog, WorldCatalogItem } from '@agent-office/shared';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { ItemThumb } = await vite.ssrLoadModule('/src/components/world/ItemThumb.tsx');
+const { load } = await createUiVite();
+const { ItemThumb } = await load('/src/components/world/ItemThumb.tsx');
 
 const CATALOG = JSON.parse(readFileSync(new URL('./fixtures/world-catalog.json', import.meta.url), 'utf8')) as WorldCatalog;
 const item = (id: string) => CATALOG.items.find(i => i.id === id)!;

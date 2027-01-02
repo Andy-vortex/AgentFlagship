@@ -1,30 +1,21 @@
 // An undo of a write-back that stopped in the middle and cannot be done again (`crates/kernel/src/local/lost.rs`): the
 // receipt has the way on, which the user takes only on purpose; and what 结束 says of a result that is not confirmed.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
 import type { WriteBack } from '@agent-office/shared';
 import { User, installGuardClock, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+stubLocalStorage();
+const { load } = await createUiVite();
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { document } = openMiniPage();
 const guard = installGuardClock(document);
 const { createRoot } = await import('react-dom/client');
-const { WriteBackResult } = await vite.ssrLoadModule('/src/components/DeliveryBoard.tsx');
-const { RecoveryConfirmation } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
-const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
+const { WriteBackResult } = await load('/src/components/DeliveryBoard.tsx');
+const { RecoveryConfirmation } = await load('/src/components/RecoveryPanel.tsx');
+const { apiClient } = await load('/src/api/client.ts');
 
 async function mounted(node: React.ReactNode, run: () => Promise<void>) {
   const container = document.createElement('div');

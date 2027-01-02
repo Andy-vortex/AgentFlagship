@@ -1,23 +1,14 @@
 // The user is colour-blind: the sign of each state at a member has an outline of its own and a name, wherever it is drawn.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { TONE_MARKS } = await vite.ssrLoadModule('/src/components/MemberToneMark.tsx');
-const { MemberAvatar } = await vite.ssrLoadModule('/src/components/MemberAvatar.tsx');
+stubLocalStorage();
+const { load } = await createUiVite();
+const { TONE_MARKS } = await load('/src/components/MemberToneMark.tsx');
+const { MemberAvatar } = await load('/src/components/MemberAvatar.tsx');
 
 const agent = { id: 'codex', name: 'codex', kind: 'cli' };
 const avatar = (tone?: string) => renderToStaticMarkup(h(MemberAvatar, { agent, size: 'lg', tone }));

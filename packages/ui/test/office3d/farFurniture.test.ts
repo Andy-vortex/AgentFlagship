@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { FURNITURE_BY_ASSET_KEY } from '../../src/office3d/logic/catalogArt.ts';
 import { FURNITURE_MODELS, isMadeModel, SEASON_MODELS } from '../../src/office3d/logic/furniture.ts';
 import { farIndex, FULL_WITHIN } from '../../src/office3d/scene/farFurniture.ts';
@@ -15,8 +15,7 @@ import { leanRanges, type PlantRange } from '../../src/office3d/scene/sway.ts';
 
 async function lean(model: string): Promise<THREE.BufferGeometry> {
   if (isMadeModel(model)) return leanGeometry(bakeModel(madeScene(model), new THREE.Vector3()), model);
-  const file = readFileSync(new URL('../../public' + model, import.meta.url));
-  const { scene } = await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '');
+  const { scene } = await loadPublicGlb(model);
   return leanGeometry(bakeModel(scene, new THREE.Vector3()), model);
 }
 

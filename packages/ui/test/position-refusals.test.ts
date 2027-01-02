@@ -1,36 +1,22 @@
 // Whom a position keeps from a task is said where the user chooses: in dispatch advice, in the team templates and in the
 // recovery list, as text beside a sign, so neither colour nor a tooltip is needed; and no yes there is one key away.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
 import type { PlanPayload, RecoveryPreview } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { PageEvent, User, settle, type PageElement } from './fixtures/miniPage.ts';
+import { createDomHarness } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const { document } = openMiniPage();
-Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
-Object.defineProperty(Element.prototype, 'parentElement', { configurable: true, get(this: Element) { return this.parentNode instanceof Element ? this.parentNode : null; } });
+const { load, document, useOfficeStore } = await createDomHarness({ withStore: true, mountRoot: false });
 const { createRoot } = await import('react-dom/client');
-await vite.ssrLoadModule('/src/components/heldKeys.ts');
-const { DispatchAdvice } = await vite.ssrLoadModule('/src/components/DispatchAdvice.tsx');
-const { TeamTemplates } = await vite.ssrLoadModule('/src/components/TeamTemplates.tsx');
-const { RecoveryPanel } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
-const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
-const { ERROR_COPY, kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
-const { kernelVersion, setKernelSession } = await vite.ssrLoadModule('/src/api/session.ts');
-const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
+await load('/src/components/heldKeys.ts');
+const { DispatchAdvice } = await load('/src/components/DispatchAdvice.tsx');
+const { TeamTemplates } = await load('/src/components/TeamTemplates.tsx');
+const { RecoveryPanel } = await load('/src/components/RecoveryPanel.tsx');
+const { apiClient } = await load('/src/api/client.ts');
+const { ERROR_COPY, kernelHttpError } = await load('/src/api/errors.ts');
+const { kernelVersion, setKernelSession } = await load('/src/api/session.ts');
+const { PROTOCOL_VERSION } = await load('@agent-office/shared');
 
 const why = (member: string, what: string) => `“${member}”的职位“员工”${what}。要改，请到“设置 → 团队 → 组织架构”。`;
 

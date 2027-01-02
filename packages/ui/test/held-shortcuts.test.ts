@@ -3,23 +3,14 @@
 // The same in a browser, with the whole app and Escape as well: scripts/held_form_checks.py.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { after, afterEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import { PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-const load = (path: string) => vite.ssrLoadModule(path);
-const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
+stubLocalStorage();
+const { vite, load } = await createUiVite({ autoClose: false });
+const { PROTOCOL_VERSION } = await load('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
 const { createRoot } = await import('react-dom/client');

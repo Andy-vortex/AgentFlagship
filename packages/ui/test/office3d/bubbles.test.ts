@@ -76,61 +76,24 @@ test('facts: each change of state gives its own fact', () => {
   const approvalAction = { type: 'approval' as const, sessionId: 's', messageId: 'm', key: 'k', label: '待审批', detail: 'd' };
   const receiptAction = { type: 'receipt' as const, sessionId: 's', runId: 'r', key: 'k', label: '待合入', detail: 'd' };
   const threadAction = { type: 'thread' as const, sessionId: 's', threadId: 't', key: 'k', label: '执行异常', detail: 'd' };
-
-  assert.deepEqual(
-    factsBetween([member('a', 'resting')], [member('a', 'working', { taskTitle: '登录页' })]),
-    [{ memberId: 'a', fact: { kind: 'start', title: '登录页' } }],
-  );
-  assert.deepEqual(
-    factsBetween([member('a', 'working', { taskTitle: '登录页' })], [member('a', 'working', { phase: 'reviewing', taskTitle: '登录页' })]),
-    [{ memberId: 'a', fact: { kind: 'review', title: '登录页' } }],
-  );
-  assert.deepEqual(
-    factsBetween([member('a', 'working', { taskTitle: '登录页' })], [member('a', 'working', { phase: 'reworking', taskTitle: '登录页' })]),
-    [{ memberId: 'a', fact: { kind: 'rework', title: '登录页' } }],
-  );
-  assert.deepEqual(
-    factsBetween([member('a', 'working', { taskTitle: '登录页' })], [member('a', 'waitingUser', { phase: 'failed', taskTitle: '登录页', action: threadAction })]),
-    [{ memberId: 'a', fact: { kind: 'failed', title: '登录页' } }],
-  );
-  assert.deepEqual(
-    factsBetween([member('a', 'working')], [member('a', 'waitingUser', { action: approvalAction })]),
-    [{ memberId: 'a', fact: { kind: 'approval' } }],
-  );
-  // A due sentence that was not begun is no plan, and nobody says so.
-  assert.deepEqual(factsBetween([member('a', 'working')], [member('a', 'waitingUser', { action: { ...approvalAction, held: true as const } })]), []);
-  assert.deepEqual(
-    factsBetween([member('a', 'working')], [member('a', 'waitingUser', { action: receiptAction, taskTitle: '支付接口' })]),
-    [{ memberId: 'a', fact: { kind: 'receipt', title: '支付接口' } }],
-  );
-  assert.deepEqual(
-    factsBetween([member('a', 'resting')], [member('a', 'waitingColleague', { waitingFor: 'Codex CLI', taskTitle: '后续' })]),
-    [{ memberId: 'a', fact: { kind: 'waitNamed', name: 'Codex CLI' } }],
-  );
-  assert.deepEqual(
-    factsBetween([member('lead', 'resting', { isSupervisor: true })], [member('lead', 'waitingColleague', { isSupervisor: true })]),
-    [{ memberId: 'lead', fact: { kind: 'waitTeam' } }],
-  );
-  assert.deepEqual(
-    factsBetween([member('a', 'resting')], [member('a', 'waitingColleague', { taskTitle: '排队任务' })]),
-    [{ memberId: 'a', fact: { kind: 'waitQueue' } }],
-  );
-  assert.deepEqual(
-    factsBetween([member('a', 'resting')], [member('a', 'resting'), member('b', 'resting')]),
-    [{ memberId: 'b', fact: { kind: 'arrive' } }],
-  );
-  assert.deepEqual(
-    factsBetween([member('a', 'working', { taskTitle: '登录页' })], [member('a', 'working', { taskTitle: '登录页' })]),
-    [],
-  );
-  // reworking -> working (no phase): previous activity was already working, so no new `start` fact.
-  assert.deepEqual(
-    factsBetween(
-      [member('a', 'working', { phase: 'reworking', taskTitle: '登录页' })],
-      [member('a', 'working', { taskTitle: '登录页' })],
-    ),
-    [],
-  );
+  const cases: ReadonlyArray<[OfficeMember[], OfficeMember[], unknown[]]> = [
+    [[member('a', 'resting')], [member('a', 'working', { taskTitle: '登录页' })], [{ memberId: 'a', fact: { kind: 'start', title: '登录页' } }]],
+    [[member('a', 'working', { taskTitle: '登录页' })], [member('a', 'working', { phase: 'reviewing', taskTitle: '登录页' })], [{ memberId: 'a', fact: { kind: 'review', title: '登录页' } }]],
+    [[member('a', 'working', { taskTitle: '登录页' })], [member('a', 'working', { phase: 'reworking', taskTitle: '登录页' })], [{ memberId: 'a', fact: { kind: 'rework', title: '登录页' } }]],
+    [[member('a', 'working', { taskTitle: '登录页' })], [member('a', 'waitingUser', { phase: 'failed', taskTitle: '登录页', action: threadAction })], [{ memberId: 'a', fact: { kind: 'failed', title: '登录页' } }]],
+    [[member('a', 'working')], [member('a', 'waitingUser', { action: approvalAction })], [{ memberId: 'a', fact: { kind: 'approval' } }]],
+    // A due sentence that was not begun is no plan, and nobody says so.
+    [[member('a', 'working')], [member('a', 'waitingUser', { action: { ...approvalAction, held: true as const } })], []],
+    [[member('a', 'working')], [member('a', 'waitingUser', { action: receiptAction, taskTitle: '支付接口' })], [{ memberId: 'a', fact: { kind: 'receipt', title: '支付接口' } }]],
+    [[member('a', 'resting')], [member('a', 'waitingColleague', { waitingFor: 'Codex CLI', taskTitle: '后续' })], [{ memberId: 'a', fact: { kind: 'waitNamed', name: 'Codex CLI' } }]],
+    [[member('lead', 'resting', { isSupervisor: true })], [member('lead', 'waitingColleague', { isSupervisor: true })], [{ memberId: 'lead', fact: { kind: 'waitTeam' } }]],
+    [[member('a', 'resting')], [member('a', 'waitingColleague', { taskTitle: '排队任务' })], [{ memberId: 'a', fact: { kind: 'waitQueue' } }]],
+    [[member('a', 'resting')], [member('a', 'resting'), member('b', 'resting')], [{ memberId: 'b', fact: { kind: 'arrive' } }]],
+    [[member('a', 'working', { taskTitle: '登录页' })], [member('a', 'working', { taskTitle: '登录页' })], []],
+    // reworking -> working (no phase): previous activity was already working, so no new `start` fact.
+    [[member('a', 'working', { phase: 'reworking', taskTitle: '登录页' })], [member('a', 'working', { taskTitle: '登录页' })], []],
+  ];
+  for (const [prev, next, expected] of cases) assert.deepEqual(factsBetween(prev, next), expected);
 });
 
 test('facts: no title, no line', () => {

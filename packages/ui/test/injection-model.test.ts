@@ -5,26 +5,18 @@
 // 「作为新的一句发送」. What the page says is true of the run that is at work as far as the page has been told.
 // Several members and places at once: injection-lots.test.ts.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
-const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+stubLocalStorage();
+const { load } = await createUiVite();
+const { apiClient } = await load('/src/api/client.ts');
+const { kernelHttpError } = await load('/src/api/errors.ts');
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const {
   dismissNote, draftAt, injectionClock, noteWords, sendInjection, showInjection, stopWaiting, useInjectionDrafts, writeInjection,
-} = await vite.ssrLoadModule('/src/components/injectionDrafts.ts');
-const { forgetRuns } = await vite.ssrLoadModule('/src/store/memberRuns.ts');
+} = await load('/src/components/injectionDrafts.ts');
+const { forgetRuns } = await load('/src/store/memberRuns.ts');
 injectionClock.after = () => null;
 injectionClock.cancel = () => {};
 

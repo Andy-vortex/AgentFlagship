@@ -4,28 +4,16 @@
 // runs in this process against the fake world kernel, its store read the way a client render reads it (React's
 // hook dispatcher pointed at a recorder, as in world-sync.test.ts); no port is opened.
 import assert from 'node:assert/strict';
-import { after, beforeEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
-
-const root = fileURLToPath(new URL('../', import.meta.url));
+import { beforeEach, test } from 'node:test';
 import React from 'react';
-const memory = new Map<string, string>();
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true,
-  value: { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, String(v)); }, removeItem: (k: string) => { memory.delete(k); }, clear: () => memory.clear() },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { useProfileEditor } = await vite.ssrLoadModule('/src/components/world/memberProfileEntry.ts');
-const { useWorldStore } = await vite.ssrLoadModule('/src/world/store.ts');
-const { createHttpWorldAdapter, setWorldAdapter } = await vite.ssrLoadModule('/src/world/api.ts');
-const { createFixtureWorld } = await vite.ssrLoadModule('/src/world/fixture.ts');
+import { createMemoryStorage, createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
+
+stubLocalStorage(createMemoryStorage());
+const { load } = await createUiVite();
+const { useProfileEditor } = await load('/src/components/world/memberProfileEntry.ts');
+const { useWorldStore } = await load('/src/world/store.ts');
+const { createHttpWorldAdapter, setWorldAdapter } = await load('/src/world/api.ts');
+const { createFixtureWorld } = await load('/src/world/fixture.ts');
 
 type Fixture = { fetch: never; subscribe: never; setUnavailable(s: 404 | 501 | null): void };
 let fx: Fixture;

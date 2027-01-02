@@ -1,13 +1,10 @@
 // The simple versions for the usual view of the room: what people wear, hold and keep on the desk (scene/farShapes.ts),
 // the characters themselves (scene/simplify.ts, scene/meshCuts.ts) and the change between the two (scene/dress.ts).
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import * as assets from '../../../../scripts/assets-notices.mjs';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { APPEARANCE_REGISTRY } from '../../src/office3d/logic/appearance.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { handParts, mergeParts, ornamentParts, wearableParts, type Part } from '../../src/office3d/scene/accessoryShapes.ts';
@@ -20,9 +17,7 @@ import { coveredTriangles, simplifiedIndex } from '../../src/office3d/scene/simp
 
 const scenes = new Map<string, THREE.Object3D>();
 for (const model of CHARACTER_MODELS) {
-  const file = readFileSync(path.join(assets.MODELS_DIR, model.replace(/^\/models\//, '')));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  scenes.set(model, (await loader.parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, '')).scene);
+  scenes.set(model, (await loadPublicGlb(model)).scene);
 }
 function person(model: string) {
   const root = cloneSkinned(scenes.get(model)!);

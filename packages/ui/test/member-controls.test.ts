@@ -3,33 +3,18 @@
 // clipboard. A routing rehearsal the kernel did not answer is not passed off as its answer. Real components on the small
 // page of fixtures/miniPage.ts; the kernel is a stand-in for fetch.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { after, afterEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import { User, openMiniPage, type PageElement } from './fixtures/miniPage.ts';
 import { installFakeClock } from './fixtures/fakeClock.ts';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
 import type { MemberTone } from '../src/utils/memberState.ts';
 import type { ShownStatus } from '../src/utils/shownStatus.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-  ssr: { noExternal: [/^@xterm\//] },
-  plugins: [{
-    name: 'no-terminal', enforce: 'pre',
-    resolveId: (id: string) => (id.startsWith('@xterm/') ? '\0no-terminal' : undefined),
-    load: (id: string) => (id === '\0no-terminal' ? 'const none = () => new Proxy(() => none(), { get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : none()) }); export class Terminal { constructor() { return none(); } } export class FitAddon { constructor() { return none(); } }' : undefined),
-  }],
-});
-const load = (path: string) => vite.ssrLoadModule(path);
-const { PROTOCOL_VERSION } = await vite.ssrLoadModule('@agent-office/shared');
+stubLocalStorage();
+const { vite, load } = await createUiVite({ autoClose: false, noTerminal: true });
+const { PROTOCOL_VERSION } = await load('@agent-office/shared');
 const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
 const { window, document } = openMiniPage();
 Object.assign(document, {

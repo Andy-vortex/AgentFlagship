@@ -1,32 +1,13 @@
 // What pay is for is said where people look for it: in the wallet, over the ledger, and in the words of an empty ledger.
 // The real wallet and ledger on the small page of fixtures/miniPage.ts.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
-import { PageEvent, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { PageEvent, settle } from './fixtures/miniPage.ts';
+import { createDomHarness } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-});
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const { window, document } = openMiniPage();
+const { vite, window, document, app } = await createDomHarness({ withStore: true, resizeObserver: true });
 Object.assign(window, { innerWidth: 1200, setInterval, clearInterval });
-class Observer { observe() {} unobserve() {} disconnect() {} }
-Object.assign(globalThis, { MutationObserver: Observer, ResizeObserver: Observer });
-Object.defineProperty(Element.prototype, 'parentElement', { configurable: true, get(this: Element) { return this.parentNode instanceof Element ? this.parentNode : null; } });
-const { createRoot } = await import('react-dom/client');
-const container = document.createElement('div');
-document.body.appendChild(container);
-const app = createRoot(container as unknown as Element);
-after(async () => { app.unmount(); await settle(); await vite.close(); });
 
 test('what pay is for stands in the wallet and over the ledger, and in the words of an empty ledger instead', async () => {
   const { WalletChip } = await vite.ssrLoadModule('/src/components/world/WalletChip.tsx');

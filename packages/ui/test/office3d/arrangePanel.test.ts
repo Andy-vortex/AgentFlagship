@@ -8,7 +8,8 @@ import test, { type TestContext } from 'node:test';
 import { act, createElement } from 'react';
 import type { WorldCatalog } from '@agent-office/shared';
 import '../fixtures/mountScene.ts';
-import { PageElement, PageEvent, User, openMiniPage, settle } from '../fixtures/miniPage.ts';
+import { PageElement, PageEvent, User, settle } from '../fixtures/miniPage.ts';
+import { installOffice3dPageEnv } from '../fixtures/domHarness.ts';
 import type { Arrangement } from '../../src/office3d/hooks/useArrangement.ts';
 import type { FurnitureRow } from '../../src/office3d/logic/companyFurniture.ts';
 import { planOffice } from '../../src/office3d/logic/officePlan.ts';
@@ -18,24 +19,12 @@ registerHooks({
   resolve: (specifier, context, next) => (specifier.endsWith('/OfficeCanvas') ? { url: 'data:text/javascript,export default () => null', shortCircuit: true }
     : specifier.endsWith('.css') ? { url: 'data:text/javascript,', shortCircuit: true } : next(specifier, context)),
 });
-const { window, document } = openMiniPage();
-const dashed = (name: string | symbol) => 'data-' + String(name).replace(/[A-Z]/g, c => '-' + c.toLowerCase());
-Object.defineProperties(PageElement.prototype, {
-  clientWidth: { get: () => 1440 },
-  options: { get(this: PageElement) { return this.querySelectorAll('option'); } },
-  classList: { value: { add() {}, remove() {}, toggle() {} } },
-  dataset: { get(this: PageElement) { return new Proxy({}, { get: (_, name) => this.getAttribute(dashed(name)) ?? undefined, set: (_, name, value) => { this.setAttribute(dashed(name), value); return true; } }); } },
-});
-Object.assign(document, { hasFocus: () => true, querySelectorAll: (s: string) => document.documentElement.querySelectorAll(s) });
 /** The rows brought into sight. */
 const sight: string[] = [];
-Object.assign(PageElement.prototype, {
-  scrollIntoView(this: PageElement) { sight.push(this.getAttribute('data-owned-id') ?? ''); }, scrollBy() {},
-  getContext: (kind: string) => (kind === '2d' ? null : { getExtension: () => null }),
+const { document } = installOffice3dPageEnv({
+  onScrollIntoView: el => { sight.push(el.getAttribute('data-owned-id') ?? ''); },
+  extraWindow: { __AO_OFFICE3D_LEVEL__: 0 },
 });
-const observers = { ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } };
-Object.assign(window, observers, { location: { origin: 'http://localhost', search: '' }, navigator, setTimeout, clearTimeout, setInterval, clearInterval, __AO_OFFICE3D_TEAM__: 8, __AO_OFFICE3D_LEVEL__: 0 });
-Object.assign(globalThis, observers);
 const { createRoot } = await import('react-dom/client');
 const { Office3DView } = await import('../../src/office3d/Office3DView.tsx');
 const { ArrangePanel } = await import('../../src/office3d/ui/ArrangePanel.tsx');

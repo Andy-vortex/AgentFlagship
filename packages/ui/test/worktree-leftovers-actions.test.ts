@@ -1,8 +1,6 @@
 // WP1-UI-2b: inspect and guarded deletion for leftover member work trees.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, beforeEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { beforeEach, test } from 'node:test';
 import React from 'react';
 import type {
   WorktreeLeftover,
@@ -12,18 +10,9 @@ import type {
   WorktreeLeftovers,
 } from '@agent-office/shared';
 import { PageElement, PageEvent, openMiniPage, settle } from './fixtures/miniPage.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root,
-  configFile: false,
-  logLevel: 'error',
-  esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
+const { vite } = await createUiVite();
 
 const { window, document } = openMiniPage();
 const proto = PageElement.prototype;

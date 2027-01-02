@@ -1,8 +1,7 @@
 // L9C-UI: per-file write-back conflict resolution state machine, receipt keptByUser grouping, and source guards.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -34,24 +33,15 @@ import {
 } from '../src/localFolder/conflictDecisions.ts';
 import { shownPath, wholePath } from '../src/localFolder/model.ts';
 import { writeBackGroups } from '../src/localFolder/writeBackView.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root,
-  configFile: false,
-  logLevel: 'error',
-  esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
+const { root, load } = await createUiVite();
 
-const { WriteBackFileList } = await vite.ssrLoadModule('/src/components/WriteBackFileList.tsx');
-const { ConflictDecide, runConflictSubmit } = await vite.ssrLoadModule('/src/components/ConflictDecide.tsx');
-const { createRecoverySlice } = await vite.ssrLoadModule('/src/store/recoverySlice.ts');
-const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
-const { KernelError } = await vite.ssrLoadModule('/src/api/errors.ts');
+const { WriteBackFileList } = await load('/src/components/WriteBackFileList.tsx');
+const { ConflictDecide, runConflictSubmit } = await load('/src/components/ConflictDecide.tsx');
+const { createRecoverySlice } = await load('/src/store/recoverySlice.ts');
+const { apiClient } = await load('/src/api/client.ts');
+const { KernelError } = await load('/src/api/errors.ts');
 
 const SEEN_A1 = 'a'.repeat(64);
 const SEEN_A2 = 'b'.repeat(64);

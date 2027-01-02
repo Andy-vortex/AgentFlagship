@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { CATALOG_COUNTS } from '../fixtures/catalogCounts.ts';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { WorldCatalog } from '@agent-office/shared';
 import {
   CABINET_MODEL, FIT_OVERHANG, FLAT_HEIGHT, FURNITURE_ALIASES, FURNITURE_BY_ASSET_KEY, FURNITURE_MODEL_SIZE, ON_CABINET,
@@ -22,9 +22,7 @@ const CELL = 0.4;
 
 async function load(path: string): Promise<THREE.Group> {
   if (isMadeModel(path)) return madeScene(path);
-  const buf = readFileSync(new URL('../../public' + path, import.meta.url));
-  const gltf = await new GLTFLoader().parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
-  return gltf.scene;
+  return (await loadPublicGlb(path)).scene;
 }
 
 /** The models a catalog item or a grid piece is drawn with. */

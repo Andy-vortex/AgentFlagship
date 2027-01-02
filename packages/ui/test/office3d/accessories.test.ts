@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import * as assets from '../../../../scripts/assets-notices.mjs';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { APPEARANCE_REGISTRY, skinToneOf, type AppearanceEntry, type SkinTone } from '../../src/office3d/logic/appearance.ts';
 import { contrastRatio, hexToRgb } from '../../src/office3d/logic/contrast.ts';
 import { ACCESSORY_MODELS } from '../../src/office3d/logic/furniture.ts';
@@ -19,17 +16,10 @@ import { SKULL_Y } from '../../src/office3d/scene/hiddenPieces.ts';
 import { DESK_TOP, chairParts } from '../../src/office3d/scene/instancing.ts';
 import { CLIPS, HOLD_TURN, HoldingArm, WORK_LEAN, shareSkeletons } from '../../src/office3d/scene/personMotion.ts';
 
-/** A shipped model; the colour texture is not needed (and Node has no image decoder), so it loads as an empty one. */
-function loadModel(modelPath: string) {
-  const file = readFileSync(path.join(assets.MODELS_DIR, modelPath.replace(/^\/models\//, '')));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  return loader.parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, '');
-}
-
 const scenes = new Map<string, THREE.Object3D>();
 const sitting = new Map<string, THREE.AnimationClip>();
 for (const model of CHARACTER_MODELS) {
-  const { scene, animations } = await loadModel(model);
+  const { scene, animations } = await loadPublicGlb(model);
   scenes.set(model, scene);
   sitting.set(model, animations.find(a => a.name === CLIPS.sit)!);
 }
@@ -44,7 +34,7 @@ const modelOf = (name: string) => CHARACTER_MODELS.find(m => nameOf(m) === name)
 
 const loaded: AccessoryParts = {};
 for (const model of ACCESSORY_MODELS) {
-  (await loadModel(model)).scene.traverse(o => { if ((o as THREE.Mesh).isMesh) loaded[model] = (o as THREE.Mesh).geometry; });
+  (await loadPublicGlb(model)).scene.traverse(o => { if ((o as THREE.Mesh).isMesh) loaded[model] = (o as THREE.Mesh).geometry; });
 }
 
 const entries = Object.values(APPEARANCE_REGISTRY);

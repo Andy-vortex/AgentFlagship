@@ -1,8 +1,7 @@
 // L9B / L9B2: WriteBack file groups, truthful titles/null states, conflict guidance, and Settings local folders tab.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -15,18 +14,12 @@ import {
   visibleGroupItems,
   writeBackGroups,
 } from '../src/localFolder/writeBackView.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
+const { root, load } = await createUiVite();
 
-const { WriteBackResult } = await vite.ssrLoadModule('/src/components/DeliveryBoard.tsx');
-const { LocalFoldersTab } = await vite.ssrLoadModule('/src/components/LocalFoldersTab.tsx');
+const { WriteBackResult } = await load('/src/components/DeliveryBoard.tsx');
+const { LocalFoldersTab } = await load('/src/components/LocalFoldersTab.tsx');
 
 function receiptWith(writeBack: WriteBack): DeliveryReceipt {
   return {

@@ -5,30 +5,17 @@
 // modules run under Vite in this process, against the fake world kernel; no port is opened.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
 import type { WorldMemberProfile } from '@agent-office/shared';
+import { createMemoryStorage, createUiVite, stubLocalStorage } from '../fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
-const memory = new Map<string, string>();
-Object.defineProperty(globalThis, 'localStorage', {
-  configurable: true, writable: true,
-  value: { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, String(v)); }, removeItem: (k: string) => { memory.delete(k); }, clear: () => memory.clear() },
-});
-
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const { connectWorldLooks } = await vite.ssrLoadModule('/src/office3d/hooks/useWorldLooks.ts');
-const { currentLookOf } = await vite.ssrLoadModule('/src/office3d/hooks/useMemberProfile.ts');
-const { defaultAppearance } = await vite.ssrLoadModule('/src/office3d/logic/appearance.ts');
-const { useWorldStore } = await vite.ssrLoadModule('/src/world/store.ts');
-const { createHttpWorldAdapter, setWorldAdapter } = await vite.ssrLoadModule('/src/world/api.ts');
-const { createFixtureWorld } = await vite.ssrLoadModule('/src/world/fixture.ts');
+stubLocalStorage(createMemoryStorage());
+const { vite, load } = await createUiVite();
+const { connectWorldLooks } = await load('/src/office3d/hooks/useWorldLooks.ts');
+const { currentLookOf } = await load('/src/office3d/hooks/useMemberProfile.ts');
+const { defaultAppearance } = await load('/src/office3d/logic/appearance.ts');
+const { useWorldStore } = await load('/src/world/store.ts');
+const { createHttpWorldAdapter, setWorldAdapter } = await load('/src/world/api.ts');
+const { createFixtureWorld } = await load('/src/world/fixture.ts');
 
 interface Look { character: string; top: string; bottom: string; head: string | null; face: string | null; desk: string | null }
 type Fixture = {

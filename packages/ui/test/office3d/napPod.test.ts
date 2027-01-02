@@ -4,14 +4,13 @@
 //    the foot-end blanket.
 // 2. Equipping or unequipping a hand aid while inside a nap pod must not cause a single-frame pose jump.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createElement } from 'react';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { MEMBER_AIDS } from '@agent-office/shared/world';
 import type { MemberAid, WorldMemberProfile } from '@agent-office/shared';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { mountScene } from '../fixtures/mountScene.ts';
 import { APPEARANCE_REGISTRY } from '../../src/office3d/logic/appearance.ts';
 import { footingOf, howTo, isHandAid, isWheeled } from '../../src/office3d/logic/aids.ts';
@@ -107,9 +106,7 @@ const POD_AIDS: readonly (MemberAid | null)[] = [
 
 const loaded = new Map<string, { scene: THREE.Object3D; animations: THREE.AnimationClip[]; middle: THREE.Vector3 }>();
 for (const model of CHARACTER_MODELS) {
-  const file = readFileSync(new URL('../../public' + model, import.meta.url));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  const gltf = await loader.parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, '');
+  const gltf = await loadPublicGlb(model);
   loaded.set(model, {
     scene: gltf.scene,
     animations: gltf.animations,
@@ -283,9 +280,7 @@ test('nap pod: exhaustive headwear x aid x character model check — nothing pok
 
 test('nap pod: equipping or unequipping a hand aid while inside does not jump pose in one frame', async () => {
   const model = CHARACTER_MODELS[0];
-  const raw = readFileSync(new URL('../../public' + model, import.meta.url));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  const gltf = await loader.parseAsync(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer, '');
+  const gltf = await loadPublicGlb(model);
   const models = {
     load: (path: string) =>
       path === model

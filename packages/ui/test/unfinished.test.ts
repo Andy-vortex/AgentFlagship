@@ -1,26 +1,18 @@
 // A delivery whose member stopped at the limit of its account may be half of it: nowhere is it called finished,
 // and the user reads why right where they would let it in.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import type { AgentInfo, ThreadNode } from '@agent-office/shared';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { deriveMembers } from '../src/office3d/logic/members.ts';
 import { deskSignals } from '../src/utils/deskSignals.ts';
 import { memberPresence } from '../src/utils/teamVoice.ts';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
 const WHY = '⚠️ “写入 a.txt”：成员没有正常做完就停了，交付可能不完整。';
-const root = fileURLToPath(new URL('../', import.meta.url));
-Object.assign(globalThis, { localStorage: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} } });
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
-const load = (path: string) => vite.ssrLoadModule(path);
+stubLocalStorage();
+const { load } = await createUiVite();
 const text = (what: React.ReactElement) => renderToStaticMarkup(what).replace(/<[^>]*>/g, '');
 
 const agent = { id: 'claude', name: 'claude', displayName: 'Claude Code', kind: 'cli', installed: true, status: 'IDLE', isSupervisor: false, progress: 0 } as AgentInfo;

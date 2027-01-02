@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { friendlyFace } from '../../src/office3d/scene/friendlyFaces.ts';
 import { cutMesh } from '../../src/office3d/scene/meshCuts.ts';
@@ -10,9 +9,7 @@ import { sharedGeometryCount } from '../../src/office3d/scene/sharedGeometry.ts'
 import { BROW_TRIANGLES, mouthCorners } from '../../src/office3d/scene/worriedFace.ts';
 
 async function headOf(model: string): Promise<THREE.SkinnedMesh> {
-  const buf = readFileSync(new URL(`../../public${model}`, import.meta.url));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  const gltf = await loader.parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
+  const gltf = await loadPublicGlb(model);
   // As scene/modelCache.ts hands it out.
   friendlyFace(model, gltf.scene);
   return gltf.scene.getObjectByName('head-mesh') as THREE.SkinnedMesh;

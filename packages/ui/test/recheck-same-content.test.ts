@@ -3,28 +3,17 @@
 // agrees to anything within SEEN of the one before it: until then the button says 「请稍候」, whatever the answer holds and
 // however soon it comes. That is counted from that press, not from the answer.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { test } from 'node:test';
 import React from 'react';
 import type { RecoveryPreview } from '@agent-office/shared';
 import { PageEvent, installGuardClock, openMiniPage, settle, type PageElement } from './fixtures/miniPage.ts';
+import { createUiVite, stubLocalStorage } from './fixtures/domHarness.ts';
 
-const uiRoot = fileURLToPath(new URL('../', import.meta.url));
-if (!('localStorage' in globalThis)) {
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true, writable: true, value: { getItem: () => null, setItem() {}, removeItem() {}, clear() {} },
-  });
-}
-const { createServer } = await import(pathToFileURL(join(uiRoot, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root: uiRoot, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
+if (!('localStorage' in globalThis)) stubLocalStorage();
+const { load } = await createUiVite();
 // Before there is a page: the store would draw its theme on it.
-const { useOfficeStore } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
-const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
+const { useOfficeStore } = await load('/src/store/useOfficeStore.ts');
+const { apiClient } = await load('/src/api/client.ts');
 const { document } = openMiniPage();
 const guard = installGuardClock(document);
 // Here buttons go off and on again under the eye of pressOrigin.ts. A browser names a button that is off like any other one
@@ -36,8 +25,8 @@ document.elementFromPoint = (x: number, y: number) =>
     return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
   }) ?? nothingUnderOff(x, y);
 const { createRoot } = await import('react-dom/client');
-const { SEEN } = await vite.ssrLoadModule('/src/components/pressOrigin.ts');
-const { RecoveryPanel } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+const { SEEN } = await load('/src/components/pressOrigin.ts');
+const { RecoveryPanel } = await load('/src/components/RecoveryPanel.tsx');
 
 const FRAME = 16;
 const REASON = '成员「Codex」现在的职位只允许修改 docs/**，不能改这些文件';

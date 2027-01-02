@@ -1,22 +1,14 @@
 // R7MR Part 3: publish / overwrite confirmation dialog shows all out-of-scope files + reason without truncation.
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import path from 'node:path';
+import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { RecoveryPreview } from '@agent-office/shared';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
-after(() => vite.close());
+const { load } = await createUiVite();
 
-const { RecoveryConfirmation } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+const { RecoveryConfirmation } = await load('/src/components/RecoveryPanel.tsx');
 
 function makePreview(over: Partial<RecoveryPreview> = {}): RecoveryPreview {
   return {

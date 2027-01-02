@@ -1,12 +1,10 @@
 // The position badge on the chest (scene/chestBadge.ts), on the real character models.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import * as assets from '../../../../scripts/assets-notices.mjs';
+import { loadPublicGlb } from '../fixtures/glbFixture.ts';
 import { CHARACTER_MODELS } from '../../src/office3d/logic/profile.ts';
 import { GLOW_ATTRIBUTE, screenMaterial } from '../../src/office3d/scene/instancing.ts';
 import { BADGE_SHAPES, type BadgeShape } from '../../src/org/badgeShapes.ts';
@@ -17,12 +15,7 @@ import { BadgeMesh, CARD, MOST_PIECES, badgeGeometry, chestOf, wornBy, type Ches
 import { contrastRatio, hexToRgb } from '../../src/office3d/logic/contrast.ts';
 import { PICTURES, pictureOf, type Painted } from '../fixtures/badgePicture.ts';
 
-async function loadModel(modelPath: string) {
-  const file = readFileSync(path.join(assets.MODELS_DIR, modelPath.replace(/^\/models\//, '')));
-  const loader = new GLTFLoader().register(() => ({ name: 'no-images', loadTexture: () => Promise.resolve(new THREE.Texture()) }));
-  return (await loader.parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer, '')).scene;
-}
-const scenes = await Promise.all(CHARACTER_MODELS.map(async m => ({ model: m, scene: await loadModel(m) })));
+const scenes = await Promise.all(CHARACTER_MODELS.map(async m => ({ model: m, scene: (await loadPublicGlb(m)).scene })));
 
 const RED: Worn = { color: '#e0494d', look: { shape: 'bar', inverse: false } };
 const BLUE: Worn = { color: '#3b82e6', look: { shape: 'bars3', inverse: false } };

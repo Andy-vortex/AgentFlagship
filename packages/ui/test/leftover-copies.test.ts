@@ -1,29 +1,22 @@
 // L13b: 设置 → 关于与更新 tells which internal copies are left over, what was found in them and what was deleted, and lets the
 // user decide. The real component on the small page of fixtures/miniPage.ts.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import type { LocalCopyCheck, LocalLeftover, LocalLeftovers } from '@agent-office/shared';
-import { PageEvent, User, openMiniPage } from './fixtures/miniPage.ts';
+import { PageEvent, User } from './fixtures/miniPage.ts';
 import { installFakeClock } from './fixtures/fakeClock.ts';
+import { createDomHarness } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
+const { vite, load, document } = await createDomHarness({
+  localStorage: false, parentElement: false, mountRoot: false, autoCleanup: false,
 });
-const { document } = openMiniPage();
-// The small page has none; nothing here takes the focused control away while the question is open.
-Object.assign(globalThis, { MutationObserver: class { observe() {} disconnect() {} } });
 const { createRoot } = await import('react-dom/client');
-const { LeftoverCopies, LEFTOVER_INTRO, HALF_TEXT, CLEARED_NOTE } = await vite.ssrLoadModule('/src/components/LeftoverCopies.tsx');
-const { WAY_OUT, NOT_MOVED, NOTHING_FOUND, LOOKING_TEXT, LAST_LOOK_TEXT, DELETING_TEXT } = await vite.ssrLoadModule('/src/components/CopyCheck.tsx');
-const { kernelHttpError } = await vite.ssrLoadModule('/src/api/errors.ts');
-const { useCopyProgress } = await vite.ssrLoadModule('/src/localFolder/progress.ts');
-const { STOPPED_TEXT } = await vite.ssrLoadModule('/src/localFolder/model.ts');
+const { LeftoverCopies, LEFTOVER_INTRO, HALF_TEXT, CLEARED_NOTE } = await load('/src/components/LeftoverCopies.tsx');
+const { WAY_OUT, NOT_MOVED, NOTHING_FOUND, LOOKING_TEXT, LAST_LOOK_TEXT, DELETING_TEXT } = await load('/src/components/CopyCheck.tsx');
+const { kernelHttpError } = await load('/src/api/errors.ts');
+const { useCopyProgress } = await load('/src/localFolder/progress.ts');
+const { STOPPED_TEXT } = await load('/src/localFolder/model.ts');
 const clock = installFakeClock();
 const settle = () => clock.flush();
 after(async () => { clock.restore(); await vite.close(); });

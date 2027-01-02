@@ -2,22 +2,12 @@
 // must cancel that stale frame so focus stays inside the reopened dialog instead of jumping back to
 // the opener. Closing without reopening must still return focus to the opener on that frame.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import React from 'react';
 import { openMiniPage } from './fixtures/miniPage.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root,
-  configFile: false,
-  logLevel: 'error',
-  esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null },
-  optimizeDeps: { noDiscovery: true, include: [] },
-});
+const { vite } = await createUiVite({ autoClose: false });
 
 const { window, document } = openMiniPage();
 

@@ -2,23 +2,17 @@
 // and the real keys of the page (components/heldKeys.ts), mounted by React on
 // the small page of fixtures/miniPage.ts. The same in a browser, on the real app: scripts/held_key_checks.py.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import { after, beforeEach, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import React, { useState } from 'react';
 import { PageElement, PageEvent, User, openMiniPage, settle } from './fixtures/miniPage.ts';
 import { createPressGate } from '../src/components/world/pressGate.ts';
+import { createUiVite } from './fixtures/domHarness.ts';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const { createServer } = await import(pathToFileURL(join(root, 'node_modules/vite/dist/node/index.js')).href);
-const vite = await createServer({
-  root, configFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
-  server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
-});
+const { vite, load } = await createUiVite({ autoClose: false });
 const { window, document } = openMiniPage();
 const { createRoot } = await import('react-dom/client');
-const { Dialog } = await vite.ssrLoadModule('/src/components/Dialog.tsx');
-const { usePressGate } = await vite.ssrLoadModule('/src/components/world/usePressGate.ts');
+const { Dialog } = await load('/src/components/Dialog.tsx');
+const { usePressGate } = await load('/src/components/world/usePressGate.ts');
 
 const h = React.createElement;
 let clicks: Record<string, number> = {};

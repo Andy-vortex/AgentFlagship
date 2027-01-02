@@ -8,7 +8,8 @@ import { act, createElement } from 'react';
 import * as THREE from 'three';
 import type { WorldCatalog } from '@agent-office/shared';
 import { mountScene } from './mountScene.ts';
-import { PageElement, PageEvent, User, openMiniPage, settle } from './miniPage.ts';
+import { PageEvent, User, settle, type PageElement } from './miniPage.ts';
+import { installOffice3dPageEnv } from './domHarness.ts';
 import { BENCH_CHANGE_EVENT } from '../../src/office3d/logic/demoTeam.ts';
 import { IDLE_SLOT_MS } from '../../src/office3d/logic/idle.ts';
 import type { OfficeCanvasProps } from '../../src/office3d/scene/OfficeCanvas.tsx';
@@ -23,22 +24,12 @@ registerHooks({
 });
 /** Whether the system asks for less motion. */
 let lessMotion = false;
-export const { window, document } = openMiniPage();
 const VIEW = { width: 1440, height: 900 };
-const dashed = (name: string | symbol) => 'data-' + String(name).replace(/[A-Z]/g, c => '-' + c.toLowerCase());
-Object.defineProperties(PageElement.prototype, {
-  clientWidth: { get: () => VIEW.width },
-  options: { get(this: PageElement) { return this.querySelectorAll('option'); } },
-  classList: { value: { add() {}, remove() {}, toggle() {} } },
-  dataset: { get(this: PageElement) { return new Proxy({}, { get: (_, name) => this.getAttribute(dashed(name)) ?? undefined, set: (_, name, value) => { this.setAttribute(dashed(name), value); return true; } }); } },
+export const { window, document } = installOffice3dPageEnv({
+  getWidth: () => VIEW.width,
+  toggleAttribute: true,
+  extraWindow: { matchMedia: () => ({ matches: lessMotion, addEventListener() {}, removeEventListener() {} }) },
 });
-Object.assign(document, { hasFocus: () => true, querySelectorAll: (s: string) => document.documentElement.querySelectorAll(s) });
-Object.assign(PageElement.prototype, { scrollIntoView() {}, scrollBy() {}, toggleAttribute(this: PageElement, name: string, on: boolean) { if (on) this.setAttribute(name, ''); else this.removeAttribute(name); }, getContext: (kind: string) => (kind === '2d' ? null : { getExtension: () => null }) });
-const observers = { ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } };
-Object.assign(window, observers, { location: { origin: 'http://localhost', search: '' }, navigator, setTimeout, clearTimeout, setInterval, clearInterval, __AO_OFFICE3D_TEAM__: 8,
-  matchMedia: () => ({ matches: lessMotion, addEventListener() {}, removeEventListener() {} }),
-});
-Object.assign(globalThis, observers);
 /** The page's own timers go by the clock of the test, as its pictures do. */
 let clock = 1000;
 const timers = new Map<number, { due: number; run: () => void }>();
