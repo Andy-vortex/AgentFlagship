@@ -108,12 +108,13 @@ async fn look(cwd: &Path, base: &str, sha: &str) -> (Value, Option<Ended>) {
 }
 
 async fn fill(cwd: &Path, base: &str, sha: &str, plan: &mut Value) -> Result<(), Stop> {
-    let answers = Answers::within(GIT_LIMIT);
+    let answers = Answers::of_one_check(GIT_LIMIT);
     let listing = answers.root(cwd, base).await?;
     let files: Vec<&str> = listing.iter().map(String::as_str).collect();
     let locks: Vec<&str> = files.iter().copied().filter(|f| manager_of(f).is_some()).collect();
     plan["locks"] = json!(locks);
-    let manifest: Value = serde_json::from_str(&text_of(cwd, base, "package.json").await?).map_err(|_| Stop::No)?;
+    let manifest_text = review::cached_manifest(&answers, cwd, base).await?.filter(|t| t.len() <= GIT_BYTES).ok_or(Stop::No)?;
+    let manifest: Value = serde_json::from_str(&manifest_text).map_err(|_| Stop::No)?;
     // `manifest.packageManager` of `null` throws in the TypeScript kernel.
     if manifest.is_null() {
         return Err(Stop::No);

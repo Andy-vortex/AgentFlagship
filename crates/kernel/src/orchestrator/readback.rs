@@ -541,28 +541,58 @@ fn matches_blob(expected: &str, actual: &str) -> bool {
     expected.split('|').take(2).any(|id| !id.is_empty() && id == actual)
 }
 
+/// Parses `git diff --raw -z` (`:<mode_before> <mode_after> <blob_before> <blob_after> <status>\0<path>\0`)
+/// into `(path, mode_after, blob_after)` records. Returns `None` on malformed output.
+fn parse_raw_changes(raw: &str) -> Option<Vec<(String, String, String)>> {
+    let mut fields = raw.split_terminator('\0');
+    let mut out = Vec::new();
+    while let Some(head) = fields.next() {
+        let path = fields.next()?.to_string();
+        let parts: Vec<&str> = head.strip_prefix(':')?.split(' ').collect();
+        let &[_mode_before, mode_after, _blob_before, blob_after, _status] = parts.as_slice() else {
+            return None;
+        };
+        out.push((path, mode_after.to_string(), blob_after.to_string()));
+    }
+    Some(out)
+}
+
 /// The staged commit `snapshot` must change exactly the files that were read back, with the same
 /// content (`DeliveryChangedError` otherwise). Read-only Git calls in `cwd`.
 pub async fn verify_staged(cwd: &Path, expected_base: &str, snapshot: &str, blobs: &Blobs) -> Result<(), GitError> {
-    let answers = Answers::within(GIT_TIME_LIMIT);
-    let actual = answers.changed(cwd, expected_base, snapshot).await?;
-    if actual.len() != blobs.len() {
+    verify_staged_in(&Answers::within(GIT_TIME_LIMIT), cwd, expected_base, snapshot, blobs).await.map(|_| ())
+}
+
+/// [`verify_staged`] reusing `answers` and returning the verified changed file paths from one `git diff --raw -z`.
+pub(super) async fn verify_staged_in(
+    answers: &Answers,
+    cwd: &Path,
+    expected_base: &str,
+    snapshot: &str,
+    blobs: &Blobs,
+) -> Result<Vec<String>, GitError> {
+    let raw = answers.raw_changes(cwd, expected_base, snapshot).await?;
+    let records = parse_raw_changes(&raw).ok_or_else(|| {
+        GitError::NoAnswer(crate::worktree::NoAnswer {
+            ended: crate::worktree::Ended::Exited,
+            words: format!("unexpected output: {}", raw.chars().take(80).collect::<String>()),
+        })
+    })?;
+    let actual: Vec<String> = records.iter().map(|(path, _, _)| path.clone()).collect();
+    if records.len() != blobs.len() {
         return Err(GitError::DeliveryChanged(actual));
     }
-    for file in actual {
-        let entry = answers.entry(cwd, snapshot, &file).await?;
-        let same = match (&entry, blobs.get(&file).map(String::as_str)) {
-            (None, Some("deleted")) => true,
-            (Some(entry), Some(blob)) => {
-                matches!(entry.mode.as_str(), "100644" | "100755") && entry.kind == "blob" && matches_blob(blob, &entry.id)
-            }
+    for (file, mode_after, blob_after) in records {
+        let same = match (mode_after.as_str(), blobs.get(&file).map(String::as_str)) {
+            ("000000", Some("deleted")) => true,
+            ("100644" | "100755", Some(blob)) => matches_blob(blob, &blob_after),
             _ => false,
         };
         if !same {
             return Err(GitError::DeliveryChanged(vec![file]));
         }
     }
-    Ok(())
+    Ok(actual)
 }
 
 #[cfg(test)]

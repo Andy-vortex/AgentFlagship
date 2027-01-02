@@ -5,7 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -357,11 +358,42 @@ fn package_script(manifest: &str, name: &str) -> Option<String> {
     parsed["scripts"][name].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 16 * 1024).map(str::to_string)
 }
 
+/// Short-lived cache of `package.json` read from an immutable base commit during a review
+/// (`preflight` → `trusted_commands` → `run_trusted_checks`). Cleared on any git write in `git_run`
+/// and when `run_trusted_checks` finishes.
+static MANIFEST_CACHE: LazyLock<Mutex<HashMap<(PathBuf, String), String>>> = LazyLock::new(Default::default);
+const MANIFEST_CACHE_MAX: usize = 16;
+
+pub(crate) fn clear_manifest_cache_for(cwd: &Path) {
+    let real = super::git_run::realpath(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    MANIFEST_CACHE.lock().unwrap_or_else(|p| p.into_inner()).retain(|(dir, _), _| dir != &real);
+}
+
+/// Reads `package.json` at immutable commit `commit`, reusing the value read earlier in the same review
+/// after verifying the disk gate (`check_gate`).
+pub(crate) async fn cached_manifest(answers: &Answers, cwd: &Path, commit: &str) -> Result<Option<String>, NoAnswer> {
+    answers.check_gate(cwd)?;
+    let key = (super::git_run::realpath(cwd).unwrap_or_else(|_| cwd.to_path_buf()), commit.to_string());
+    if let Some(hit) = MANIFEST_CACHE.lock().unwrap_or_else(|p| p.into_inner()).get(&key).cloned() {
+        return Ok(Some(hit));
+    }
+    let found = answers.content(cwd, commit, "package.json").await?;
+    if let Some(ref text) = found {
+        let mut cache = MANIFEST_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        if cache.len() >= MANIFEST_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(key, text.clone());
+    }
+    Ok(found)
+}
+
 /// The commands a check run would start, read from the trusted base commit
 /// (`trustedScriptCommandSet`). `Err` when git gave no answer: that is not "no command", which would
 /// also pass over the user's consent to them.
 pub async fn trusted_commands(cwd: &Path, base: &str, names: &[String]) -> Result<Vec<Command>, NoAnswer> {
-    let Some(manifest) = Answers::within(Duration::from_secs(10)).content(cwd, base, "package.json").await? else { return Ok(vec![]) };
+    let answers = Answers::within(Duration::from_secs(10));
+    let Some(manifest) = cached_manifest(&answers, cwd, base).await? else { return Ok(vec![]) };
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     Ok(consent::package_script_commands(&manifest, &names))
 }
@@ -373,9 +405,10 @@ pub async fn trusted_commands(cwd: &Path, base: &str, names: &[String]) -> Resul
 /// clean candidate looked changed. These two settings only convert line endings; they run nothing.
 async fn checkout_line_endings(cwd: &Path, limit: Duration) -> Result<Vec<String>, NoAnswer> {
     let answers = Answers::within(limit);
+    let found = answers.settings(cwd, &["core.autocrlf", "core.eol"]).await?;
     let mut args = Vec::new();
     for (key, allowed) in [("core.autocrlf", &["true", "false", "input"][..]), ("core.eol", &["lf", "crlf", "native"][..])] {
-        let value = answers.setting(cwd, key).await?.unwrap_or_default().to_ascii_lowercase();
+        let value = found.get(key).and_then(|v| v.as_deref()).unwrap_or_default().to_ascii_lowercase();
         if allowed.contains(&value.as_str()) {
             args.extend(["-c".to_string(), format!("{key}={value}")]);
         }
@@ -425,23 +458,29 @@ pub async fn run_trusted_checks(
             return names.iter().map(|n| silent(n, &no)).collect();
         }
     };
-    let answers = Answers::with(env.clone(), line_endings, git_limit);
+    let answers = Answers::with_cache(env.clone(), line_endings, git_limit);
     let results: Result<Vec<Check>, NoAnswer> = async {
-        let matches_candidate =
-            async || Ok::<_, NoAnswer>(answers.head(&cwd).await? == candidate && answers.status(&cwd).await?.is_clean());
-        match answers.place(&cwd).await? {
-            Place::Nowhere | Place::Unborn | Place::Adrift => {
+        let mut initial_head = if let Some((Place::Branch { sha, .. }, top)) = answers.target_place(&cwd).await? {
+            if super::git_run::realpath(&top).ok().as_deref() != Some(cwd.as_path()) {
                 return Ok(names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect());
             }
-            Place::Detached { .. } | Place::Branch { .. } => {}
-        }
-        if super::git_run::realpath(&answers.top(&cwd).await?).ok().as_deref() != Some(cwd.as_path()) {
-            return Ok(names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect());
-        }
+            Some(sha)
+        } else {
+            let sha = match answers.place(&cwd).await? {
+                Place::Nowhere | Place::Unborn | Place::Adrift => {
+                    return Ok(names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect());
+                }
+                Place::Detached { sha } | Place::Branch { sha, .. } => sha,
+            };
+            if super::git_run::realpath(&answers.top(&cwd).await?).ok().as_deref() != Some(cwd.as_path()) {
+                return Ok(names.iter().map(|n| record(n, "检查路径不是 Git 工作区根目录。")).collect());
+            }
+            Some(sha)
+        };
         if !answers.are_commits(&cwd, &[base]).await? {
             return Ok(names.iter().map(|n| record(n, "无法验证可信基础提交。")).collect());
         }
-        let manifest = answers.content(&cwd, base, "package.json").await?.filter(|m| m.len() <= CHECK_OUTPUT_BYTES);
+        let manifest = cached_manifest(&answers, &cwd, base).await?.filter(|m| m.len() <= CHECK_OUTPUT_BYTES);
         let Some(manifest) = manifest else {
             return Ok(names.iter().map(|n| record(n, "可信基础提交缺少完整的 package.json。")).collect());
         };
@@ -456,7 +495,14 @@ pub async fn run_trusted_checks(
                 out.push(record(name, "检查未获授权或不在允许列表内。"));
                 continue;
             }
-            let same = match matches_candidate().await {
+            let same = match initial_head.take() {
+                Some(sha) => Ok(sha == candidate && answers.status(&cwd).await?.is_clean()),
+                None => match answers.head(&cwd).await {
+                    Ok(sha) => Ok(sha == candidate && answers.status(&cwd).await?.is_clean()),
+                    Err(no) => Err(no),
+                },
+            };
+            let same = match same {
                 Ok(same) => same,
                 Err(no) => {
                     out.push(silent(name, &no));
@@ -488,8 +534,17 @@ pub async fn run_trusted_checks(
             let check =
                 Spec::new("npm", ["--offline", "--ignore-scripts", "--no-workspaces", "run", name]).env(env.clone()).contain_subtree();
             let result = run(check, &cwd, limit).await;
+            // The check command ran and may have modified the work tree: invalidate all cached answers before re-checking.
+            answers.clear();
             // Without an answer the result is not known to be the candidate's: it does not count.
-            let after = if result.code.is_some() { matches_candidate().await } else { Ok(false) };
+            let after = if result.code.is_some() {
+                match answers.head(&cwd).await {
+                    Ok(sha) => Ok(sha == candidate && answers.status(&cwd).await?.is_clean()),
+                    Err(no) => Err(no),
+                }
+            } else {
+                Ok(false)
+            };
             let unanswered = after.as_ref().err().map(|no| silent(name, no)).unwrap_or_default();
             let stable = after == Ok(true);
             let script = trusted.unwrap_or_default();
@@ -537,6 +592,7 @@ pub async fn run_trusted_checks(
     }
     .await;
     let results = results.unwrap_or_else(|no| names.iter().map(|n| silent(n, &no)).collect());
+    clear_manifest_cache_for(&cwd);
     let _ = std::fs::remove_dir_all(&scratch);
     for check in results.iter().filter(|c| c.exit_code.is_none() && !c.environment_missing) {
         let start = check.output.char_indices().rev().nth(599).map_or(0, |(i, _)| i);

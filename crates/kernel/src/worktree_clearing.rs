@@ -23,7 +23,8 @@ use super::leftovers::{Item, Report, ask, look, look_past_ignored, name_of, same
 use super::leftovers::{Whereabouts, whereabouts};
 use super::removing::{Nothing, take_away};
 use super::{
-    Answers, Context, GIT_TIME_LIMIT, Left, Place, Preserved, Still, Worktrees, answers, delete_branch, disk, git, turn, unlink_shared_dirs,
+    Answers, Context, GIT_TIME_LIMIT, Left, Place, Preserved, Still, Worktrees, answers, delete_branch, delete_branch_in, disk, git, turn,
+    unlink_shared_dirs,
 };
 use crate::logging;
 use crate::util;
@@ -54,14 +55,15 @@ fn only_its_branch(found: &str) -> String {
     format!("成员的工作目录已经不在了，它的分支没有动：{found}")
 }
 
-/// The commit that the branch of the member is at, and of those that no other branch or tag has than this one, which goes
-/// with the folder, the last, in words. Neither the one it began with nor what `pinned` keeps is among them.
-async fn only_on_its_branch(context: &Context, pinned: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
-    let Some(branch) = &context.branch_name else { return Ok((None, None)) };
+/// The commit that the branch of the member is at, the common git folder, and of those commits that no other branch or
+/// tag has than this one, which goes with the folder, the last, in words. Neither the one it began with nor what
+/// `pinned` keeps is among them.
+async fn only_on_its_branch(context: &Context, pinned: Option<&str>) -> Result<(Option<String>, Option<String>, Option<String>), String> {
+    let Some(branch) = &context.branch_name else { return Ok((None, None, None)) };
     let (answers, workspace) = (Answers::never_reused(), &context.workspace_path);
     let unsure = |why: String| format!("没能确认分支 {branch} 上有没有别处没有的提交：{why}");
     let Some(tip) = answers.tip(workspace, &format!("refs/heads/{branch}")).await.map_err(|e| unsure(e.to_string()))? else {
-        return Ok((None, None));
+        return Ok((None, None, None));
     };
     let common = answers.common_dir(workspace).await.map_err(|e| unsure(e.to_string()))?;
     let common = common.ok_or_else(|| unsure("项目里没有 git 仓库".into()))?;
@@ -74,7 +76,7 @@ async fn only_on_its_branch(context: &Context, pinned: Option<&str>) -> Result<(
     let only = only.trim();
     let told = || format!("有提交只在成员自己的分支 {branch} 上：{}", only.chars().take(12).collect::<String>());
     let told = (!only.is_empty()).then(told);
-    Ok((Some(tip), told))
+    Ok((Some(tip), Some(common), told))
 }
 
 fn item(context: &Context) -> Item {
@@ -90,6 +92,8 @@ struct Seen {
     all: String,
     /// The commit of the member's branch.
     tip: Option<String>,
+    /// The common git folder resolved during the check, reused when deleting the branch.
+    common: Option<String>,
 }
 
 /// `Ok`: nothing is lost with the work tree and its branch that counts `when`. `Err`: what would be, or what cannot be told.
@@ -100,9 +104,11 @@ async fn only_here(context: &Context, when: When, pinned: Option<&str>) -> Resul
         When::Uncollected => look(&item(context)).await,
     };
     let mut tip = None;
+    let mut common = None;
     match commits {
-        Ok((at, found)) => {
+        Ok((at, dir, found)) => {
             tip = at;
+            common = dir;
             report.lost.extend(found);
         }
         Err(why) => report.unclear.push(why),
@@ -112,7 +118,7 @@ async fn only_here(context: &Context, when: When, pinned: Option<&str>) -> Resul
         return Err(report.lost.into_iter().chain(report.unclear).collect::<Vec<_>>().join("；"));
     }
     let all = report.seen.ok_or("没能把里面看全")?;
-    Ok(Seen { ignored, all, tip })
+    Ok(Seen { ignored, all, tip, common })
 }
 
 /// What is there of a member's work tree and its branch, under the names they have.
@@ -263,7 +269,7 @@ impl Worktrees {
             return Err(NoRoom { why, now: Now { context: context.clone(), folder: Folder::Gone } });
         }
         if let Some((branch, Some(tip))) = branch
-            && let Err(why) = delete_branch(workspace, branch, Some(tip), GIT_TIME_LIMIT).await.done()
+            && let Err(why) = delete_branch_in(workspace, seen.common.as_deref(), branch, Some(tip), GIT_TIME_LIMIT).await.done()
         {
             let rest = rest.map(|rest| format!("；{rest}")).unwrap_or_default();
             let why = format!("成员的工作目录收掉了，但是没能删除旧分支 `{branch}`（{}）{rest}", why.told());

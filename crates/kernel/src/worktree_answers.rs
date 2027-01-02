@@ -74,7 +74,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::gate::{self, About};
-use super::{Ended, GIT_TIME_LIMIT, Git, git_env, run_git, turn};
+use super::{Ended, GIT_TIME_LIMIT, Git, git_env, run_git};
 use crate::process::Env;
 
 /// Git did not say. `words` is what it printed when it ended with an error of its own.
@@ -251,6 +251,25 @@ impl Status {
         }
         found
     }
+
+    /// Splits status entries into `(tracked, untracked)` paths (including old paths of renames/copies).
+    pub fn partitioned(&self) -> (Vec<String>, Vec<String>) {
+        let mut tracked = BTreeSet::new();
+        let mut untracked = BTreeSet::new();
+        let mut fields = self.0.split('\0');
+        while let Some(field) = fields.next() {
+            let (Some(kind), Some(path)) = (field.get(..2), field.get(3..)) else { continue };
+            if kind == "??" {
+                untracked.insert(path.to_string());
+            } else {
+                tracked.insert(path.to_string());
+                if kind.contains(['R', 'C']) {
+                    tracked.extend(fields.next().map(str::to_string));
+                }
+            }
+        }
+        (tracked.into_iter().collect(), untracked.into_iter().collect())
+    }
 }
 
 /// What Git said to a command, by the folder it ran in and its arguments.
@@ -342,6 +361,18 @@ impl Answers {
         Answers { env, settings, ..Answers::within(limit) }
     }
 
+    /// As [`Answers::with`], remembering read-only answers until [`Answers::clear`].
+    pub(crate) fn with_cache(env: Env, settings: Vec<String>, limit: Duration) -> Answers {
+        Answers { given: Some(Default::default()), ..Answers::with(env, settings, limit) }
+    }
+
+    /// Drops every remembered answer, so what follows is asked anew.
+    pub fn clear(&self) {
+        if let Some(given) = &self.given {
+            given.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        }
+    }
+
     /// Git reads this file as the user's settings, and no settings of the computer: what a test sees is then the
     /// same on every computer.
     #[cfg(test)]
@@ -408,6 +439,11 @@ impl Answers {
             self.keep(cwd, &[&looked], &Heard { text: String::new(), complaint: String::new() });
         }
         Ok(())
+    }
+
+    /// Disk-only gate check without spawning git.
+    pub(crate) fn check_gate(&self, cwd: &Path) -> Said<()> {
+        self.gate(cwd, About::Anything)
     }
 
     /// The type of each object, `None` where Git says "missing", which is no "no" yet.
@@ -486,7 +522,7 @@ impl Answers {
 
     /// What a command prints that has nothing to say when there is nothing.
     async fn text(&self, cwd: &Path, args: &[&str]) -> Said<String> {
-        let heard = self.anew(cwd, args).await?;
+        let heard = self.ask(cwd, args).await?;
         if heard.text.is_empty() { self.no(cwd, &heard, String::new()).await } else { Ok(heard.text) }
     }
 
@@ -506,14 +542,28 @@ impl Answers {
     /// Where the folder is in Git, with one command as long as it is on a commit.
     pub async fn place(&self, cwd: &Path) -> Said<Place> {
         let silent = match self.ask(cwd, &STANDING).await {
-            Ok(Heard { text: out, .. }) => {
+            Ok(Heard { text: out, complaint }) => {
                 // From the end: only the folder can hold a line break of its own.
                 let mut from_end = line(&out).rsplitn(3, '\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
                 return match (from_end.next(), from_end.next(), from_end.next()) {
-                    (Some("HEAD"), Some(sha), Some(_)) if is_id(sha) => Ok(Place::Detached { sha: sha.into() }),
+                    (Some("HEAD"), Some(sha), Some(common)) if is_id(sha) => {
+                        if Path::new(common).is_absolute() {
+                            self.keep(
+                                cwd,
+                                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                &Heard { text: format!("{common}\n"), complaint },
+                            );
+                        }
+                        Ok(Place::Detached { sha: sha.into() })
+                    }
                     (Some(branch), Some(sha), Some(common))
                         if is_id(sha) && branch.starts_with("refs/heads/") && Path::new(common).is_absolute() =>
                     {
+                        self.keep(
+                            cwd,
+                            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            &Heard { text: format!("{common}\n"), complaint },
+                        );
                         Ok(Place::Branch { common: common.into(), branch: branch.into(), sha: sha.into() })
                     }
                     _ => Err(garbled(&out)),
@@ -529,6 +579,48 @@ impl Answers {
             return Ok(Place::Nowhere);
         }
         self.without_commit(cwd).await?.ok_or(silent)
+    }
+
+    /// Combines `place`, `in_work_tree` and `top` into one `rev-parse` for the common case of a branch
+    /// work tree. Returns `Ok(None)` when the folder is not on a branch inside a work tree (or the
+    /// output is not a simple 5-line answer), so the caller falls back to the individual questions.
+    pub(crate) async fn target_place(&self, cwd: &Path) -> Said<Option<(Place, PathBuf)>> {
+        const TARGET: [&str; 8] = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--show-toplevel",
+            "--is-inside-work-tree",
+            "HEAD^{commit}",
+            "--symbolic-full-name",
+            "HEAD",
+        ];
+        let heard = match self.ask(cwd, &TARGET).await {
+            Ok(heard) => heard,
+            Err(silent) if silent.ended == Ended::Exited => return Ok(None),
+            Err(silent) => return Err(silent),
+        };
+        let lines: Vec<&str> = line(&heard.text).split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+        let [common, top, inside, sha, branch] = lines.as_slice() else {
+            return Ok(None);
+        };
+        if *inside != "true"
+            || !is_id(sha)
+            || !branch.starts_with("refs/heads/")
+            || !Path::new(common).is_absolute()
+            || !Path::new(top).is_absolute()
+        {
+            return Ok(None);
+        }
+        self.keep(
+            cwd,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            &Heard { text: format!("{common}\n"), complaint: heard.complaint.clone() },
+        );
+        self.keep(cwd, &["rev-parse", "--show-toplevel"], &Heard { text: format!("{top}\n"), complaint: heard.complaint.clone() });
+        self.keep(cwd, &["rev-parse", "--is-inside-work-tree"], &Heard { text: "true\n".into(), complaint: heard.complaint.clone() });
+        self.keep(cwd, &STANDING, &Heard { text: format!("{common}\n{sha}\n{branch}\n"), complaint: heard.complaint });
+        Ok(Some((Place::Branch { common: (*common).into(), branch: (*branch).into(), sha: (*sha).into() }, PathBuf::from(top))))
     }
 
     /// The common Git folder, `None` in no repository.
@@ -583,6 +675,9 @@ impl Answers {
 
     /// Whether `tip` is `commit` or has it below.
     pub async fn contains(&self, cwd: &Path, tip: &str, commit: &str) -> Said<bool> {
+        if self.given.is_some() && tip == commit && is_id(tip) {
+            return Ok(true);
+        }
         let without = format!("^{tip}");
         let args = ["rev-list", "--count", "--max-count=1", commit, &without, "--"];
         if self.earlier(cwd, &args).is_some() {
@@ -720,7 +815,8 @@ impl Answers {
             return Ok(Some(found));
         }
         // While one is being made it would name half of it.
-        let turn = turn(cwd, self.limit).await.map_err(|silent| silent.heard().unwrap_err())?;
+        let common = self.common_dir(cwd).await?;
+        let turn = super::turn_for(common.as_deref()).await;
         let list = run_git(cwd, &WORK_TREES, self.limit, self.env.clone(), None).await.heard()?;
         let found = Self::listed_trees(&list.text)?.into_iter().find(is_it);
         if found.is_none() {
@@ -956,6 +1052,9 @@ impl Answers {
 
     /// `git diff --raw -z` between two commits.
     pub async fn raw_changes(&self, cwd: &Path, from: &str, to: &str) -> Said<String> {
+        if from == to {
+            return Ok(String::new());
+        }
         let args = ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", from, to, "--"];
         self.text(cwd, &args).await
     }
@@ -987,9 +1086,30 @@ impl Answers {
     /// The text of a file in a commit, `None` when there is no such file.
     pub async fn content(&self, cwd: &Path, commit: &str, file: &str) -> Said<Option<String>> {
         match self.entry(cwd, commit, file).await? {
-            Some(entry) if entry.kind == "blob" => Ok(Some(self.anew(cwd, &["cat-file", "blob", &entry.id]).await?.text)),
+            Some(entry) if entry.kind == "blob" => Ok(Some(self.ask(cwd, &["cat-file", "blob", &entry.id]).await?.text)),
             _ => Ok(None),
         }
+    }
+
+    /// Reads several Git settings in one `git config --list -z` call. Last entry wins per key, matching `config --get`.
+    pub(crate) async fn settings(&self, cwd: &Path, keys: &[&str]) -> Said<HashMap<String, Option<String>>> {
+        self.gate(cwd, About::Anything)?;
+        let out = self.ask(cwd, &["config", "--list", "-z"]).await?;
+        if !out.complaint.is_empty() {
+            return Err(NoAnswer { ended: Ended::Exited, words: out.complaint });
+        }
+        let wanted: HashMap<String, &str> = keys.iter().map(|k| (k.to_ascii_lowercase(), *k)).collect();
+        let mut found: HashMap<String, Option<String>> = keys.iter().map(|k| ((*k).to_string(), None)).collect();
+        for entry in out.text.split('\0').filter(|e| !e.is_empty()) {
+            let (raw_key, value) = match entry.split_once('\n') {
+                Some((k, v)) => (k, v),
+                None => (entry, ""),
+            };
+            if let Some(&orig) = wanted.get(&raw_key.to_ascii_lowercase()) {
+                found.insert(orig.to_string(), (!value.is_empty()).then(|| value.to_string()));
+            }
+        }
+        Ok(found)
     }
 
     /// A setting, `None` when it is not set.

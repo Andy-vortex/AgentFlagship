@@ -99,6 +99,8 @@ mod dlv2d_tests;
 #[cfg(test)]
 mod dlv2e_tests;
 #[cfg(test)]
+mod git_calls_tests;
+#[cfg(test)]
 mod git_held_tests;
 #[cfg(test)]
 pub(crate) mod git_landing_tests;

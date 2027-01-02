@@ -485,6 +485,7 @@ async fn commands_that_could_not_be_read_are_not_no_commands() {
     let names = ["test".to_string()];
     assert!(trusted_commands(&dir, &without, &names).await.unwrap().is_empty(), "there really are none");
     assert_eq!(trusted_commands(&dir, &with, &names).await.unwrap().len(), 1);
+    super::review::clear_manifest_cache_for(&dir);
     for (end, ended) in [(End::TimedOut, Ended::TimedOut), (End::NotFound, Ended::Missing), (End::NotStarted, Ended::Broken)] {
         let _silence = pretend(end, in_dir(&dir, &["cat-file"]));
         assert_eq!(trusted_commands(&dir, &with, &names).await.unwrap_err().ended, ended);
@@ -515,7 +516,7 @@ async fn a_check_around_a_silent_git_has_no_result_and_says_why() {
     let check = async || run_trusted_checks(&dir, &sha, &sha, &names, &names, |_| true, Duration::from_secs(30)).await.remove(0);
     let base = format!("{sha}^{{commit}}");
     let steps =
-        [&["--get", "core.eol"][..], &["--show-toplevel"], &[base.as_str()], &["cat-file"], &["HEAD^{commit}"], &["status"], &["ls-files"]];
+        [&["config", "--list"][..], &["--show-toplevel"], &[base.as_str()], &["cat-file"], &["HEAD^{commit}"], &["status"], &["ls-files"]];
     let mut last = None;
     for step in steps {
         let silence = pretend(End::TimedOut, in_dir(&dir, step));
@@ -596,7 +597,7 @@ async fn a_read_back_that_git_did_not_answer_is_not_a_changed_delivery() {
     let first = git(&dir, &["rev-parse", "HEAD"]).await;
     let second = commit(&dir, "新.txt", "x\n").await;
     let blobs: super::readback::Blobs = [("新.txt".to_string(), git(&dir, &["rev-parse", "HEAD:新.txt"]).await)].into();
-    for word in ["diff", "ls-tree"] {
+    for word in ["diff", "--raw"] {
         let _silence = pretend(End::TimedOut, in_dir(&dir, &[word]));
         let got = super::readback::verify_staged(&dir, &first, &second, &blobs).await;
         assert_eq!(got, Err(GitError::NoAnswer(Ended::TimedOut.into())), "{word}");

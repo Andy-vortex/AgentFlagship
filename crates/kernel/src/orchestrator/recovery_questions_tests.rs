@@ -17,10 +17,18 @@ use crate::worktree::{Worktrees, started};
 type Questions = BTreeSet<(PathBuf, String)>;
 
 const STANDING: &str = "rev-parse --path-format=absolute --git-common-dir HEAD --symbolic-full-name HEAD";
+const COMMON_DIR: &str = "rev-parse --path-format=absolute --git-common-dir";
 const LIST: &str = "worktree list --porcelain -z";
 const STATUS: &str =
     "--no-optional-locks status --porcelain=v1 -z --branch --no-ahead-behind --untracked-files=all --ignore-submodules=none";
 const COMMIT: &str = "rev-parse --verify --end-of-options ";
+
+fn is_self_contains(q: &str) -> bool {
+    let Some(rest) = q.strip_prefix("rev-list --count --max-count=1 ") else { return false };
+    let Some(rest) = rest.strip_suffix(" --") else { return false };
+    let Some((a, b)) = rest.split_once(" ^") else { return false };
+    a == b && (a.len() == 40 || a.len() == 64) && a.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
 
 /// What the commands asked, one entry per fact, however many facts one command answered.
 fn questions(started: &started::Started) -> Questions {
@@ -52,10 +60,18 @@ async fn same(state: &Shared, run: &Value, active: bool, label: &str) -> Value {
     let before = seen(before.map_err(|e| e.message).unwrap()).await;
     let now = seen(now.map_err(|e| e.message).unwrap()).await;
     assert_eq!(now, before, "{label}");
-    let left_out: Vec<_> = questions(&asked_before).difference(&questions(&asked)).cloned().collect();
+    let asked_now = questions(&asked);
+    let asked_before_q = questions(&asked_before);
+    let redundant =
+        |(cwd, q): &(PathBuf, String)| is_self_contains(q) || (q == COMMON_DIR && asked_now.contains(&(cwd.clone(), STANDING.to_string())));
+    assert!(!asked_now.iter().any(redundant), "{label}: redundant question asked again: {asked_now:#?}");
+    let left_out: Vec<_> = asked_before_q.difference(&asked_now).cloned().collect();
     // Of several commits the check before asked for the good ones first; one name that is no SHA refuses them all.
     let refused = now.0["reason"].as_str().unwrap().contains("提交记录对不上");
-    assert!(left_out.iter().all(|(_, q)| refused && q.starts_with(COMMIT)), "{label}: not asked any more: {left_out:#?}");
+    assert!(
+        left_out.iter().all(|item @ (_, q)| redundant(item) || (refused && q.starts_with(COMMIT))),
+        "{label}: not asked any more: {left_out:#?}"
+    );
     now.0
 }
 
@@ -145,7 +161,7 @@ async fn a_look_at_an_interrupted_run_asks_each_question_once_and_leaves_none_ou
     let diff = "diff --no-ext-diff --no-textconv --name-only -z --no-renames --ignore-submodules=none";
     let mut expected = Questions::new();
     for (folder, more) in [
-        (ws, vec![LIST.to_string(), STATUS.into(), "rev-parse --path-format=absolute --git-common-dir".into()]),
+        (ws, vec![LIST.to_string(), STATUS.into()]),
         (
             candidate,
             vec![
@@ -153,8 +169,6 @@ async fn a_look_at_an_interrupted_run_asks_each_question_once_and_leaves_none_ou
                 format!("{COMMIT}{base}^{{commit}}"),
                 format!("{COMMIT}{sha}^{{commit}}"),
                 ancestor(base, sha),
-                ancestor(base, base),
-                ancestor(sha, sha),
                 format!("{diff} {base} {sha} --"),
                 format!("log --format= --name-only -z --no-renames --diff-merges=first-parent {base}..{sha} --"),
             ],
@@ -165,7 +179,6 @@ async fn a_look_at_an_interrupted_run_asks_each_question_once_and_leaves_none_ou
                 format!("{COMMIT}{base}^{{commit}}"),
                 format!("{COMMIT}{sha}^{{commit}}"),
                 ancestor(base, sha),
-                ancestor(sha, sha),
                 format!("--no-optional-locks {diff} --cached {sha} --"),
                 format!("--no-optional-locks {diff} --"),
                 "ls-files --others --exclude-standard -z --".into(),
@@ -176,7 +189,14 @@ async fn a_look_at_an_interrupted_run_asks_each_question_once_and_leaves_none_ou
         expected.extend([STANDING.to_string()].into_iter().chain(more).map(|q| (folder.clone(), q)));
     }
     assert_eq!(questions(&asked), expected);
-    assert_eq!(questions(&asked_before), expected);
+    let mut expected_before = expected.clone();
+    expected_before.extend([
+        (ws.clone(), COMMON_DIR.into()),
+        (candidate.clone(), ancestor(base, base)),
+        (candidate.clone(), ancestor(sha, sha)),
+        (attempt.clone(), ancestor(sha, sha)),
+    ]);
+    assert_eq!(questions(&asked_before), expected_before);
 
     // The next look asks all of it again, and sees what changed since.
     let (_, again) = ask().await;

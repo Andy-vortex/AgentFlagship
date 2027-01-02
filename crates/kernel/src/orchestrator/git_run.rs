@@ -84,10 +84,13 @@ async fn act(cwd: &Path, args: &[&str]) -> R<()> {
 }
 
 async fn act_within(cwd: &Path, args: &[&str], limit: Duration) -> R<()> {
-    worktree::git_limited(cwd, args, limit).await.done().map_err(|why| match why.ended {
+    super::review::clear_manifest_cache_for(cwd);
+    let res = worktree::git_limited(cwd, args, limit).await.done().map_err(|why| match why.ended {
         Ended::Exited => GitError::Failed(format!("git {} 没有做成：{why}", args.first().unwrap_or(&""))),
         _ => GitError::NoAnswer(why),
-    })
+    });
+    super::review::clear_manifest_cache_for(cwd);
+    res
 }
 
 /// `realpath`, without the `\\?\` prefix Windows adds to canonical paths.
@@ -191,11 +194,11 @@ pub fn assert_scope(changed: &[String], scope: Option<&[String]>) -> R<()> {
     if files.is_empty() { Ok(()) } else { Err(GitError::OutOfScope { files, merging: None }) }
 }
 
-async fn assert_history_scope(cwd: &Path, base: &str, tip: &str, scope: Option<&[String]>) -> R<()> {
+async fn assert_history_scope(answers: &Answers, cwd: &Path, base: &str, tip: &str, scope: Option<&[String]>) -> R<()> {
     if scope.is_none() {
         return Ok(());
     }
-    assert_scope(&anew().touched(cwd, base, tip).await?, scope)
+    assert_scope(&answers.touched(cwd, base, tip).await?, scope)
 }
 
 /// The approval facts a recovery checks the Git state against (`RecoveryGitBase`).
@@ -467,8 +470,18 @@ impl RunIntegration {
     /// The project a run can start on, or why it cannot; changes nothing.
     pub async fn target(workspace_path: &Path) -> R<Base> {
         worktree::can_look(workspace_path).map_err(GitError::NoStart)?;
-        let answers = anew();
-        let at = standing(&answers, &realpath(workspace_path)?).await?;
+        let answers = Answers::of_one_check(GIT_TIME_LIMIT);
+        let real = realpath(workspace_path)?;
+        if let Some((Place::Branch { common, branch, sha }, top)) = answers.target_place(&real).await? {
+            let workspace = realpath(&top)?;
+            return Ok(Base {
+                workspace: text(&workspace),
+                repository: text(&realpath(&common)?),
+                original_branch: branch,
+                original_sha: sha,
+            });
+        }
+        let at = standing(&answers, &real).await?;
         // There is no top to ask for in the storage of a repository.
         if !answers.in_work_tree(workspace_path).await? {
             return Err(GitError::NoStart(NoStart::Storage));
@@ -678,10 +691,13 @@ impl RunIntegration {
     }
 
     async fn assert_candidate(&self, state: &State) -> R<()> {
+        self.assert_candidate_in(&anew(), state).await
+    }
+
+    async fn assert_candidate_in(&self, answers: &Answers, state: &State) -> R<()> {
         if state.closed || state.removed {
             return fail("存放成果的工作目录已经收掉了");
         }
-        let answers = anew();
         let at = answers.place(&self.execution_path).await?;
         let ours = matches!(&at, Place::Branch { branch, sha, .. }
             if branch.strip_prefix("refs/heads/") == Some(self.candidate_branch.as_str()) && *sha == state.integrated);
@@ -691,12 +707,11 @@ impl RunIntegration {
         Ok(())
     }
 
-    async fn child_head(&self, ctx: &Context, cwd: &Path) -> R<String> {
+    async fn child_head_in(&self, answers: &Answers, ctx: &Context, cwd: &Path) -> R<String> {
         const OTHER: &str = "成员的工作目录或分支不是派给它的那个";
-        let answers = anew();
         let Place::Branch { branch, sha, .. } = answers.place(cwd).await? else { return fail(OTHER) };
         let is_it = |t: &WorkTree| t.branch.as_ref() == Some(&branch) && same_path(&t.path, cwd);
-        let registered = has_its_entry(&answers, &self.workspace, cwd, &is_it).await?;
+        let registered = has_its_entry(answers, &self.workspace, cwd, &is_it).await?;
         if !registered || Some(branch.as_str()) != ctx.branch_name.as_ref().map(|b| format!("refs/heads/{b}")).as_deref() {
             return fail(OTHER);
         }
@@ -716,30 +731,31 @@ impl RunIntegration {
         }
         let scope = normalize_scope(write_scope)?;
         let scope = scope.as_deref();
-        self.assert_candidate(&state).await?;
+        // Phase 1 (read-only before any git add/commit/merge): share one Answers instance.
+        let pre = Answers::of_one_check(GIT_TIME_LIMIT);
+        self.assert_candidate_in(&pre, &state).await?;
         let cwd = realpath(&ctx.execution_path)?;
-        let answers = anew();
-        let source = realpath(&answers.top(&ctx.workspace_path).await?)?;
-        let child_repository = match answers.common_dir(&cwd).await? {
-            Some(common) => text(&realpath(Path::new(&common))?),
-            None => String::new(),
+        let source = realpath(&pre.top(&ctx.workspace_path).await?)?;
+        let child_repository = match pre.place(&cwd).await? {
+            Place::Branch { common, .. } => text(&realpath(&common)?),
+            Place::Nowhere => String::new(),
+            _ => match pre.common_dir(&cwd).await? {
+                Some(common) => text(&realpath(Path::new(&common))?),
+                None => String::new(),
+            },
         };
         if cwd == self.workspace || cwd == self.execution_path || source != self.workspace || child_repository != self.repository {
             return fail("成员的工作目录不属于这个项目");
         }
-        let child = self.child_head(ctx, &cwd).await?;
-        assert_ancestor(&answers, &cwd, expected_base, &child).await?;
-        assert_ancestor(&answers, &self.execution_path, expected_base, &state.integrated).await?;
-        assert_history_scope(&cwd, expected_base, &child, scope).await?;
-        let tracked = answers.edited(&cwd).await?;
-        let indexed = answers.indexed(&cwd, "HEAD").await?;
-        let untracked: Vec<String> = answers
-            .untracked(&cwd)
-            .await?
+        let child = self.child_head_in(&pre, ctx, &cwd).await?;
+        assert_ancestor(&pre, &cwd, expected_base, &child).await?;
+        assert_ancestor(&pre, &self.execution_path, expected_base, &state.integrated).await?;
+        assert_history_scope(&pre, &cwd, expected_base, &child, scope).await?;
+        let (modified, raw_untracked) = pre.status(&cwd).await?.partitioned();
+        let untracked: Vec<String> = raw_untracked
             .into_iter()
             .filter(|f| !(ctx.shared_links.contains(f) && cwd.join(f).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())))
             .collect();
-        let modified: Vec<String> = tracked.into_iter().chain(indexed).collect();
         let own = |files: &[String]| super::nested::none_in(&cwd, files.iter().map(String::as_str)).map_err(GitError::Failed);
         own(&untracked)?;
         own(&modified)?;
@@ -748,6 +764,7 @@ impl RunIntegration {
         if let Some(why) = untracked.iter().find_map(|file| crate::local::names::not_taken(file)) {
             return fail(why);
         }
+        drop(pre);
         if !modified.is_empty() {
             act(&cwd, &["add", "-u", "--"]).await?;
         }
@@ -756,40 +773,49 @@ impl RunIntegration {
             args.extend(chunk.iter().map(String::as_str));
             act(&cwd, &args).await?;
         }
-        let staged = answers.indexed(&cwd, "HEAD").await?;
+        // Phase 2 (after add, before commit): ask anew.
+        let staged = anew().indexed(&cwd, "HEAD").await?;
         assert_scope(&staged, scope)?;
         if !staged.is_empty() {
             act(&cwd, &["commit", "-m", &format!("chore(agentoffice): stage {branch}")]).await?;
         }
-        let snapshot = self.child_head(ctx, &cwd).await?;
-        assert_ancestor(&answers, &cwd, &child, &snapshot).await?;
-        assert_history_scope(&cwd, &child, &snapshot, scope).await?;
+        // Phase 3 (after commit, before merge): share one read-only Answers instance.
+        let post_commit = Answers::of_one_check(GIT_TIME_LIMIT);
+        let snapshot = self.child_head_in(&post_commit, ctx, &cwd).await?;
+        assert_ancestor(&post_commit, &cwd, &child, &snapshot).await?;
+        assert_history_scope(&post_commit, &cwd, &child, &snapshot, scope).await?;
         // Compare the immutable commit, not another read of a mutable working tree.
-        if let Some(blobs) = &blobs {
-            super::readback::verify_staged(&cwd, expected_base, &snapshot, blobs).await?;
-        }
+        let delivered = if let Some(blobs) = &blobs {
+            super::readback::verify_staged_in(&post_commit, &cwd, expected_base, &snapshot, blobs).await?
+        } else {
+            post_commit.changed(&cwd, expected_base, &snapshot).await?
+        };
         let previous = state.integrated.clone();
-        let delivered = answers.changed(&cwd, expected_base, &snapshot).await?;
         // The member may have committed such files itself.
         own(&delivered)?;
         if delivered.is_empty() {
             return Ok(Staged { sha: previous.clone(), before: previous, files: vec![] });
         }
-        self.assert_candidate(&state).await?;
+        self.assert_candidate_in(&post_commit, &state).await?;
         let exec = &self.execution_path;
-        let merge_base = answers.common_ancestor(exec, &previous, &snapshot).await?;
+        let merge_base = post_commit.common_ancestor(exec, &previous, &snapshot).await?;
         let merged: R<()> = async {
             if merge_base == previous {
-                assert_scope(&answers.changed(exec, &previous, &snapshot).await?, scope)?;
+                if previous == expected_base {
+                    assert_scope(&delivered, scope)?;
+                } else {
+                    assert_scope(&post_commit.changed(exec, &previous, &snapshot).await?, scope)?;
+                }
                 act(exec, &["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", &snapshot]).await?;
             } else if merge_base != snapshot {
                 act(exec, &["merge", "--no-ff", "--no-commit", "--no-autostash", "--no-overwrite-ignore", &snapshot]).await?;
-                assert_scope(&answers.indexed(exec, &previous).await?, scope)?;
+                assert_scope(&anew().indexed(exec, &previous).await?, scope)?;
                 act(exec, &["commit", "--no-edit"]).await?;
             }
             Ok(())
         }
         .await;
+        drop(post_commit);
         if let Err(e) = merged {
             // Git refuses this by itself when no merge was begun.
             let _ = act(exec, &["merge", "--abort"]).await;
@@ -799,8 +825,14 @@ impl RunIntegration {
                 e => GitError::Failed(format!("{branch} 的成果没能收进来：{e}")),
             });
         }
-        state.integrated = answers.head(exec).await?;
-        let files = answers.changed(exec, &previous, &state.integrated).await?;
+        // Phase 4 (after merge): ask anew.
+        let post_merge = Answers::of_one_check(GIT_TIME_LIMIT);
+        state.integrated = post_merge.head(exec).await?;
+        let files = if state.integrated == snapshot && previous == expected_base {
+            delivered
+        } else {
+            post_merge.changed(exec, &previous, &state.integrated).await?
+        };
         Ok(Staged { sha: state.integrated.clone(), before: previous, files })
     }
 

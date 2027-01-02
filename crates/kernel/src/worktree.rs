@@ -203,6 +203,12 @@ async fn turn(cwd: &Path, limit: Duration) -> Result<Option<tokio::sync::OwnedMu
     })
 }
 
+/// Acquires the metadata queue lock directly from an already-resolved common git folder.
+async fn turn_for(common: Option<&str>) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let lock = metadata_lock_for(common?);
+    Some(lock.lock_owned().await)
+}
+
 fn git_env(vars: &[(&str, &str)]) -> Env {
     let mut env = vec![("GIT_TERMINAL_PROMPT".to_string(), Some("0".to_string()))];
     env.extend(vars.iter().map(|(name, value)| (name.to_string(), Some(value.to_string()))));
@@ -447,19 +453,28 @@ pub async fn git_fed(
     exec_git(cwd, args, limit, git_env(vars), Some(input), output).await
 }
 
+fn metadata_lock_for(common: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let key = std::fs::canonicalize(common).unwrap_or_else(|_| PathBuf::from(common));
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut map = LOCKS.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner());
+    map.entry(key).or_default().clone()
+}
+
 /// withWorktreeMetadata: one metadata change at a time per common git folder. `None` outside a
 /// repository; `Err` (git's own result) when git did not say which folder it is, and then the change
 /// must not run: it would run beside another one.
 async fn metadata_lock(cwd: &Path, limit: Duration) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Git> {
+    // When `cwd` itself is already the common git folder (e.g. `worktree_removing::unregister` passes `common`),
+    // reuse it directly without spawning `git rev-parse --git-common-dir`.
+    if disk::is_git_folder(cwd) && answers::absent(&cwd.join("commondir")) {
+        return Ok(Some(metadata_lock_for(&cwd.to_string_lossy())));
+    }
     let key = match Answers::within(limit).common_dir(cwd).await {
         Ok(Some(common)) => common,
         Ok(None) => return Ok(None),
         Err(NoAnswer { ended, words }) => return Err(Git { ok: false, ended, code: None, stdout: String::new(), stderr: words }),
     };
-    let key = std::fs::canonicalize(&key).unwrap_or_else(|_| PathBuf::from(key));
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
-    let mut map = LOCKS.get_or_init(Mutex::default).lock().unwrap_or_else(|p| p.into_inner());
-    Ok(Some(map.entry(key).or_default().clone()))
+    Ok(Some(metadata_lock_for(&key)))
 }
 
 /// Delete a local branch the kernel created, without `git branch -D`: that command always
@@ -470,10 +485,18 @@ async fn metadata_lock(cwd: &Path, limit: Duration) -> Result<Option<Arc<tokio::
 /// git deletes the branch only while it still points there; without it, a missing branch is no
 /// error. Runs in the metadata queue of the common git folder.
 pub async fn delete_branch(cwd: &Path, branch: &str, expected_sha: Option<&str>, limit: Duration) -> Git {
+    delete_branch_in(cwd, None, branch, expected_sha, limit).await
+}
+
+/// [`delete_branch`] reusing an already-resolved `common_dir` for the metadata queue lock.
+pub(crate) async fn delete_branch_in(cwd: &Path, common: Option<&str>, branch: &str, expected_sha: Option<&str>, limit: Duration) -> Git {
     let reference = format!("refs/heads/{branch}");
-    let _turn = match turn(cwd, limit).await {
-        Ok(turn) => turn,
-        Err(silent) => return silent,
+    let _turn = match common {
+        Some(common) => turn_for(Some(common)).await,
+        None => match turn(cwd, limit).await {
+            Ok(turn) => turn,
+            Err(silent) => return silent,
+        },
     };
     let list = run_git(cwd, &["worktree", "list", "--porcelain", "-z"], limit, git_env(&[]), None).await;
     if !list.ok {
