@@ -6,12 +6,14 @@ import { Dialog } from './components/Dialog';
 import { ErrorBanner } from './components/ErrorBanner';
 import { UndoDeleteToast } from './components/UndoDeleteToast';
 import { DeleteConversationDialog } from './components/DeleteConversationDialog';
-import { deferredPanel } from './components/DeferredPanel';
+import { AttachmentPreviewModal } from './components/AttachmentPreviewModal';
+import { LocalFolderDialog } from './components/LocalFolderDialog';
+import { deferredDialog, deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
 import { hasOpenDialog } from './components/dialogLogic.ts';
 import { isNewPress } from './components/heldKeys.ts';
 import { separatorWidthForKey, type SeparatorRange } from './components/separatorKeys.ts';
-import { useProfilePanel } from './components/world/memberProfileEntry.ts';
+import { closeMemberProfile, useProfilePanel } from './components/world/memberProfileEntry.ts';
 import { PayrollToasts } from './components/world/PayrollToasts';
 
 import { TopBar } from './components/TopBar';
@@ -29,61 +31,43 @@ import { useWorldSync } from './world/hooks';
 import { useLocalFolders } from './localFolder';
 
 const InspectorPane = deferredPanel('过程', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
-const SettingsModal = deferredPanel('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
-const CommandPaletteModal = deferredPanel('指令面板', () => import('./components/CommandPaletteModal').then(m=>m.CommandPaletteModal));
-const HistoryDrawer = deferredPanel('历史记录', () => import('./components/HistoryDrawer').then(m=>m.HistoryDrawer));
-const LocalFolderDialog = deferredPanel('本地文件夹', () => import('./components/LocalFolderDialog').then(m=>m.LocalFolderDialog));
-const AttachmentPreviewModal = deferredPanel('附件预览', () => import('./components/AttachmentPreviewModal').then(m=>m.AttachmentPreviewModal));
-const MemberProfileHost = deferredPanel('成员资料', () => import('./components/world/MemberProfilePanel').then(m=>m.MemberProfileHost));
+const SettingsModal = deferredDialog('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
+const CommandPaletteModal = deferredDialog('指令面板', () => import('./components/CommandPaletteModal').then(m=>m.CommandPaletteModal));
+const HistoryDrawer = deferredDialog('历史记录', () => import('./components/HistoryDrawer').then(m=>m.HistoryDrawer), { backdropClassName: 'bg-ao-scrim' });
+const MemberProfileHost = deferredDialog('成员资料', () => import('./components/world/MemberProfilePanel').then(m=>m.MemberProfileHost), { layerClassName: 'top-10 z-50', backdropClassName: 'bg-ao-scrim' });
 const DockedWorkspacePanel = deferredPanel('工作台', () => import('./components/FloatingWorkspaceWindow').then(m=>m.DockedWorkspacePanel));
 const FloatingWorkspaceWindow = deferredPanel('工作台', () => import('./components/FloatingWorkspaceWindow').then(m=>m.FloatingWorkspaceWindow));
 
 // Keep deferred dialog shells mounted after first use so exit animations and focus restoration survive.
 function OnDemandSettings() {
   const open = useOfficeStore(s=>s.settingsModalOpen);
+  const close = useOfficeStore(s=>s.closeSettings);
   const [requested,setRequested] = useState(false);
   if (open && !requested) setRequested(true);
-  return open || requested ? <SettingsModal /> : null;
+  return open || requested ? <SettingsModal open={open} onCancel={close} /> : null;
 }
 
 function OnDemandCommandPalette() {
   const open = useOfficeStore(s => s.commandPaletteOpen);
+  const setOpen = useOfficeStore(s => s.setCommandPaletteOpen);
   const [requested, setRequested] = useState(false);
   if (open && !requested) setRequested(true);
-  return open || requested ? <CommandPaletteModal /> : null;
+  return open || requested ? <CommandPaletteModal open={open} onCancel={() => setOpen(false)} /> : null;
 }
 
 function OnDemandHistoryDrawer() {
   const open = useOfficeStore(s => s.historyDrawerOpen);
+  const setOpen = useOfficeStore(s => s.setHistoryDrawerOpen);
   const [requested, setRequested] = useState(false);
   if (open && !requested) setRequested(true);
-  return open || requested ? <HistoryDrawer /> : null;
-}
-
-function OnDemandLocalFolderDialog() {
-  const flow = useLocalFolders(s => s.flow);
-  const connected = useOfficeStore(s => s.wsStatus === 'connected');
-  const [requested, setRequested] = useState(false);
-  useEffect(() => {
-    // Keep the project list fresh across reconnects even before the folder dialog is opened.
-    if (connected) void useLocalFolders.getState().load().catch(() => {});
-  }, [connected]);
-  if (flow && !requested) setRequested(true);
-  return flow || requested ? <LocalFolderDialog /> : null;
-}
-
-function OnDemandAttachmentPreview() {
-  const open = useOfficeStore(s => Boolean(s.previewAttachment));
-  const [requested, setRequested] = useState(false);
-  if (open && !requested) setRequested(true);
-  return open || requested ? <AttachmentPreviewModal /> : null;
+  return open || requested ? <HistoryDrawer open={open} onCancel={() => setOpen(false)} /> : null;
 }
 
 function OnDemandMemberProfile() {
   const open = useProfilePanel(s => Boolean(s.agentId));
   const [requested, setRequested] = useState(false);
   if (open && !requested) setRequested(true);
-  return open || requested ? <MemberProfileHost /> : null;
+  return open || requested ? <MemberProfileHost open={open} onCancel={closeMemberProfile} /> : null;
 }
 
 function OnDemandDockedWorkspace() {
@@ -380,10 +364,10 @@ export const App: React.FC = () => {
       {/* 全局指令面板、抽屉与精密模态框 */}
       <OnDemandCommandPalette />
       <OnDemandHistoryDrawer />
-      <OnDemandLocalFolderDialog />
+      <LocalFolderDialog />
       <OnDemandMemberProfile />
       <OnDemandSettings />
-      <OnDemandAttachmentPreview />
+      <AttachmentPreviewModal />
       <UndoDeleteToast />
       <DeleteConversationDialog />
       <PayrollToasts />

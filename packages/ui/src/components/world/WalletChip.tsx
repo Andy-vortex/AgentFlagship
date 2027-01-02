@@ -1,7 +1,7 @@
 // Top bar wallet (block B14, design 6.4): the treasury balance, a popover with every wallet, and the
 // way into the ledger drawer. Hidden on a kernel without world routes. Reads the world store only;
 // the data sync is mounted elsewhere (useWorldSync, block B13).
-import React, { Suspense, useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Coins, Loader2 } from 'lucide-react';
 import { useOfficeStore } from '../../store/useOfficeStore';
 import { useWorldStore } from '../../world/store.ts';
@@ -11,11 +11,22 @@ import { COUNT_UP_MS, currencyName, formatCoinAmount, formatCoins, tweenCoins } 
 import { PAY_RULE, walletMemberRows, walletVisible, type LedgerFilter } from './walletModel.ts';
 import { memberLabel } from './ledgerText.ts';
 import { Dialog } from '../Dialog';
+import { deferredDialog } from '../DeferredPanel';
 import { retryWorld } from './walletActions.ts';
 import { goToShop } from './shopEntry.ts';
 import { usePressGate } from './usePressGate.ts';
 
-const LedgerDrawer = React.lazy(() => import('./LedgerDrawer').then((m) => ({ default: m.LedgerDrawer })));
+type LedgerDrawerProps = {
+  initialFilter: LedgerFilter;
+  returnTo: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+};
+
+const LedgerDrawer = deferredDialog<LedgerDrawerProps>(
+  '账本',
+  () => import('./LedgerDrawer').then((m) => m.LedgerDrawer),
+  { portal: true, layerClassName: 'top-10 z-50', backdropClassName: 'bg-ao-scrim' },
+);
 
 /** The treasury number rolls to a new value (design 6.6); with reduced motion it jumps. */
 function useCountUp(value: number, reduced: boolean): number {
@@ -87,9 +98,11 @@ export const WalletChip: React.FC = () => {
         />
       )}
       {ledger && (
-        <Suspense fallback={null}>
-          <LedgerDrawer initialFilter={ledger} returnTo={triggerRef} onClose={() => setLedger(null)} />
-        </Suspense>
+        <LedgerDrawer
+          open
+          onCancel={() => setLedger(null)}
+          dialogProps={{ initialFilter: ledger, returnTo: triggerRef, onClose: () => setLedger(null) }}
+        />
       )}
     </div>
   );
